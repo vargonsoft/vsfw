@@ -66,20 +66,54 @@ pub async fn apply(State(st): State<S>, Extension(s): Extension<Sess>) -> Respon
             return back(&st, &s, "/status/generated", "danger", format!("Failed to write {}: {e:#}", dest.display()));
         }
     }
-    if let Err(e) = st.mark_applied(&c) {
-        return back(&st, &s, "/status/generated", "danger", format!("Failed to record the applied state: {e:#}"));
+    let hash = super::config_hash(&c);
+    let staged_s = staged.to_string_lossy().to_string();
+    match st.engine(&["apply", "--staged", &staged_s, "--hash", &hash, "--confirm-secs", &CONFIRM_SECS.to_string()]).await {
+        Ok(_) => back(&st, &s, "/status/apply", "success", "Changes applied. Verify that the network works as expected, then keep the changes."),
+        Err(out) => back(&st, &s, "/status/apply", "danger", format!("Changes not applied.\n{}", last_lines(&out, 8))),
     }
-    back(
-        &st,
-        &s,
-        "/status/generated",
-        "success",
-        format!(
-            "{} files written to {}.\nThe files are staged only. Loading them into the running system is not yet implemented.",
-            files.len(),
-            staged.display()
-        ),
-    )
+}
+
+/// Seconds an applied change has to be confirmed before it is rolled back.
+const CONFIRM_SECS: u64 = 120;
+
+fn last_lines(s: &str, n: usize) -> String {
+    let v: Vec<&str> = s.lines().filter(|l| !l.trim().is_empty()).collect();
+    v[v.len().saturating_sub(n)..].join("\n")
+}
+
+pub async fn apply_status(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
+    let ctx = st.ctx(&s).await;
+    let log = crate::apply::last_log(st.apply_dir());
+    let body = html! {
+        @if ctx.pending.is_some() {
+            p.lead {
+                "The change is active. Check that management access, internet access and LAN services work. "
+                "Select Keep changes to make the change permanent. Without confirmation, the previous configuration is restored automatically."
+            }
+        } @else {
+            p.lead { "No change is waiting for confirmation." }
+        }
+        (panel("Log of the Last Apply", html! {
+            @if log.is_empty() { p.muted { "No change has been applied yet." } }
+            @else { pre.code { (log) } }
+        }))
+    };
+    html(page(&ctx, &["Status", "Apply"], body))
+}
+
+pub async fn apply_confirm(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
+    match st.engine(&["confirm"]).await {
+        Ok(_) => back(&st, &s, "/status/apply", "success", "Changes kept."),
+        Err(out) => back(&st, &s, "/status/apply", "danger", format!("Failed to confirm the change.\n{}", last_lines(&out, 4))),
+    }
+}
+
+pub async fn apply_rollback(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
+    match st.engine(&["rollback"]).await {
+        Ok(_) => back(&st, &s, "/status/apply", "success", "Changes rolled back. The previous configuration is active."),
+        Err(out) => back(&st, &s, "/status/apply", "danger", format!("Rollback failed.\n{}", last_lines(&out, 6))),
+    }
 }
 
 pub async fn import_form(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {

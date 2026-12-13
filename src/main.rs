@@ -1,3 +1,4 @@
+mod apply;
 mod confgen;
 mod model;
 mod pfsense;
@@ -41,6 +42,29 @@ enum Cmd {
         config: PathBuf,
         user: String,
     },
+    /// Install staged files and activate them; rolls back unless confirmed in time. Needs root.
+    Apply {
+        /// Directory holding the files to install, laid out as on the system.
+        #[arg(long)]
+        staged: PathBuf,
+        #[arg(long, default_value = apply::DEFAULT_DIR)]
+        dir: PathBuf,
+        /// Config hash recorded when the change is confirmed.
+        #[arg(long, default_value = "")]
+        hash: String,
+        #[arg(long, default_value_t = 120)]
+        confirm_secs: u64,
+    },
+    /// Keep the change waiting for confirmation. Needs root.
+    Confirm {
+        #[arg(long, default_value = apply::DEFAULT_DIR)]
+        dir: PathBuf,
+    },
+    /// Undo the change waiting for confirmation. Needs root.
+    Rollback {
+        #[arg(long, default_value = apply::DEFAULT_DIR)]
+        dir: PathBuf,
+    },
     /// Run the web UI.
     Serve {
         #[arg(short, long, default_value = "/etc/vsfw/config.toml")]
@@ -53,6 +77,9 @@ enum Cmd {
         /// Development only: plain HTTP, and only on a loopback address.
         #[arg(long)]
         dev_http: bool,
+        /// Where live apply keeps its state.
+        #[arg(long, default_value = apply::DEFAULT_DIR)]
+        apply_dir: PathBuf,
     },
 }
 
@@ -61,12 +88,15 @@ fn main() -> Result<()> {
         Cmd::Import { xml, maps, out } => cmd_import(&xml, maps, out),
         Cmd::Generate { config, out } => cmd_generate(&config, &out),
         Cmd::Passwd { config, user } => cmd_passwd(&config, &user),
-        Cmd::Serve { config, state, listen, dev_http } => {
+        Cmd::Apply { staged, dir, hash, confirm_secs } => apply::apply(&staged, &dir, &hash, confirm_secs),
+        Cmd::Confirm { dir } => apply::confirm(&dir),
+        Cmd::Rollback { dir } => apply::rollback(&dir),
+        Cmd::Serve { config, state, listen, dev_http, apply_dir } => {
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
                 .build()?;
-            rt.block_on(web::serve(config, state, listen, dev_http))
+            rt.block_on(web::serve(config, state, listen, dev_http, apply_dir))
         }
     }
 }

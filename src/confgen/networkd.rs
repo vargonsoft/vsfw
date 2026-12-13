@@ -137,6 +137,8 @@ fn network(c: &Config, i: &Interface) -> String {
     }
     if dhcp4 {
         l!("[DHCPv4]");
+        l!("# Identify by MAC address, as pfSense's DHCP client does, so the upstream server keeps the lease.");
+        l!("ClientIdentifier=mac");
         l!("UseDNS=no");
         l!("UseNTP=no");
         l!("RouteMetric={metric}");

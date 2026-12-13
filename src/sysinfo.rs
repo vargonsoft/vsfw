@@ -147,3 +147,36 @@ pub fn fmt_kb(kb: u64) -> String {
     let mb = kb as f64 / 1024.0;
     if mb >= 1024.0 { format!("{:.1} GiB", mb / 1024.0) } else { format!("{mb:.0} MiB") }
 }
+
+/// Time zones known to this host (IANA names), sorted. Read once.
+pub fn timezones() -> &'static [String] {
+    static TZ: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    TZ.get_or_init(|| {
+        let mut v: Vec<String> = Command::new("timedatectl")
+            .arg("list-timezones")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+            .unwrap_or_default();
+        if v.is_empty() {
+            // Without systemd: the zone table shipped with tzdata.
+            for f in ["/usr/share/zoneinfo/tzdata.zi"] {
+                for l in std::fs::read_to_string(f).unwrap_or_default().lines() {
+                    let w: Vec<&str> = l.split_whitespace().collect();
+                    match w.as_slice() {
+                        ["Z", name, ..] => v.push(name.to_string()),
+                        ["L", _, name] => v.push(name.to_string()),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if !v.iter().any(|z| z == "UTC") {
+            v.push("UTC".into());
+        }
+        v.sort();
+        v.dedup();
+        v
+    })
+}

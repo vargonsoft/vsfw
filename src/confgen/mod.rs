@@ -40,6 +40,13 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
             secret: false,
         },
         GenFile {
+            path: "/etc/nftables.conf".into(),
+            mode: 0o755,
+            content: format!("#!/usr/sbin/nft -f\n# {HEADER}\n# Loaded at boot by nftables.service.\ninclude \"{GEN_DIR}/nftables.nft\"\n"),
+            purpose: "Loads the firewall rules at boot".into(),
+            secret: false,
+        },
+        GenFile {
             path: "/etc/sysctl.d/90-vsfw.conf".into(),
             mode: 0o644,
             content: misc::sysctl(c),
@@ -67,6 +74,18 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
             secret: false,
         });
     }
+    if !c.system.timezone.is_empty() {
+        files.push(GenFile {
+            path: "/etc/timezone".into(),
+            mode: 0o644,
+            content: format!("{}\n", c.system.timezone),
+            purpose: "System time zone (set with timedatectl when applied)".into(),
+            secret: false,
+        });
+    }
+    if let Some(r) = misc::resolv_conf(c) {
+        files.push(GenFile { path: "/etc/resolv.conf".into(), mode: 0o644, content: r, purpose: "DNS servers used by the firewall itself".into(), secret: false });
+    }
     if c.ddns_enabled && c.ddns.iter().any(|d| d.enabled) {
         files.push(GenFile {
             path: format!("{GEN_DIR}/ddclient.conf"),
@@ -75,6 +94,16 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
             purpose: "Dynamic DNS updates (ddclient)".into(),
             secret: true,
         });
+        files.push(GenFile {
+            path: "/etc/systemd/system/vsfw-ddclient.service".into(),
+            mode: 0o644,
+            content: misc::unit(
+                "Dynamic DNS updates (ddclient)",
+                &format!("/usr/bin/ddclient -foreground -file {GEN_DIR}/ddclient.conf -cache /var/cache/vsfw/ddclient.cache"),
+            ),
+            purpose: "Service that runs ddclient with the file above".into(),
+            secret: false,
+        });
     }
     if c.upnp.enabled {
         files.push(GenFile {
@@ -82,6 +111,13 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
             mode: 0o644,
             content: misc::miniupnpd(c),
             purpose: "UPnP and NAT-PMP (miniupnpd)".into(),
+            secret: false,
+        });
+        files.push(GenFile {
+            path: "/etc/systemd/system/vsfw-miniupnpd.service".into(),
+            mode: 0o644,
+            content: misc::unit("UPnP and NAT-PMP (miniupnpd)", &format!("/usr/sbin/miniupnpd -d -f {GEN_DIR}/miniupnpd.conf")),
+            purpose: "Service that runs miniupnpd with the file above".into(),
             secret: false,
         });
     }

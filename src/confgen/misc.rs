@@ -129,3 +129,46 @@ mod tests {
         assert_ne!(stable_uuid("a"), stable_uuid("b"));
     }
 }
+
+/// The firewall's own resolver: its DNS forwarder when that has upstream servers,
+/// otherwise the upstream servers directly. None = leave /etc/resolv.conf alone.
+pub fn resolv_conf(c: &Config) -> Option<String> {
+    let servers = &c.system.dns_servers;
+    if servers.is_empty() {
+        return None;
+    }
+    let mut o = format!("# {HEADER}\n");
+    if c.dns.enabled {
+        o.push_str("nameserver 127.0.0.1\n");
+    } else {
+        for s in servers.iter().take(3) {
+            o.push_str(&format!("nameserver {s}\n"));
+        }
+    }
+    if !c.system.domain.is_empty() {
+        o.push_str(&format!("search {}\n", c.system.domain));
+    }
+    Some(o)
+}
+
+/// A systemd service unit for a vsfw-managed daemon.
+pub fn unit(what: &str, exec: &str) -> String {
+    format!(
+        "# {HEADER}
+[Unit]
+Description=vsfw {what}
+After=network-online.target systemd-networkd.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart={exec}
+CacheDirectory=vsfw
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
+"
+    )
+}

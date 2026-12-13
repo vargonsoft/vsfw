@@ -101,6 +101,36 @@ pub async fn dashboard(State(st): State<S>, Extension(s): Extension<Sess>) -> Re
 
 // ---------- System > General ----------
 
+/// Time zone select, grouped by region ("America", "Europe", ...).
+fn timezone_field(value: &str) -> Markup {
+    let zones = crate::sysinfo::timezones();
+    let mut groups: Vec<(&str, Vec<&str>)> = vec![];
+    for z in zones {
+        let region = z.split_once('/').map(|(r, _)| r).unwrap_or("Other");
+        match groups.iter_mut().find(|(r, _)| *r == region) {
+            Some((_, v)) => v.push(z),
+            None => groups.push((region, vec![z])),
+        }
+    }
+    let known = zones.iter().any(|z| z == value);
+    html! {
+        div.form-row {
+            label for="timezone" { "Time zone" }
+            div.field {
+                select #timezone name="timezone" {
+                    @if !known { option value=(value) selected { (value) " (not known to this system)" } }
+                    @for (region, list) in &groups {
+                        optgroup label=(region) {
+                            @for z in list { option value=(z) selected[*z == value] { (z.split_once('/').map(|(_, c)| c).unwrap_or(z).replace('_', " ")) } }
+                        }
+                    }
+                }
+                (help("Time zone used for logs and scheduled tasks."))
+            }
+        }
+    }
+}
+
 fn general_form(c: &Config, errs: &[String]) -> Markup {
     html! {
         (errors(errs))
@@ -108,7 +138,7 @@ fn general_form(c: &Config, errs: &[String]) -> Markup {
             (panel("System", html! {
                 (text_field("Hostname", "hostname", &c.system.hostname, "Hostname of the firewall, without the domain."))
                 (text_field("Domain", "domain", &c.system.domain, "Local domain name. Example: home.example.com."))
-                (text_field("Timezone", "timezone", &c.system.timezone, "IANA time zone name. Example: America/New_York."))
+                (timezone_field(&c.system.timezone))
                 (textarea_field("DNS servers", "dns_servers", &c.system.dns_servers.join("\n"), 3,
                     "Upstream DNS servers used by the DNS forwarder, one per line."))
             }))
@@ -153,6 +183,11 @@ pub async fn general_save(State(st): State<S>, Extension(s): Extension<Sess>, Fo
                     e.push(format!("'{a}' is not a valid address or network."));
                 }
             }
+            let tz = fget(&f, "timezone");
+            let zones = crate::sysinfo::timezones();
+            if !zones.is_empty() && !zones.iter().any(|z| *z == tz) {
+                e.push(format!("Unknown time zone '{tz}'."));
+            }
             let port = fget(&f, "webui_port").parse::<u16>().unwrap_or(0);
             if port == 0 {
                 e.push("Web interface port must be in the range 1-65535.".into());
@@ -162,7 +197,7 @@ pub async fn general_save(State(st): State<S>, Extension(s): Extension<Sess>, Fo
             }
             c.system.hostname = host;
             c.system.domain = domain;
-            c.system.timezone = fget(&f, "timezone");
+            c.system.timezone = tz;
             c.system.dns_servers = dns;
             c.management.ssh = fon(&f, "ssh");
             c.management.webui_port = port;

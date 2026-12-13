@@ -15,6 +15,8 @@ pub struct Ctx {
     pub hostname: String,
     pub domain: String,
     pub dirty: bool,
+    /// Seconds left to confirm an applied change, if one is waiting.
+    pub pending: Option<u64>,
     pub flash: Option<Flash>,
     /// (id, label, enabled) of every interface, for the menu.
     pub ifaces: Vec<(String, String, bool)>,
@@ -42,7 +44,7 @@ fn menu(ctx: &Ctx) -> Vec<(&'static str, Vec<(String, String)>)> {
         ),
         (
             "Status",
-            vec![s("Dashboard", "/"), s("Generated Config", "/status/generated"), s("Import pfSense Config", "/status/import")],
+            vec![s("Dashboard", "/"), s("Generated Config", "/status/generated"), s("Apply Log", "/status/apply"), s("Import pfSense Config", "/status/import")],
         ),
     ]
 }
@@ -92,9 +94,21 @@ pub fn page(ctx: &Ctx, crumbs: &[&str], body: Markup) -> Markup {
                             span { (c) }
                         }
                     }
-                    @if ctx.dirty {
+                    @if let Some(left) = ctx.pending {
+                        div.alert.alert-warning.apply-bar.pending-bar {
+                            span {
+                                strong { "Changes are active but not confirmed. " }
+                                "They are rolled back automatically in " span.countdown data-left=(left) { (left) } " seconds."
+                            }
+                            span.apply-actions {
+                                a.btn.btn-default.btn-sm href="/status/apply" { "Details" }
+                                form method="post" action="/apply/rollback" { button.btn.btn-default.btn-sm type="submit" { "Roll back now" } }
+                                form method="post" action="/apply/confirm" { button.btn.btn-success.btn-sm type="submit" { "✓ Keep changes" } }
+                            }
+                        }
+                    } @else if ctx.dirty {
                         div.alert.alert-warning.apply-bar {
-                            span { "The configuration has been modified. Apply the changes to generate the system files." }
+                            span { "The configuration has been modified. Apply the changes to activate them." }
                             span.apply-actions {
                                 a.btn.btn-default.btn-sm href="/status/generated" { "Preview" }
                                 form method="post" action="/apply" {
@@ -184,7 +198,7 @@ pub fn tabs(items: &[(&str, &str)], active: &str) -> Markup {
     }
 }
 
-fn help(h: &str) -> Markup {
+pub fn help(h: &str) -> Markup {
     html! { @if !h.is_empty() { div.help { (h) } } }
 }
 

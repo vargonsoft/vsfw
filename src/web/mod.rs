@@ -47,8 +47,8 @@ pub struct AppState {
     cfg_path: PathBuf,
     state_dir: PathBuf,
     sessions: Mutex<HashMap<String, Session>>,
-    /// Hash of the config as last applied (staged).
-    applied_hash: Mutex<String>,
+    /// Live apply state (see crate::apply).
+    apply_dir: PathBuf,
     /// "https", or "http" in --dev-http mode (loopback only).
     scheme: &'static str,
 }
@@ -93,7 +93,8 @@ impl AppState {
             user: s.user.clone(),
             hostname: cfg.system.hostname.clone(),
             domain: cfg.system.domain.clone(),
-            dirty: config_hash(&cfg) != *self.applied_hash.lock().unwrap(),
+            dirty: config_hash(&cfg) != crate::apply::applied_hash(&self.apply_dir),
+            pending: crate::apply::pending(&self.apply_dir).map(|p| p.deadline.saturating_sub(crate::apply::now())),
             flash,
             ifaces: cfg.interfaces.iter().map(|i| (i.id.clone(), i.label(), i.enabled)).collect(),
         }
@@ -119,11 +120,27 @@ impl AppState {
         self.sessions.lock().unwrap().get(&s.token).and_then(|x| x.pending_import.clone())
     }
 
-    pub fn mark_applied(&self, cfg: &Config) -> Result<()> {
-        let h = config_hash(cfg);
-        std::fs::write(self.state_dir.join("applied.hash"), &h)?;
-        *self.applied_hash.lock().unwrap() = h;
-        Ok(())
+    pub fn apply_dir(&self) -> &std::path::Path {
+        &self.apply_dir
+    }
+
+    /// Run a live-apply subcommand of this program as root (through sudo when not root).
+    /// Returns its output; Err carries the output of a failed run.
+    pub async fn engine(&self, args: &[&str]) -> std::result::Result<String, String> {
+        use std::os::unix::fs::MetadataExt;
+        // After an upgrade the running binary shows as "<path> (deleted)"; the path holds the new one.
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let exe = std::path::PathBuf::from(exe.to_string_lossy().trim_end_matches(" (deleted)").to_string());
+        let root = std::fs::metadata("/proc/self").map(|m| m.uid() == 0).unwrap_or(false);
+        let mut cmd = if root { tokio::process::Command::new(&exe) } else {
+            let mut c = tokio::process::Command::new("sudo");
+            c.arg("-n").arg(&exe);
+            c
+        };
+        cmd.args(args).arg("--dir").arg(&self.apply_dir);
+        let out = cmd.output().await.map_err(|e| format!("Failed to run the apply engine: {e}"))?;
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        if out.status.success() { Ok(text) } else { Err(text) }
     }
 
     pub fn state_dir(&self) -> &std::path::Path {
@@ -327,6 +344,9 @@ fn router(st: S) -> Router {
         .route("/services/upnp", get(services::upnp).post(services::upnp_save))
         .route("/status/generated", get(status::generated))
         .route("/apply", post(status::apply))
+        .route("/apply/confirm", post(status::apply_confirm))
+        .route("/apply/rollback", post(status::apply_rollback))
+        .route("/status/apply", get(status::apply_status))
         .route("/status/import", get(status::import_form).post(status::import_upload))
         .route("/status/import/map", post(status::import_map))
         .route("/status/import/confirm", post(status::import_confirm))
@@ -360,7 +380,7 @@ fn ensure_cert(dir: &std::path::Path, hostname: &str) -> Result<(PathBuf, PathBu
     Ok((cert, key))
 }
 
-pub async fn serve(cfg_path: PathBuf, state_dir: PathBuf, listen: Option<String>, dev_http: bool) -> Result<()> {
+pub async fn serve(cfg_path: PathBuf, state_dir: PathBuf, listen: Option<String>, dev_http: bool, apply_dir: PathBuf) -> Result<()> {
     let cfg = if cfg_path.exists() {
         Config::load(&cfg_path)?
     } else {
@@ -368,7 +388,6 @@ pub async fn serve(cfg_path: PathBuf, state_dir: PathBuf, listen: Option<String>
         Config::default()
     };
     std::fs::create_dir_all(&state_dir).with_context(|| format!("creating {}", state_dir.display()))?;
-    let applied = std::fs::read_to_string(state_dir.join("applied.hash")).unwrap_or_default();
     let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim().to_string();
     let addr = listen.unwrap_or_else(|| format!("0.0.0.0:{}", cfg.management.webui_port));
     let sock: std::net::SocketAddr = addr.parse().with_context(|| format!("bad listen address {addr}"))?;
@@ -379,7 +398,7 @@ pub async fn serve(cfg_path: PathBuf, state_dir: PathBuf, listen: Option<String>
         cfg_path,
         state_dir,
         sessions: Mutex::new(HashMap::new()),
-        applied_hash: Mutex::new(applied.trim().to_string()),
+        apply_dir,
         scheme: if dev_http { "http" } else { "https" },
     });
 

@@ -31,3 +31,16 @@ document.addEventListener("keydown", (e) => {
   const tr = e.target.closest && e.target.closest("tr[data-href]");
   if (tr && e.key === "Enter" && e.target === tr) location.href = tr.dataset.href;
 });
+
+// Countdown for an unconfirmed change; reload once the rollback has had time to run.
+(() => {
+  const els = document.querySelectorAll(".countdown[data-left]");
+  if (!els.length) return;
+  const end = Date.now() / 1000 + Number(els[0].dataset.left);
+  const tick = () => {
+    const left = Math.max(0, Math.round(end - Date.now() / 1000));
+    els.forEach((el) => (el.textContent = left));
+    if (left === 0) { clearInterval(timer); setTimeout(() => location.reload(), 5000); }
+  };
+  const timer = setInterval(tick, 1000);
+})();
