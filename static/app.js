@@ -12,3 +12,22 @@ document.addEventListener("submit", (e) => {
   const msg = e.target.dataset.confirm;
   if (msg && !window.confirm(msg)) e.preventDefault();
 });
+
+// Pickers: show the free-form field only when "other" is selected.
+document.addEventListener("change", (e) => {
+  const sel = e.target.closest("select[data-custom]");
+  if (!sel) return;
+  const input = sel.parentElement.querySelector("input");
+  input.hidden = sel.value !== sel.dataset.custom;
+  if (!input.hidden) input.focus();
+});
+
+// Table rows with data-href open their edit page (clicks on controls excepted).
+document.addEventListener("click", (e) => {
+  const tr = e.target.closest("tr[data-href]");
+  if (tr && !e.target.closest("a, button, form, input")) location.href = tr.dataset.href;
+});
+document.addEventListener("keydown", (e) => {
+  const tr = e.target.closest && e.target.closest("tr[data-href]");
+  if (tr && e.key === "Enter" && e.target === tr) location.href = tr.dataset.href;
+});

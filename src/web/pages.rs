@@ -387,6 +387,11 @@ fn iface_form(c: &Config, i: &Interface, ifs: &[sysinfo::IfInfo], errs: &[String
             (panel("Reserved Networks", html! {
                 (check_field("Block private networks", "block_private", i.block_private, "Block traffic from private and CGNAT addresses (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7)", "Normally enabled on WAN interfaces only."))
                 (check_field("Block bogon networks", "block_bogons", i.block_bogons, "Block traffic from reserved and unassigned (bogon) address ranges", ""))
+                @if i.is_wan() {
+                    input type="hidden" name="nat_shown" value="1";
+                    (check_field("Outbound NAT", "outbound_nat", i.outbound_nat, "Translate traffic from LAN interfaces to this interface's address",
+                        "Disable only when the upstream network routes the LAN subnets to this firewall."))
+                }
             }))
             (save_bar("/interfaces"))
         }
@@ -447,6 +452,9 @@ fn iface_from_form(f: &F, old: &Interface) -> Result<Interface, Vec<String>> {
     };
     i.block_private = fon(f, "block_private");
     i.block_bogons = fon(f, "block_bogons");
+    if f.contains_key("nat_shown") {
+        i.outbound_nat = fon(f, "outbound_nat");
+    }
     if i.ipv4 != "dhcp" && i.ipv4 != "none" && !is_cidr4(&i.ipv4) {
         e.push("IPv4 address must be in CIDR notation. Example: 192.168.10.1/24.".into());
     }

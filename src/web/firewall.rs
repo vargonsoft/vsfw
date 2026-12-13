@@ -1,4 +1,4 @@
-//! Firewall > Rules and Firewall > NAT.
+//! Firewall > Rules, Port Forwards and Aliases.
 
 use super::ui::*;
 use super::*;
@@ -25,25 +25,41 @@ pub async fn rules_first(State(st): State<S>) -> Response {
 
 fn action_icon(action: &str, enabled: bool) -> Markup {
     let (icon, cls, title) = match action {
-        "pass" => (ICON_PASS, "act-pass", "Pass"),
+        "pass" => (ICON_PASS, "act-pass", "Allow"),
         "reject" => (ICON_REJECT, "act-reject", "Reject"),
         _ => (ICON_BLOCK, "act-block", "Block"),
     };
     html! { span class={ "act " (cls) @if !enabled { " off" } } title=(title) { (PreEscaped(icon)) } }
 }
 
-fn proto_label(r: &Rule) -> String {
-    let fam = match r.family.as_str() {
-        "inet6" => "IPv6",
-        "inet46" => "IPv4+6",
-        _ => "IPv4",
-    };
-    let p = match r.protocol.as_str() {
-        "any" => "*".to_string(),
+const ACTIONS: &[(&str, &str)] = &[("pass", "Allow"), ("block", "Block (drop silently)"), ("reject", "Reject (refuse the connection)")];
+const FAMILIES: &[(&str, &str)] = &[("inet46", "IPv4 and IPv6"), ("inet", "IPv4 only"), ("inet6", "IPv6 only")];
+const PROTOCOLS: &[(&str, &str)] = &[("any", "Any"), ("tcp", "TCP"), ("udp", "UDP"), ("tcp/udp", "TCP and UDP"), ("icmp", "ICMP (ping)")];
+
+/// "TCP HTTPS (443)", "Any", "ICMP" plus an address family tag.
+fn service_cell(c: &Config, r: &Rule) -> Markup {
+    let proto = match r.protocol.as_str() {
+        "any" => "Any".to_string(),
         "tcp/udp" => "TCP/UDP".into(),
+        "icmp" => "ICMP".into(),
         x => x.to_uppercase(),
     };
-    format!("{fam} {p}")
+    html! {
+        (proto)
+        @if !r.destination_port.is_empty() { " " (port_cell(c, &r.destination_port)) }
+        @match r.family.as_str() { "inet" => span.fam { "IPv4" }, "inet6" => span.fam { "IPv6" }, _ => {} }
+    }
+}
+
+fn from_cell(c: &Config, r: &Rule) -> Markup {
+    html! {
+        (addr_label(c, &r.source))
+        @if !r.source_port.is_empty() { span.muted { " port " (port_cell(c, &r.source_port)) } }
+    }
+}
+
+fn iface_name(c: &Config, id: &str) -> String {
+    c.iface(id).map(|i| i.label()).unwrap_or_else(|| id.to_uppercase())
 }
 
 pub async fn rules(State(st): State<S>, Extension(s): Extension<Sess>, Path(iface): Path<String>) -> Response {
@@ -52,49 +68,52 @@ pub async fn rules(State(st): State<S>, Extension(s): Extension<Sess>, Path(ifac
     let Some(w) = c.iface(&iface) else { return not_found() };
     let list: Vec<(usize, &Rule)> = c.rules.iter().enumerate().filter(|(_, r)| r.interface == iface).collect();
     let base = format!("/firewall/rules/{iface}");
-    let fwd: Vec<&PortForward> = c.nat.port_forwards.iter().filter(|p| p.enabled && p.filter_rule && p.interface == iface).collect();
+    let fwd: Vec<(usize, &PortForward)> = c.nat.port_forwards.iter().enumerate().filter(|(_, p)| p.enabled && p.interface == iface).collect();
     let antilockout = c.mgmt_lan().is_some_and(|l| l.id == iface);
     let ipage = format!("/interfaces/{iface}");
-
+    let auto_link = |href: &str, title: &str| html! { a.btn.btn-default.btn-sm href=(href) { (title) } };
     let body = html! {
         (iface_tabs(&c, &base))
-        (panel_flush("Rules (evaluated top to bottom; first match applies)", html! {
+        @if !w.enabled { div.alert.alert-info { (w.label()) " is disabled. These rules are not applied. " a href=(ipage) { "Enable the interface" } } }
+        p.lead {
+            "Rules on this tab control traffic that enters the firewall from " strong { (w.label()) } ", including traffic addressed to the firewall itself. "
+            "Rules are evaluated top to bottom and the first match applies. Traffic that matches no rule is blocked. "
+            @if w.is_wan() { "Inbound services for internal hosts are configured under " a href="/firewall/forwards" { "Port Forwards" } "." }
+        }
+        (panel_flush("Rules", html! {
             table.table.rules {
-                thead { tr {
-                    th.w-icon {} th { "Protocol" } th { "Source" } th { "Port" } th { "Destination" } th { "Port" }
-                    th { "Description" } th.actions { "Actions" }
-                } }
+                thead { tr { th.w-icon {} th { "From" } th { "To" } th { "Service" } th { "Description" } th.actions { "Actions" } } }
                 tbody {
-                    // Automatic rules, shown like pfSense does, read-only.
                     @if w.block_private {
-                        tr.auto { td { (action_icon("block", true)) } td { "*" } td { "Private networks" } td { "*" } td { "*" } td { "*" }
-                            td { "Block private networks" } td.actions { a href=(ipage) title="Configured on the interface page" { "⚙" } } }
+                        tr.auto { td { (action_icon("block", true)) } td { "Private networks" } td { "any" } td { "Any" }
+                            td { "Automatic: block private networks" } td.actions { (auto_link(&ipage, "Interface")) } }
                     }
                     @if w.block_bogons {
-                        tr.auto { td { (action_icon("block", true)) } td { "*" } td { "Bogon networks" } td { "*" } td { "*" } td { "*" }
-                            td { "Block bogon networks" } td.actions { a href=(ipage) title="Configured on the interface page" { "⚙" } } }
+                        tr.auto { td { (action_icon("block", true)) } td { "Bogon networks" } td { "any" } td { "Any" }
+                            td { "Automatic: block bogon networks" } td.actions { (auto_link(&ipage, "Interface")) } }
                     }
-                    @for p in &fwd {
-                        tr.auto { td { (action_icon("pass", true)) } td { "IPv4 " (p.protocol.to_uppercase()) } td { (addr_label(&c, &p.source)) } td { "*" }
-                            td { (p.target) } td { (if p.target_port.is_empty() { &p.dest_port } else { &p.target_port }) }
-                            td { "NAT " (p.description) } td.actions { a href="/firewall/nat" title="Generated by a port forward" { "⚙" } } }
+                    @for (i, p) in &fwd {
+                        tr.auto { td { (action_icon("pass", true)) } td { (addr_label(&c, &p.source)) }
+                            td { span.mono { (p.target) } ":" (if p.target_port.is_empty() { &p.dest_port } else { &p.target_port }) }
+                            td { (p.protocol.to_uppercase()) " " (port_cell(&c, &p.dest_port)) span.fam { "IPv4" } }
+                            td { "Port forward: " (p.description) } td.actions { (auto_link(&format!("/firewall/forwards/edit/{i}"), "Forward")) } }
                     }
                     @if antilockout {
-                        tr.auto { td { (action_icon("pass", true)) } td { "IPv4/6 TCP" } td { "*" } td { "*" } td { (w.label()) " address" }
-                            td { @if c.management.ssh { "22, " } (c.management.webui_port) } td { "Anti-lockout rule" } td.actions {} }
+                        tr.auto { td { (action_icon("pass", true)) } td { "any" } td { (w.label()) " address" }
+                            td { "TCP " @if c.management.ssh { "22, " } (c.management.webui_port) }
+                            td { "Automatic: anti-lockout (management access)" } td.actions {} }
                     }
-                    @if list.is_empty() { (empty_row(8, "No user-defined rules. Traffic not permitted above is blocked.")) }
+                    @if list.is_empty() { (empty_row(6, "No user-defined rules. Traffic not permitted above is blocked.")) }
                     @for (pos, (i, r)) in list.iter().enumerate() {
-                        tr class=[(!r.enabled).then_some("disabled")] {
+                        @let href = format!("{base}/edit/{i}");
+                        tr class=[(!r.enabled).then_some("disabled")] data-href=(href) tabindex="0" title="Edit rule" {
                             td { (action_icon(&r.action, r.enabled)) @if r.log { span.log-tag title="Logged" { "log" } } }
-                            td { (proto_label(r)) }
-                            td { (addr_label(&c, &r.source)) }
-                            td { (port_cell(&c, &r.source_port)) }
+                            td { (from_cell(&c, r)) }
                             td { (addr_label(&c, &r.destination)) }
-                            td { (port_cell(&c, &r.destination_port)) }
+                            td { (service_cell(&c, r)) }
                             td { (r.description) }
                             td.actions {
-                                a.icon-btn href={ (base) "/edit/" (i) } title="Edit" { (PreEscaped(ICON_EDIT)) }
+                                a.icon-btn href=(href) title="Edit" aria-label="Edit" { (PreEscaped(ICON_EDIT)) }
                                 (post_btn(&format!("{base}/{i}/toggle"), ICON_TOGGLE, if r.enabled { "Disable" } else { "Enable" }, "", None))
                                 @if pos > 0 { (post_btn(&format!("{base}/{i}/up"), ICON_UP, "Move up", "", None)) } @else { span.icon-btn {} }
                                 @if pos + 1 < list.len() { (post_btn(&format!("{base}/{i}/down"), ICON_DOWN, "Move down", "", None)) } @else { span.icon-btn {} }
@@ -102,18 +121,14 @@ pub async fn rules(State(st): State<S>, Extension(s): Extension<Sess>, Path(ifac
                             }
                         }
                     }
-                    tr.auto.default-deny { td { (action_icon("block", true)) } td { "*" } td { "*" } td { "*" } td { "*" } td { "*" }
-                        td { "Default deny (all unmatched traffic)" } td.actions {} }
+                    tr.auto.default-deny { td { (action_icon("block", true)) } td { "any" } td { "any" } td { "Any" }
+                        td { "Automatic: default deny (all unmatched traffic)" } td.actions {} }
                 }
             }
         }))
         div.form-actions {
             a.btn.btn-success href={ (base) "/edit/new" } { (PreEscaped(ICON_ADD)) " Add rule" }
         }
-    };
-    let body = html! {
-        @if !w.enabled { div.alert.alert-info { (w.label()) " is disabled. These rules are not applied. " a href=(ipage) { "Enable the interface" } } }
-        (body)
     };
     html(page(&ctx, &["Firewall", "Rules", &w.label()], body))
 }
@@ -122,26 +137,28 @@ fn rule_form(c: &Config, r: &Rule, errs: &[String], cancel: &str) -> Markup {
     let ifs = iface_choices(c, |_| true);
     html! {
         (errors(errs))
-        (addr_datalist(c))
         form method="post" {
-            (panel("Edit Firewall Rule", html! {
-                (select_field("Action", "action", &r.action, &[("pass", "Pass"), ("block", "Block (drop silently)"), ("reject", "Reject (tell the sender)")], ""))
+            (panel("Firewall Rule", html! {
+                (select_field("Action", "action", &r.action, ACTIONS, "Block discards packets without a response. Reject returns a TCP reset or ICMP unreachable message."))
                 (check_field("Disabled", "disabled", !r.enabled, "Disable this rule", "The rule is retained but not applied."))
-                (select_field("Interface", "interface", &r.interface, &as_opts(&ifs), "The rule applies to traffic entering this interface."))
-                (select_field("Address family", "family", &r.family, &[("inet", "IPv4"), ("inet6", "IPv6"), ("inet46", "IPv4 + IPv6")], ""))
-                (select_field("Protocol", "protocol", &r.protocol, &[("any", "Any"), ("tcp", "TCP"), ("udp", "UDP"), ("tcp/udp", "TCP/UDP"), ("icmp", "ICMP")], ""))
+                (select_field("Interface", "interface", &r.interface, &as_opts(&ifs), "The rule applies to traffic entering the firewall on this interface."))
             }))
-            (panel("Source", html! {
-                (text_field_list("Source", "source", &r.source, "addr-keywords", "any, self, an interface's subnet (lan-net) or address (lan-address), an address, a network (10.0.0.0/8), or an alias."))
-                (text_field_list("Source port", "source_port", &r.source_port, "port-aliases", "Normally blank (any). Accepts a port (80), range (1000-2000) or port alias."))
+            (panel("Traffic", html! {
+                (addr_picker(c, "From", "source", &r.source, "Source of the traffic.", AddrChoices { firewall: true, interfaces: true }))
+                (addr_picker(c, "To", "destination", &r.destination, "Destination of the traffic. Select This firewall for services on the firewall itself.", AddrChoices { firewall: true, interfaces: true }))
+                (select_field("Protocol", "protocol", &r.protocol, PROTOCOLS, ""))
+                (port_picker(c, "Destination port", "destination_port", &r.destination_port, "Applies to TCP and UDP only.", true, true))
+                (select_field("IP version", "family", &r.family, FAMILIES, ""))
             }))
-            (panel("Destination", html! {
-                (text_field_list("Destination", "destination", &r.destination, "addr-keywords", "Accepts the same values as Source."))
-                (text_field_list("Destination port", "destination_port", &r.destination_port, "port-aliases", "Port (443), range (1000-2000) or port alias. TCP and UDP only."))
-            }))
-            (panel("Extra Options", html! {
-                (check_field("Log", "log", r.log, "Log packets that match this rule", ""))
-                (text_field("Description", "description", &r.description, ""))
+            details.panel-details open[!r.source_port.is_empty() || r.log] {
+                summary { "Advanced options" }
+                (panel("Advanced", html! {
+                    (port_picker(c, "Source port", "source_port", &r.source_port, "Normally Any. Clients use random source ports.", true, true))
+                    (check_field("Log", "log", r.log, "Log packets that match this rule", ""))
+                }))
+            }
+            (panel("Description", html! {
+                (text_field("Description", "description", &r.description, "Shown in the rule list."))
             }))
             (save_bar(cancel))
         }
@@ -152,14 +169,15 @@ pub async fn rule_edit(State(st): State<S>, Extension(s): Extension<Sess>, Path(
     let ctx = st.ctx(&s).await;
     let c = st.config().await;
     let r = match parse_idx(&idx) {
-        Some(Idx::New) => Rule { interface: iface.clone(), ..Default::default() },
+        Some(Idx::New) => Rule { interface: iface.clone(), family: "inet46".into(), ..Default::default() },
         Some(Idx::At(i)) => match c.rules.get(i) {
             Some(r) => r.clone(),
             None => return not_found(),
         },
         None => return not_found(),
     };
-    html(page(&ctx, &["Firewall", "Rules", "Edit"], rule_form(&c, &r, &[], &format!("/firewall/rules/{iface}"))))
+    let title = if idx == "new" { "Add Rule" } else { "Edit Rule" };
+    html(page(&ctx, &["Firewall", "Rules", &iface_name(&c, &iface), title], rule_form(&c, &r, &[], &format!("/firewall/rules/{iface}"))))
 }
 
 fn rule_from_form(f: &F) -> Rule {
@@ -170,10 +188,10 @@ fn rule_from_form(f: &F) -> Rule {
         interface: fget(f, "interface"),
         family: fget(f, "family"),
         protocol: fget(f, "protocol"),
-        source: or_any(fget(f, "source")),
-        source_port: fget(f, "source_port"),
-        destination: or_any(fget(f, "destination")),
-        destination_port: fget(f, "destination_port"),
+        source: or_any(fpick(f, "source")),
+        source_port: fpick(f, "source_port"),
+        destination: or_any(fpick(f, "destination")),
+        destination_port: fpick(f, "destination_port"),
         log: fon(f, "log"),
         description: fget(f, "description"),
     }
@@ -205,7 +223,7 @@ pub async fn rule_save(
         Err(e) => {
             let ctx = st.ctx(&s).await;
             let c = st.config().await;
-            html(page(&ctx, &["Firewall", "Rules", "Edit"], rule_form(&c, &r, &e, &format!("/firewall/rules/{iface}"))))
+            html(page(&ctx, &["Firewall", "Rules", &iface_name(&c, &iface), "Edit Rule"], rule_form(&c, &r, &e, &format!("/firewall/rules/{iface}"))))
         }
     }
 }
@@ -247,87 +265,69 @@ pub async fn rule_op(
     }
 }
 
-// ---------- NAT ----------
+// ---------- Port forwards ----------
 
-pub async fn nat(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
+pub async fn forwards(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
     let ctx = st.ctx(&s).await;
     let c = st.config().await;
     let body = html! {
+        p.lead {
+            "A port forward makes a service on an internal host reachable from outside. Connections to the external port on a WAN interface "
+            "are redirected to the internal host and port. The firewall rule that permits this traffic is created automatically and is shown, "
+            "read-only, on the interface's rules tab."
+        }
         (panel_flush("Port Forwards", html! {
             table.table {
                 thead { tr {
-                    th.w-icon {} th { "Interface" } th { "Protocol" } th { "Source" } th { "Dest. Port" }
-                    th { "NAT IP" } th { "NAT Port" } th { "Description" } th.actions { "Actions" }
+                    th.w-icon {} th { "Interface" } th { "External port" } th { "Internal host" } th { "Allowed sources" } th { "Description" } th.actions { "Actions" }
                 } }
                 tbody {
-                    @if c.nat.port_forwards.is_empty() { (empty_row(9, "No port forwards.")) }
+                    @if c.nat.port_forwards.is_empty() { (empty_row(7, "No port forwards are defined.")) }
                     @for (i, p) in c.nat.port_forwards.iter().enumerate() {
-                        tr class=[(!p.enabled).then_some("disabled")] {
+                        @let href = format!("/firewall/forwards/edit/{i}");
+                        tr class=[(!p.enabled).then_some("disabled")] data-href=(href) tabindex="0" title="Edit port forward" {
                             td { (action_icon("pass", p.enabled)) }
-                            td { (c.iface(&p.interface).map(|i| i.label()).unwrap_or_else(|| p.interface.to_uppercase())) }
-                            td { (p.protocol.to_uppercase()) }
+                            td { (iface_name(&c, &p.interface)) }
+                            td { (p.protocol.to_uppercase()) " " (port_cell(&c, &p.dest_port)) }
+                            td { span.mono { (p.target) } ":" (if p.target_port.is_empty() { &p.dest_port } else { &p.target_port }) }
                             td { (addr_label(&c, &p.source)) }
-                            td { (p.dest_port) }
-                            td.mono { (p.target) }
-                            td { (if p.target_port.is_empty() { &p.dest_port } else { &p.target_port }) }
-                            td { (p.description) @if !p.filter_rule { span.muted { " (no filter rule)" } } }
+                            td { (p.description) }
                             td.actions {
-                                a.icon-btn href={ "/firewall/nat/edit/" (i) } title="Edit" { (PreEscaped(ICON_EDIT)) }
-                                (post_btn(&format!("/firewall/nat/{i}/toggle"), ICON_TOGGLE, if p.enabled { "Disable" } else { "Enable" }, "", None))
-                                (post_btn(&format!("/firewall/nat/{i}/delete"), ICON_DELETE, "Delete", "danger", Some("Delete this port forward?")))
+                                a.icon-btn href=(href) title="Edit" aria-label="Edit" { (PreEscaped(ICON_EDIT)) }
+                                (post_btn(&format!("/firewall/forwards/{i}/toggle"), ICON_TOGGLE, if p.enabled { "Disable" } else { "Enable" }, "", None))
+                                (post_btn(&format!("/firewall/forwards/{i}/delete"), ICON_DELETE, "Delete", "danger", Some("Delete this port forward?")))
                             }
                         }
                     }
                 }
             }
         }))
-        div.form-actions { a.btn.btn-success href="/firewall/nat/edit/new" { (PreEscaped(ICON_ADD)) " Add port forward" } }
-        form method="post" action="/firewall/nat/outbound" {
-            (panel("Outbound NAT", html! {
-                (select_field("Mode", "outbound", &c.nat.outbound,
-                    &[("automatic", "Automatic: traffic from LAN interfaces is translated to the address of the egress WAN"), ("disabled", "Disabled")], ""))
-            }))
-            (save_bar(""))
-        }
+        div.form-actions { a.btn.btn-success href="/firewall/forwards/edit/new" { (PreEscaped(ICON_ADD)) " Add port forward" } }
+        p.help { "Outbound NAT is configured per WAN interface on its interface page." }
     };
-    html(page(&ctx, &["Firewall", "NAT"], body))
-}
-
-pub async fn nat_outbound(State(st): State<S>, Extension(s): Extension<Sess>, Form(f): Form<F>) -> Response {
-    let mode = fget(&f, "outbound");
-    let res = st
-        .mutate(|c| {
-            if mode != "automatic" && mode != "disabled" {
-                return Err(vec!["Unknown mode.".into()]);
-            }
-            c.nat.outbound = mode.clone();
-            Ok(())
-        })
-        .await;
-    match res {
-        Ok(()) => back(&st, &s, "/firewall/nat", "success", "Outbound NAT saved."),
-        Err(e) => back(&st, &s, "/firewall/nat", "danger", e.join("\n")),
-    }
+    html(page(&ctx, &["Firewall", "Port Forwards"], body))
 }
 
 fn pf_form(c: &Config, p: &PortForward, errs: &[String]) -> Markup {
     let wans = iface_choices(c, |i| i.is_wan());
     html! {
         (errors(errs))
-        (addr_datalist(c))
         form method="post" {
-            (panel("Edit Port Forward", html! {
-                (check_field("Disabled", "disabled", !p.enabled, "Disable this port forward", ""))
-                (select_field("Interface", "interface", &p.interface, &as_opts(&wans), "WAN interface on which the traffic is received."))
-                (select_field("Protocol", "protocol", &p.protocol, &[("tcp", "TCP"), ("udp", "UDP"), ("tcp/udp", "TCP/UDP")], ""))
-                (text_field_list("Source", "source", &p.source, "addr-keywords", "any, an IPv4 address or network, or an address alias allowed to use this forward."))
-                (text_field("Destination port", "dest_port", &p.dest_port, "External port or range on the interface address. Example: 443."))
-                (text_field("Redirect target IP", "target", &p.target, "Internal host that receives the traffic."))
-                (text_field("Redirect target port", "target_port", &p.target_port, "Port on the internal host. When blank, the destination port is used."))
-                (text_field("Description", "description", &p.description, ""))
-                (check_field("Filter rule", "filter_rule", p.filter_rule, "Create an associated firewall rule permitting this traffic", "When disabled, a separate rule on the interface is required."))
+            (panel("External Side", html! {
+                (check_field("Disabled", "disabled", !p.enabled, "Disable this port forward", "The port forward is retained but not applied."))
+                (select_field("Interface", "interface", &p.interface, &as_opts(&wans), "WAN interface on which connections are received."))
+                (select_field("Protocol", "protocol", &p.protocol, &[("tcp", "TCP"), ("udp", "UDP"), ("tcp/udp", "TCP and UDP")], ""))
+                (port_picker(c, "External port", "dest_port", &p.dest_port, "Port or range on the WAN interface address.", false, false))
+                (addr_picker(c, "Allowed sources", "source", &p.source, "External hosts permitted to connect. Normally Any.", AddrChoices { firewall: false, interfaces: false }))
             }))
-            (save_bar("/firewall/nat"))
+            (panel("Internal Side", html! {
+                (text_field("Internal host", "target", &p.target, "IPv4 address of the internal host. Example: 192.168.1.20."))
+                (text_field("Internal port", "target_port", &p.target_port, "Port on the internal host. When blank, the external port is used."))
+            }))
+            (panel("Description", html! {
+                (text_field("Description", "description", &p.description, "Shown in the port forward list and on the rules tab."))
+            }))
+            (save_bar("/firewall/forwards"))
         }
     }
 }
@@ -343,21 +343,22 @@ pub async fn pf_edit(State(st): State<S>, Extension(s): Extension<Sess>, Path(id
         },
         None => return not_found(),
     };
-    html(page(&ctx, &["Firewall", "NAT", "Port Forward"], pf_form(&c, &p, &[])))
+    let title = if idx == "new" { "Add" } else { "Edit" };
+    html(page(&ctx, &["Firewall", "Port Forwards", title], pf_form(&c, &p, &[])))
 }
 
 pub async fn pf_save(State(st): State<S>, Extension(s): Extension<Sess>, Path(idx): Path<String>, Form(f): Form<F>) -> Response {
     let Some(idx) = parse_idx(&idx) else { return not_found() };
+    let src = fpick(&f, "source");
     let p = PortForward {
         enabled: !fon(&f, "disabled"),
         interface: fget(&f, "interface"),
         protocol: fget(&f, "protocol"),
-        source: if fget(&f, "source").is_empty() { "any".into() } else { fget(&f, "source") },
-        dest_port: fget(&f, "dest_port"),
+        source: if src.is_empty() { "any".into() } else { src },
+        dest_port: fpick(&f, "dest_port"),
         target: fget(&f, "target"),
         target_port: fget(&f, "target_port"),
         description: fget(&f, "description"),
-        filter_rule: fon(&f, "filter_rule"),
     };
     let res = st
         .mutate(|c| {
@@ -373,11 +374,11 @@ pub async fn pf_save(State(st): State<S>, Extension(s): Extension<Sess>, Path(id
         })
         .await;
     match res {
-        Ok(()) => back(&st, &s, "/firewall/nat", "success", "Port forward saved."),
+        Ok(()) => back(&st, &s, "/firewall/forwards", "success", "Port forward saved."),
         Err(e) => {
             let ctx = st.ctx(&s).await;
             let c = st.config().await;
-            html(page(&ctx, &["Firewall", "NAT", "Port Forward"], pf_form(&c, &p, &e)))
+            html(page(&ctx, &["Firewall", "Port Forwards", "Edit"], pf_form(&c, &p, &e)))
         }
     }
 }
@@ -400,8 +401,8 @@ pub async fn pf_op(State(st): State<S>, Extension(s): Extension<Sess>, Path((idx
         })
         .await;
     match res {
-        Ok(()) => Redirect::to("/firewall/nat").into_response(),
-        Err(e) => back(&st, &s, "/firewall/nat", "danger", e.join("\n")),
+        Ok(()) => Redirect::to("/firewall/forwards").into_response(),
+        Err(e) => back(&st, &s, "/firewall/forwards", "danger", e.join("\n")),
     }
 }
 

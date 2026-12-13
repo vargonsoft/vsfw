@@ -341,7 +341,7 @@ pub fn generate(c: &Config) -> String {
         if protect {
             l!("\t\tjump protect_{id}");
         }
-        for p in c.nat.port_forwards.iter().filter(|p| p.enabled && p.filter_rule && p.interface == *id) {
+        for p in c.nat.port_forwards.iter().filter(|p| p.enabled && p.interface == *id) {
             let port = if p.target_port.is_empty() { &p.dest_port } else { &p.target_port };
             let proto = proto_match(&p.protocol, Fam::V4).unwrap_or("meta l4proto tcp");
             l!(
@@ -436,9 +436,10 @@ pub fn generate(c: &Config) -> String {
         }
     }
     let lan_nets: Vec<String> = c.lans().filter_map(|i| i.net4()).collect();
-    if c.nat.outbound == "automatic" && !lan_nets.is_empty() && !wan_devs.is_empty() {
+    let nat_devs: Vec<String> = wans.iter().filter(|w| w.outbound_nat).map(|w| w.device.clone()).collect();
+    if !lan_nets.is_empty() && !nat_devs.is_empty() {
         let nets = if lan_nets.len() == 1 { lan_nets[0].clone() } else { format!("{{ {} }}", lan_nets.join(", ")) };
-        l!("\t\toifname {} ip saddr {nets} masquerade comment \"Automatic outbound NAT\"", dev_set(&wan_devs));
+        l!("\t\toifname {} ip saddr {nets} masquerade comment \"Outbound NAT\"", dev_set(&nat_devs));
     } else {
         l!("\t\t# outbound NAT disabled");
     }
@@ -480,6 +481,16 @@ mod tests {
         assert!(s.contains("set a_Web_Ports_p { type inet_service; flags interval; auto-merge; elements = { 443, 80, 8000-8080 } }"));
         assert!(s.contains("set a_Trusted_4 { type ipv4_addr; flags interval; auto-merge; elements = { 10.20.30.0/25, 10.20.30.40, 10.20.30.41 } }"));
         assert!(s.contains("ip saddr @a_Trusted_4 ip daddr @a_Web_Servers_4 meta l4proto tcp th dport @a_Web_Ports_p counter accept"));
+    }
+
+    #[test]
+    fn outbound_nat_per_wan() {
+        let mut c = sample();
+        assert!(generate(&c).contains("masquerade"));
+        for w in c.interfaces.iter_mut().filter(|i| i.is_wan()) {
+            w.outbound_nat = false;
+        }
+        assert!(!generate(&c).contains("masquerade"));
     }
 
     #[test]

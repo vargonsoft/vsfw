@@ -29,7 +29,7 @@ fn menu(ctx: &Ctx) -> Vec<(&'static str, Vec<(String, String)>)> {
     vec![
         ("System", vec![s("General Setup", "/system/general")]),
         ("Interfaces", ifs),
-        ("Firewall", vec![s("Aliases", "/firewall/aliases"), s("Rules", "/firewall/rules"), s("NAT", "/firewall/nat")]),
+        ("Firewall", vec![s("Rules", "/firewall/rules"), s("Port Forwards", "/firewall/forwards"), s("Aliases", "/firewall/aliases")]),
         (
             "Services",
             vec![
@@ -197,15 +197,6 @@ pub fn text_field(label: &str, name: &str, value: &str, h: &str) -> Markup {
     }
 }
 
-pub fn text_field_list(label: &str, name: &str, value: &str, list: &str, h: &str) -> Markup {
-    html! {
-        div.form-row {
-            label for=(name) { (label) }
-            div.field { input type="text" id=(name) name=(name) value=(value) list=(list); (help(h)) }
-        }
-    }
-}
-
 pub fn password_field(label: &str, name: &str, h: &str) -> Markup {
     html! {
         div.form-row {
@@ -274,7 +265,7 @@ pub fn errors(errs: &[String]) -> Markup {
     html! {
         @if !errs.is_empty() {
             div.alert.alert-danger {
-                strong { "Please fix the following:" }
+                strong { "The following errors must be corrected:" }
                 ul { @for e in errs { li { (e) } } }
             }
         }
@@ -294,33 +285,11 @@ pub fn empty_row(cols: usize, text: &str) -> Markup {
     html! { tr { td.empty colspan=(cols) { (text) } } }
 }
 
-/// Suggestions for address fields: keywords, each interface's subnet and address, and aliases.
-pub fn addr_datalist(c: &Config) -> Markup {
-    html! {
-        datalist #addr-keywords {
-            option value="any" { "Any" }
-            option value="self" { "This firewall" }
-            @for i in &c.interfaces {
-                option value={ (i.id) "-net" } { (i.label()) " subnet" }
-                option value={ (i.id) "-address" } { (i.label()) " address" }
-            }
-            @for a in c.aliases.iter().filter(|a| a.kind != "port") {
-                option value=(a.name) { "Alias: " (a.description) }
-            }
-        }
-        datalist #port-aliases {
-            @for a in c.aliases.iter().filter(|a| a.kind == "port") {
-                option value=(a.name) { "Alias: " (a.description) }
-            }
-        }
-    }
-}
-
 /// Friendly display for an address spec.
 pub fn addr_label(c: &Config, s: &str) -> Markup {
     let name = |id: &str| c.iface(id).map(|i| i.label()).unwrap_or_else(|| id.to_uppercase());
     match parse_addr(s) {
-        Some(Addr::Any) => html! { "*" },
+        Some(Addr::Any) => html! { "any" },
         Some(Addr::SelfAddr) => html! { "This firewall" },
         Some(Addr::Net(id)) => html! { (name(id)) " subnet" },
         Some(Addr::IfAddr(id)) => html! { (name(id)) " address" },
@@ -346,11 +315,124 @@ pub fn as_opts(v: &[(String, String)]) -> Vec<(&str, &str)> {
 
 pub fn port_cell(c: &Config, s: &str) -> Markup {
     if s.is_empty() {
-        html! { "*" }
+        html! { "any port" }
     } else if c.alias(s).is_some() {
         alias_chip(c, s)
+    } else if let Some((_, name)) = SERVICES.iter().find(|(p, _)| *p == s) {
+        html! { (name) }
     } else {
         html! { (s) }
+    }
+}
+
+/// Value of the picker option that reveals the free-form field.
+pub const CUSTOM: &str = "__custom";
+
+/// Well-known services offered by port pickers: (port, label).
+pub const SERVICES: &[(&str, &str)] = &[
+    ("21", "FTP (21)"),
+    ("22", "SSH (22)"),
+    ("25", "SMTP (25)"),
+    ("53", "DNS (53)"),
+    ("80", "HTTP (80)"),
+    ("123", "NTP (123)"),
+    ("443", "HTTPS (443)"),
+    ("465", "SMTPS (465)"),
+    ("587", "Mail submission (587)"),
+    ("993", "IMAPS (993)"),
+    ("1194", "OpenVPN (1194)"),
+    ("3389", "RDP (3389)"),
+    ("51820", "WireGuard (51820)"),
+];
+
+/// Read a picker: the selected option, or the free-form field when "custom" is selected.
+pub fn fpick(f: &super::F, name: &str) -> String {
+    match f.get(&format!("{name}_pick")).map(|s| s.as_str()) {
+        Some(CUSTOM) | None => f.get(name).map(|s| s.trim().to_string()).unwrap_or_default(),
+        Some(v) => v.to_string(),
+    }
+}
+
+/// Which address choices a picker offers.
+pub struct AddrChoices {
+    pub firewall: bool,
+    pub interfaces: bool,
+}
+
+/// Address picker: Any, This firewall, interface subnets and addresses, aliases, or a specific address.
+pub fn addr_picker(c: &Config, label: &str, name: &str, value: &str, h: &str, ch: AddrChoices) -> Markup {
+    let value = if value.is_empty() { "any" } else { value };
+    let mut known: Vec<String> = vec!["any".into()];
+    if ch.firewall {
+        known.push("self".into());
+    }
+    if ch.interfaces {
+        for i in &c.interfaces {
+            known.push(format!("{}-net", i.id));
+            known.push(format!("{}-address", i.id));
+        }
+    }
+    let aliases: Vec<&crate::model::Alias> = c.aliases.iter().filter(|a| a.kind != "port").collect();
+    known.extend(aliases.iter().map(|a| a.name.clone()));
+    let custom = !known.iter().any(|k| k == value);
+    html! {
+        div.form-row {
+            label for=(name) { (label) }
+            div.field {
+                div.picker {
+                    select id=(name) name={ (name) "_pick" } data-custom=(CUSTOM) {
+                        option value="any" selected[value == "any"] { "Any" }
+                        @if ch.firewall { option value="self" selected[value == "self"] { "This firewall (all its addresses)" } }
+                        @if ch.interfaces {
+                            optgroup label="Interface subnets" {
+                                @for i in &c.interfaces { @let v = format!("{}-net", i.id); option value=(v) selected[v == value] { (i.label()) " subnet" } }
+                            }
+                            optgroup label="Interface addresses" {
+                                @for i in &c.interfaces { @let v = format!("{}-address", i.id); option value=(v) selected[v == value] { (i.label()) " address" } }
+                            }
+                        }
+                        @if !aliases.is_empty() {
+                            optgroup label="Aliases" {
+                                @for a in &aliases { option value=(a.name) selected[a.name == value] { (a.name) @if !a.description.is_empty() { " (" (a.description) ")" } } }
+                            }
+                        }
+                        option value=(CUSTOM) selected[custom] { "Specific address or network…" }
+                    }
+                    input type="text" name=(name) value=[custom.then_some(value)] placeholder="10.0.0.5 or 10.0.0.0/24" aria-label={ (label) " address" } hidden[!custom];
+                }
+                (help(h))
+            }
+        }
+    }
+}
+
+/// Port picker: optionally Any, common services, optionally port aliases, or a custom port or range.
+pub fn port_picker(c: &Config, label: &str, name: &str, value: &str, h: &str, allow_any: bool, aliases: bool) -> Markup {
+    let port_aliases: Vec<&crate::model::Alias> = if aliases { c.aliases.iter().filter(|a| a.kind == "port").collect() } else { vec![] };
+    let known = (allow_any && value.is_empty()) || SERVICES.iter().any(|(p, _)| *p == value) || port_aliases.iter().any(|a| a.name == value);
+    let custom = !known;
+    html! {
+        div.form-row {
+            label for=(name) { (label) }
+            div.field {
+                div.picker {
+                    select id=(name) name={ (name) "_pick" } data-custom=(CUSTOM) {
+                        @if allow_any { option value="" selected[value.is_empty()] { "Any" } }
+                        optgroup label="Services" {
+                            @for (p, l) in SERVICES { option value=(p) selected[*p == value] { (l) } }
+                        }
+                        @if !port_aliases.is_empty() {
+                            optgroup label="Port aliases" {
+                                @for a in &port_aliases { option value=(a.name) selected[a.name == value] { (a.name) @if !a.description.is_empty() { " (" (a.description) ")" } } }
+                            }
+                        }
+                        option value=(CUSTOM) selected[custom] { "Other port or range…" }
+                    }
+                    input type="text" name=(name) value=[custom.then_some(value)] placeholder="8080 or 8000-8100" aria-label={ (label) " number" } hidden[!custom];
+                }
+                (help(h))
+            }
+        }
     }
 }
 

@@ -570,7 +570,7 @@ fn import_filter(root: Node, c: &mut Config, n: &mut Notes) -> HashSet<String> {
         let aid = text(r, "associated-rule-id");
         if !aid.is_empty() {
             assoc.insert(aid);
-            continue; // recreated from the port forward's "filter_rule" flag
+            continue; // recreated from the port forward
         }
         if has(r, "floating") {
             n.skip("Firewall", format!("Floating rule {label} is not supported yet."));
@@ -644,10 +644,13 @@ fn import_filter(root: Node, c: &mut Config, n: &mut Notes) -> HashSet<String> {
 fn import_nat(root: Node, c: &mut Config, n: &mut Notes, assoc: &HashSet<String>) {
     let Some(nat) = child(root, "nat") else { return };
     match text(nat, "outbound/mode").as_str() {
-        "" | "automatic" => c.nat.outbound = "automatic".into(),
-        "disabled" => c.nat.outbound = "disabled".into(),
+        "" | "automatic" => {}
+        "disabled" => {
+            for w in c.interfaces.iter_mut().filter(|i| i.is_wan()) {
+                w.outbound_nat = false;
+            }
+        }
         m => {
-            c.nat.outbound = "automatic".into();
             let count = path(nat, "outbound").map(|o| kids(o, "rule").len()).unwrap_or(0);
             n.warn("NAT", format!("Outbound NAT mode '{m}' became automatic; {count} manual outbound rules were not imported."));
         }
@@ -701,7 +704,9 @@ fn import_nat(root: Node, c: &mut Config, n: &mut Notes, assoc: &HashSet<String>
             _ => dest_port.clone(),
         };
         let aid = text(r, "associated-rule-id");
-        let filter_rule = aid == "pass" || assoc.contains(&aid);
+        if !(aid == "pass" || assoc.contains(&aid)) {
+            n.warn("NAT", format!("Port forward {label} has no associated rule in pfSense. vsfw always permits forwarded traffic from the allowed sources; restrict the sources if required."));
+        }
         if has(r, "natreflection") && text(r, "natreflection") != "disable" {
             n.warn("NAT", format!("Port forward {label}: NAT reflection is not supported yet."));
         }
@@ -714,7 +719,6 @@ fn import_nat(root: Node, c: &mut Config, n: &mut Notes, assoc: &HashSet<String>
             target,
             target_port,
             description: descr,
-            filter_rule,
         });
     }
     let on = c.nat.port_forwards.iter().filter(|p| p.enabled).count();
@@ -1161,7 +1165,7 @@ pub(crate) mod tests {
         assert!(notes.iter().any(|n| n.msg.contains("'Block list'") && n.msg.contains("BlockList")));
         assert_eq!(c.nat.port_forwards.len(), 2);
         let fwd = &c.nat.port_forwards[0];
-        assert!(fwd.enabled && fwd.filter_rule);
+        assert!(fwd.enabled);
         assert_eq!((fwd.dest_port.as_str(), fwd.target.as_str(), fwd.target_port.as_str()), ("443", "10.20.30.40", "443"));
         assert!(!c.nat.port_forwards[1].enabled);
         assert_eq!(validate(&c), Vec::<String>::new());

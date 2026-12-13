@@ -162,6 +162,8 @@ pub struct Interface {
     pub track_prefix_id: u32,
     pub block_private: bool,
     pub block_bogons: bool,
+    /// WAN only: translate traffic from LAN networks to this interface's address.
+    pub outbound_nat: bool,
     /// 0 = leave the default.
     pub mtu: u32,
 }
@@ -187,6 +189,7 @@ impl Default for Interface {
             track_prefix_id: 0,
             block_private: false,
             block_bogons: false,
+            outbound_nat: true,
             mtu: 0,
         }
     }
@@ -268,18 +271,10 @@ impl Default for Rule {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Nat {
-    /// automatic | disabled
-    pub outbound: String,
     pub port_forwards: Vec<PortForward>,
-}
-
-impl Default for Nat {
-    fn default() -> Self {
-        Nat { outbound: "automatic".into(), port_forwards: vec![] }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -296,8 +291,6 @@ pub struct PortForward {
     pub target: String,
     pub target_port: String,
     pub description: String,
-    /// Add a matching pass rule automatically (pfSense's "associated filter rule").
-    pub filter_rule: bool,
 }
 
 impl Default for PortForward {
@@ -311,7 +304,6 @@ impl Default for PortForward {
             target: String::new(),
             target_port: String::new(),
             description: String::new(),
-            filter_rule: true,
         }
     }
 }
@@ -682,7 +674,7 @@ impl Config {
             if seen.iter().any(|s| s == name) {
                 return Err(format!("contains itself ({} → {name})", seen.join(" → ")));
             }
-            let a = c.alias(name).ok_or_else(|| format!("alias '{name}' doesn't exist"))?;
+            let a = c.alias(name).ok_or_else(|| format!("alias '{name}' does not exist"))?;
             seen.push(name.to_string());
             for e in &a.entries {
                 if c.alias(e).is_some() {
@@ -742,10 +734,10 @@ pub fn parse_addr(s: &str) -> Option<Addr<'_>> {
 /// What's wrong with an address spec in this config, if anything.
 pub fn check_addr(c: &Config, s: &str) -> Option<String> {
     match parse_addr(s) {
-        None => Some(format!("'{s}' isn't an address, network, interface subnet or alias.")),
-        Some(Addr::Net(id) | Addr::IfAddr(id)) if c.iface(id).is_none() => Some(format!("'{s}' refers to interface '{id}', which doesn't exist.")),
+        None => Some(format!("'{s}' is not an address, network, interface subnet or alias.")),
+        Some(Addr::Net(id) | Addr::IfAddr(id)) if c.iface(id).is_none() => Some(format!("'{s}' refers to interface '{id}', which does not exist.")),
         Some(Addr::Alias(a)) => match c.alias(a) {
-            None => Some(format!("alias '{a}' doesn't exist.")),
+            None => Some(format!("alias '{a}' does not exist.")),
             Some(al) if al.kind == "port" => Some(format!("'{a}' is a port alias, not an address alias.")),
             _ => None,
         },
@@ -760,8 +752,8 @@ pub fn check_port(c: &Config, s: &str) -> Option<String> {
     }
     match c.alias(s) {
         Some(a) if a.kind == "port" => None,
-        Some(_) => Some(format!("'{s}' isn't a port alias.")),
-        None => Some(format!("'{s}' isn't a port, range or port alias.")),
+        Some(_) => Some(format!("'{s}' is not a port alias.")),
+        None => Some(format!("'{s}' is not a port, range or port alias.")),
     }
 }
 
@@ -888,14 +880,14 @@ pub fn validate_interface(c: &Config, i: &Interface) -> Vec<String> {
         e.push(format!("{name}: type must be WAN or LAN."));
     }
     if !is_device_name(&i.device) {
-        e.push(format!("{name}: network device '{}' isn't a valid Linux device name (at most 15 characters).", i.device));
+        e.push(format!("{name}: network device '{}' is not a valid Linux device name (at most 15 characters).", i.device));
     }
     if i.is_vlan() {
         if !(1..=4094).contains(&i.vlan_tag) {
             e.push(format!("{name}: VLAN tag must be 1-4094."));
         }
         if !is_device_name(&i.vlan_parent) {
-            e.push(format!("{name}: VLAN parent '{}' isn't a valid device name.", i.vlan_parent));
+            e.push(format!("{name}: VLAN parent '{}' is not a valid device name.", i.vlan_parent));
         }
         if i.vlan_parent == i.device {
             e.push(format!("{name}: a VLAN needs its own device name, e.g. {}.{}.", i.vlan_parent, i.vlan_tag));
@@ -913,7 +905,7 @@ pub fn validate_interface(c: &Config, i: &Interface) -> Vec<String> {
     }
     for r in &i.dhcp_reject_from {
         if !is_ipv4(r) {
-            e.push(format!("{name}: '{r}' isn't an IPv4 address."));
+            e.push(format!("{name}: '{r}' is not an IPv4 address."));
         }
     }
     match i.ipv6.as_str() {
@@ -924,11 +916,11 @@ pub fn validate_interface(c: &Config, i: &Interface) -> Vec<String> {
             }
         }
         "dhcp6" => e.push(format!("{name}: only WAN interfaces can use DHCPv6; LAN interfaces track a WAN.")),
-        "track" if i.is_wan() => e.push(format!("{name}: a WAN interface can't track another interface.")),
+        "track" if i.is_wan() => e.push(format!("{name}: a WAN interface cannot track another interface.")),
         "track" => match c.iface(&i.track_interface) {
             Some(w) if w.is_wan() && w.ipv6 == "dhcp6" => {}
             Some(w) => e.push(format!("{name}: can only track a WAN interface that uses DHCPv6, not {}.", w.label())),
-            None => e.push(format!("{name}: tracks interface '{}', which doesn't exist.", i.track_interface)),
+            None => e.push(format!("{name}: tracks interface '{}', which does not exist.", i.track_interface)),
         },
         s if is_cidr6(s) => {}
         s => e.push(format!("{name}: IPv6 '{s}' must be DHCPv6, track, none, or an address with prefix.")),
@@ -942,7 +934,7 @@ pub fn validate_interface(c: &Config, i: &Interface) -> Vec<String> {
 pub fn validate_alias(c: &Config, a: &Alias) -> Vec<String> {
     let mut e = vec![];
     if !is_alias_name(&a.name) {
-        e.push(format!("Alias name '{}' may only use letters, digits and _, and can't start with a digit.", a.name));
+        e.push(format!("Alias name '{}' may only use letters, digits and _, and cannot start with a digit.", a.name));
     }
     if !["host", "network", "port"].contains(&a.kind.as_str()) {
         e.push(format!("Alias {}: type must be host, network or port.", a.name));
@@ -957,7 +949,7 @@ pub fn validate_alias(c: &Config, a: &Alias) -> Vec<String> {
             None => is_ip_or_net(x),
         };
         if !ok {
-            e.push(format!("Alias {}: '{x}' isn't valid in a {} alias.", a.name, a.kind));
+            e.push(format!("Alias {}: '{x}' is not valid in a {} alias.", a.name, a.kind));
         }
     }
     e
@@ -970,7 +962,7 @@ pub fn validate_rule(c: &Config, r: &Rule) -> Vec<String> {
         e.push(format!("Unknown action '{}'.", r.action));
     }
     if c.iface(&r.interface).is_none() {
-        e.push(format!("Interface '{}' doesn't exist.", r.interface));
+        e.push(format!("Interface '{}' does not exist.", r.interface));
     }
     if !["inet", "inet6", "inet46"].contains(&r.family.as_str()) {
         e.push(format!("Unknown address family '{}'.", r.family));
@@ -997,24 +989,24 @@ pub fn validate_port_forward(c: &Config, p: &PortForward) -> Vec<String> {
     match c.iface(&p.interface) {
         Some(i) if i.is_wan() => {}
         Some(i) => e.push(format!("Port forwards must be on a WAN interface; {} is a LAN interface.", i.label())),
-        None => e.push(format!("Interface '{}' doesn't exist.", p.interface)),
+        None => e.push(format!("Interface '{}' does not exist.", p.interface)),
     }
     let src_ok = p.source == "any" || is_v4_spec(&p.source) || c.alias(&p.source).map(|a| a.kind != "port").unwrap_or(false);
     if !src_ok {
-        e.push("Source must be 'any', an IPv4 address or network, or an address alias.".into());
+        e.push("Allowed sources must be Any, an IPv4 address or network, or an address alias.".into());
     }
     if p.dest_port.is_empty() || !is_port_spec(&p.dest_port) {
-        e.push("Destination port must be a port or range.".into());
+        e.push("External port must be a port or range.".into());
     }
     if !is_ipv4(&p.target) {
-        e.push("Redirect target must be an IPv4 address.".into());
+        e.push("Internal host must be an IPv4 address.".into());
     }
     if !is_port_spec(&p.target_port) {
-        e.push("Redirect port must be a port or range.".into());
+        e.push("Internal port must be a port or range.".into());
     }
     if let Some((a, b)) = port_range(&p.target_port) {
         if a != b && p.target_port != p.dest_port {
-            e.push("Redirect port must be a single port, or the same range as the destination port.".into());
+            e.push("Internal port must be a single port or the same range as the external port.".into());
         }
     }
     e
@@ -1022,7 +1014,7 @@ pub fn validate_port_forward(c: &Config, p: &PortForward) -> Vec<String> {
 
 pub fn validate_dhcp4(c: &Config, d: &Dhcp4) -> Vec<String> {
     let Some(i) = c.iface(&d.interface) else {
-        return vec![format!("DHCP server: interface '{}' doesn't exist.", d.interface)];
+        return vec![format!("DHCP server: interface '{}' does not exist.", d.interface)];
     };
     let name = i.label();
     let mut e = vec![];
@@ -1037,7 +1029,7 @@ pub fn validate_dhcp4(c: &Config, d: &Dhcp4) -> Vec<String> {
                     if !is_ipv4(ip) {
                         e.push(format!("DHCP server on {name}: range {what} must be an IPv4 address."));
                     } else if !in_net4(ip, &net) {
-                        e.push(format!("DHCP server on {name}: range {what} {ip} isn't in {net}."));
+                        e.push(format!("DHCP server on {name}: range {what} {ip} is not in {net}."));
                     }
                 }
             }
@@ -1110,7 +1102,7 @@ pub fn validate(c: &Config) -> Vec<String> {
             e.push(format!("Two DHCPv6 servers on interface '{}'.", d.interface));
         }
         if c.iface(&d.interface).is_none() {
-            e.push(format!("DHCPv6 server: interface '{}' doesn't exist.", d.interface));
+            e.push(format!("DHCPv6 server: interface '{}' does not exist.", d.interface));
         }
         for s in &d.static_maps {
             if !is_duid(&s.duid) {
@@ -1127,18 +1119,18 @@ pub fn validate(c: &Config) -> Vec<String> {
         }
         for id in &c.upnp.interfaces {
             if !c.iface(id).map(|i| !i.is_wan()).unwrap_or(false) {
-                e.push(format!("UPnP: '{id}' isn't a LAN interface."));
+                e.push(format!("UPnP: '{id}' is not a LAN interface."));
             }
         }
     }
     for d in c.ddns.iter().filter(|d| d.enabled) {
         if c.iface(&d.interface).is_none() {
-            e.push(format!("Dynamic DNS {}.{}: interface '{}' doesn't exist.", d.host, d.domain, d.interface));
+            e.push(format!("Dynamic DNS {}.{}: interface '{}' does not exist.", d.host, d.domain, d.interface));
         }
     }
     for a in &c.management.wan_allow_from {
         if !is_ip_or_net(a) {
-            e.push(format!("Management access: '{a}' isn't an address or network."));
+            e.push(format!("Management access: '{a}' is not an address or network."));
         }
     }
     if c.dns.enabled && c.system.dns_servers.is_empty() {
@@ -1197,7 +1189,7 @@ mod tests {
     fn dhcp_range_must_fit_subnet() {
         let mut c = Config::default();
         c.dhcp4[0].range_end = "10.9.9.9".into();
-        assert!(validate_dhcp4(&c, &c.dhcp4[0]).iter().any(|m| m.contains("isn't in")));
+        assert!(validate_dhcp4(&c, &c.dhcp4[0]).iter().any(|m| m.contains("is not in")));
     }
 
     #[test]
