@@ -605,23 +605,30 @@ pub async fn ddns(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
             (save_bar(""))
         }
         @if !c.ddns_enabled && c.ddns.iter().any(|d| d.enabled) {
-            div.alert.alert-info { "The Dynamic DNS service is disabled. No client updates are sent." }
+            div.alert.alert-info { "The Dynamic DNS service is disabled. No client updates are sent, including for clients switched On below." }
         }
         (panel_flush("Dynamic DNS Clients", html! {
             table.table {
-                thead { tr { th.w-icon {} th { "Service" } th { "Hostname" } th { "IP from" } th { "Description" } th.actions { "Actions" } } }
+                thead { tr { th { "Updates" } th { "Hostname" } th { "Service" } th { "IP from" } th { "Description" } th.actions { "Actions" } } }
                 tbody {
                     @if c.ddns.is_empty() { (empty_row(6, "No Dynamic DNS clients are defined.")) }
                     @for (i, d) in c.ddns.iter().enumerate() {
-                        tr class=[(!d.enabled).then_some("disabled")] {
-                            td { @if d.enabled { span.badge.badge-ok { "on" } } @else { span.badge.badge-muted { "off" } } }
+                        @let href = format!("/services/ddns/edit/{i}");
+                        tr class=[(!d.enabled).then_some("disabled")] data-href=(href) tabindex="0" title="Edit client" {
+                            td {
+                                form.inline method="post" action={ "/services/ddns/" (i) "/toggle" } {
+                                    button.switch type="submit" role="switch" aria-checked=(if d.enabled { "true" } else { "false" })
+                                        title=(if d.enabled { "Disable updates for this hostname" } else { "Enable updates for this hostname" }) {
+                                        span.knob {} (if d.enabled { "On" } else { "Off" })
+                                    }
+                                }
+                            }
+                            td { strong { (if d.host == "@" { d.domain.clone() } else { format!("{}.{}", d.host, d.domain) }) } }
                             td { (d.provider) }
-                            td { (if d.host == "@" { d.domain.clone() } else { format!("{}.{}", d.host, d.domain) }) }
                             td { (if d.ip_source == "web" { "Public IP check".to_string() } else { format!("{} address", c.iface(&d.interface).map(|i| i.label()).unwrap_or_else(|| d.interface.clone())) }) }
                             td { (d.description) }
                             td.actions {
-                                (edit_link(format!("/services/ddns/edit/{i}")))
-                                (post_btn(&format!("/services/ddns/{i}/toggle"), ICON_TOGGLE, if d.enabled { "Disable" } else { "Enable" }, "", None))
+                                (edit_link(href.clone()))
                                 (post_btn(&format!("/services/ddns/{i}/delete"), ICON_DELETE, "Delete", "danger", Some("Delete this client?")))
                             }
                         }

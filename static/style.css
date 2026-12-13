@@ -269,3 +269,12 @@ p.lead { color: var(--muted); }
 details.panel-details { margin-bottom: 1rem; }
 details.panel-details > summary { cursor: pointer; color: var(--muted); padding: .25rem 0 .75rem; font-weight: 600; }
 details.panel-details > summary:hover { color: var(--primary); }
+
+/* On/Off switch button */
+.switch { display: inline-flex; align-items: center; gap: .45rem; padding: 2px 10px 2px 3px; border-radius: 999px; border: 1px solid var(--border, #444);
+  background: var(--surface-2); color: var(--muted); font: inherit; font-size: .8rem; font-weight: 600; cursor: pointer; min-width: 4.2rem; }
+.switch .knob { width: 1rem; height: 1rem; border-radius: 50%; background: var(--muted); }
+.switch[aria-checked="true"] { background: color-mix(in srgb, var(--success) 18%, transparent); color: var(--success); border-color: color-mix(in srgb, var(--success) 45%, transparent); }
+.switch[aria-checked="true"] .knob { background: var(--success); }
+.switch:hover { border-color: var(--primary); }
+.table tr.disabled td:first-child { opacity: 1; }
