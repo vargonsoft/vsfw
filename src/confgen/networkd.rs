@@ -119,7 +119,7 @@ fn network(c: &Config, i: &Interface) -> String {
     }
     l!("IPv4Forwarding=yes");
     l!("IPv6Forwarding=yes");
-    l!("# The firewall uses its own DNS forwarder, not the ISP's servers.");
+    l!("# DNS servers from the ISP are only recorded here; vsfw-dnswatch decides whether to use them.");
     l!("DNSDefaultRoute=no");
     for v in vlans_on(c, &i.device) {
         l!("VLAN={}", v.device);
@@ -139,7 +139,7 @@ fn network(c: &Config, i: &Interface) -> String {
         l!("[DHCPv4]");
         l!("# Identify by MAC address, as pfSense's DHCP client does, so the upstream server keeps the lease.");
         l!("ClientIdentifier=mac");
-        l!("UseDNS=no");
+        l!("UseDNS=yes");
         l!("UseNTP=no");
         l!("RouteMetric={metric}");
         if !i.dhcp_hostname.is_empty() {
@@ -156,7 +156,7 @@ fn network(c: &Config, i: &Interface) -> String {
     }
     if dhcp6 {
         l!("[DHCPv6]");
-        l!("UseDNS=no");
+        l!("UseDNS=yes");
         l!("UseNTP=no");
         if i.pd_length > 0 {
             l!("PrefixDelegationHint=::/{}", i.pd_length);
@@ -167,7 +167,7 @@ fn network(c: &Config, i: &Interface) -> String {
         }
         l!("");
         l!("[IPv6AcceptRA]");
-        l!("UseDNS=no");
+        l!("UseDNS=yes");
         l!("RouteMetric={metric}");
         if i.pd_length > 0 {
             l!("# Ask for a prefix even if the ISP's router advertisement doesn't say to.");

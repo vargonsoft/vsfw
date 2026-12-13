@@ -130,25 +130,30 @@ mod tests {
     }
 }
 
-/// The firewall's own resolver: its DNS forwarder when that has upstream servers,
-/// otherwise the upstream servers directly. None = leave /etc/resolv.conf alone.
+/// The firewall's own resolver when its DNS forwarder runs. Without the forwarder,
+/// vsfw-dnswatch writes /etc/resolv.conf with the upstream servers.
 pub fn resolv_conf(c: &Config) -> Option<String> {
-    let servers = &c.system.dns_servers;
-    if servers.is_empty() {
+    if !c.dns.enabled {
         return None;
     }
-    let mut o = format!("# {HEADER}\n");
-    if c.dns.enabled {
-        o.push_str("nameserver 127.0.0.1\n");
-    } else {
-        for s in servers.iter().take(3) {
-            o.push_str(&format!("nameserver {s}\n"));
-        }
-    }
+    let mut o = format!("# {HEADER}\nnameserver 127.0.0.1\n");
     if !c.system.domain.is_empty() {
         o.push_str(&format!("search {}\n", c.system.domain));
     }
     Some(o)
+}
+
+/// What vsfw-dnswatch needs to keep the upstream servers current.
+pub fn dns_policy(c: &Config) -> String {
+    let p = crate::dnswatch::Policy {
+        manual: c.system.dns_servers.iter().filter(|s| !c.system.dns_off.contains(s)).cloned().collect(),
+        use_isp: c.system.isp_dns,
+        off: c.system.dns_off.clone(),
+        wan_devices: c.wans().map(|w| w.device.clone()).collect(),
+        target: if c.dns.enabled { crate::dnswatch::UPSTREAM.into() } else { "/etc/resolv.conf".into() },
+        extra: if !c.dns.enabled && !c.system.domain.is_empty() { vec![format!("search {}", c.system.domain)] } else { vec![] },
+    };
+    serde_json::to_string_pretty(&p).unwrap_or_default() + "\n"
 }
 
 /// A systemd service unit for a vsfw-managed daemon.

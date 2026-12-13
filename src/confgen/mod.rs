@@ -83,6 +83,20 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
             secret: false,
         });
     }
+    files.push(GenFile {
+        path: crate::dnswatch::POLICY.into(),
+        mode: 0o644,
+        content: misc::dns_policy(c),
+        purpose: "Upstream DNS servers: entered, and whether to use the ISP's".into(),
+        secret: false,
+    });
+    files.push(GenFile {
+        path: "/etc/systemd/system/vsfw-dnswatch.service".into(),
+        mode: 0o644,
+        content: misc::unit("upstream DNS server tracking (vsfw-dnswatch)", &format!("{} dns-watch", crate::VSFW_BIN)),
+        purpose: "Service that keeps the upstream DNS servers current".into(),
+        secret: false,
+    });
     if let Some(r) = misc::resolv_conf(c) {
         files.push(GenFile { path: "/etc/resolv.conf".into(), mode: 0o644, content: r, purpose: "DNS servers used by the firewall itself".into(), secret: false });
     }

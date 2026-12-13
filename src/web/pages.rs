@@ -4,7 +4,8 @@ use super::ui::*;
 use super::*;
 use crate::model::*;
 use crate::sysinfo::{self, fmt_kb, fmt_uptime};
-use axum::extract::Path;
+use super::services::after;
+use axum::extract::{Path, Query};
 use axum::Extension;
 use maud::{Markup, PreEscaped, html};
 
@@ -139,8 +140,6 @@ fn general_form(c: &Config, errs: &[String]) -> Markup {
                 (text_field("Hostname", "hostname", &c.system.hostname, "Hostname of the firewall, without the domain."))
                 (text_field("Domain", "domain", &c.system.domain, "Local domain name. Example: home.example.com."))
                 (timezone_field(&c.system.timezone))
-                (textarea_field("DNS servers", "dns_servers", &c.system.dns_servers.join("\n"), 3,
-                    "Upstream DNS servers used by the DNS forwarder, one per line."))
             }))
             (panel("Management Access", html! {
                 (check_field("SSH", "ssh", c.management.ssh, "Allow SSH to the firewall", ""))
@@ -150,7 +149,145 @@ fn general_form(c: &Config, errs: &[String]) -> Markup {
             }))
             (save_bar(""))
         }
+        (dns_servers_panel(c))
     }
+}
+
+/// Upstream DNS servers: entered ones and the ISP's, each with an On/Off switch.
+fn dns_servers_panel(c: &Config) -> Markup {
+    let st = crate::dnswatch::status();
+    let off = &c.system.dns_off;
+    let enc = |a: &str| a.replace('%', "%25").replace(':', "%3A");
+    let iface_of = |dev: &str| c.interfaces.iter().find(|i| i.device == dev).map(|i| i.label()).unwrap_or_else(|| dev.to_string());
+    let source_label = |s: &str| match s {
+        "DHCPv4" => "DHCP",
+        "DHCPv6" => "DHCPv6",
+        "NDisc" => "router advertisement",
+        x => x,
+    }
+    .to_string();
+    html! {
+        (panel_flush("DNS Servers", html! {
+            p.panel-note {
+                "Upstream servers used by the DNS forwarder and by the firewall itself. Queries go to every server that is switched on. "
+                "Servers provided by the ISP are updated automatically when the WAN connection receives new ones."
+            }
+            table.table {
+                thead { tr { th.w-switch { "On" } th { "Server" } th { "Source" } th.actions { "Actions" } } }
+                tbody {
+                    @if c.system.dns_servers.is_empty() && st.learned.is_empty() {
+                        (empty_row(4, "No DNS servers are configured or received from the ISP."))
+                    }
+                    @for a in &c.system.dns_servers {
+                        tr class=[off.contains(a).then_some("disabled")] {
+                            td { (switch_btn(&format!("/system/dns/toggle?addr={}", enc(a)), !off.contains(a), "this DNS server", None)) }
+                            td.mono { (a) }
+                            td { "Entered" }
+                            td.actions { (post_btn(&format!("/system/dns/delete?addr={}", enc(a)), ICON_DELETE, "Delete", "danger", Some("Delete this DNS server?"))) }
+                        }
+                    }
+                    @for l in &st.learned {
+                        @let on = c.system.isp_dns && !off.contains(&l.address);
+                        tr class=[(!on).then_some("disabled")] {
+                            td {
+                                @if c.system.isp_dns { (switch_btn(&format!("/system/dns/toggle?addr={}", enc(&l.address)), on, "this DNS server", None)) }
+                                @else { span.badge.badge-muted { "Not used" } }
+                            }
+                            td.mono { (l.address) }
+                            td { "ISP (" (source_label(&l.source)) " on " (iface_of(&l.device)) ")" }
+                            td.actions {}
+                        }
+                    }
+                    @if st.learned.is_empty() {
+                        tr { td {} td.muted colspan="3" {
+                            @if st.updated == 0 { "ISP DNS servers are shown after the configuration is applied and the DNS tracking service is running." }
+                            @else { "No DNS servers have been received from the ISP." }
+                        } }
+                    }
+                }
+            }
+        }))
+        form method="post" action="/system/dns/add" {
+            div.form-actions.inline-add {
+                input type="text" name="addr" placeholder="9.9.9.9 or 2620:fe::fe" aria-label="DNS server address" required;
+                button.btn.btn-success type="submit" { (PreEscaped(ICON_ADD)) " Add DNS server" }
+            }
+        }
+        form method="post" action="/system/dns/isp" {
+            (panel("ISP DNS Servers", html! {
+                (check_field("Use ISP servers", "isp_dns", c.system.isp_dns, "Use DNS servers provided by the ISP",
+                    "When disabled, servers received on WAN interfaces are listed but not used."))
+            }))
+            (save_bar(""))
+        }
+    }
+}
+
+type Q = Query<std::collections::HashMap<String, String>>;
+
+pub async fn dns_add(State(st): State<S>, Extension(s): Extension<Sess>, Form(f): Form<F>) -> Response {
+    let a = fget(&f, "addr");
+    let r = st
+        .mutate(|c| {
+            if !is_ipv4(&a) && !is_ipv6(&a) {
+                return Err(vec![format!("'{a}' is not an IP address.")]);
+            }
+            if c.system.dns_servers.contains(&a) {
+                return Err(vec![format!("{a} is already in the list.")]);
+            }
+            c.system.dns_servers.push(a.clone());
+            c.system.dns_off.retain(|x| *x != a);
+            Ok(())
+        })
+        .await;
+    after(&st, &s, r, "/system/general", "DNS server added.").await
+}
+
+pub async fn dns_toggle(State(st): State<S>, Extension(s): Extension<Sess>, Query(q): Q) -> Response {
+    let a = q.get("addr").cloned().unwrap_or_default();
+    let r = st
+        .mutate(|c| {
+            if a.is_empty() {
+                return Err(vec!["No DNS server was given.".into()]);
+            }
+            if c.system.dns_off.contains(&a) {
+                c.system.dns_off.retain(|x| *x != a);
+            } else {
+                c.system.dns_off.push(a.clone());
+            }
+            Ok(())
+        })
+        .await;
+    match r {
+        Ok(()) => Redirect::to("/system/general").into_response(),
+        Err(e) => back(&st, &s, "/system/general", "danger", e.join("\n")),
+    }
+}
+
+pub async fn dns_delete(State(st): State<S>, Extension(s): Extension<Sess>, Query(q): Q) -> Response {
+    let a = q.get("addr").cloned().unwrap_or_default();
+    let r = st
+        .mutate(|c| {
+            if !c.system.dns_servers.contains(&a) {
+                return Err(vec!["The DNS server does not exist.".into()]);
+            }
+            c.system.dns_servers.retain(|x| *x != a);
+            c.system.dns_off.retain(|x| *x != a);
+            Ok(())
+        })
+        .await;
+    after(&st, &s, r, "/system/general", "DNS server deleted.").await
+}
+
+pub async fn dns_isp(State(st): State<S>, Extension(s): Extension<Sess>, Form(f): Form<F>) -> Response {
+    let on = fon(&f, "isp_dns");
+    let r = st
+        .mutate(|c| {
+            c.system.isp_dns = on;
+            Ok(())
+        })
+        .await;
+    after(&st, &s, r, "/system/general", if on { "ISP DNS servers enabled." } else { "ISP DNS servers disabled." }).await
 }
 
 pub async fn general(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
@@ -170,12 +307,6 @@ pub async fn general_save(State(st): State<S>, Extension(s): Extension<Sess>, Fo
             }
             if !is_domain(&domain) {
                 e.push("Invalid domain name.".into());
-            }
-            let dns = flist(&f, "dns_servers");
-            for d in &dns {
-                if !is_ipv4(d) && !is_ipv6(d) {
-                    e.push(format!("DNS server '{d}' is not an IP address."));
-                }
             }
             let allow = flist(&f, "wan_allow_from");
             for a in &allow {
@@ -198,7 +329,6 @@ pub async fn general_save(State(st): State<S>, Extension(s): Extension<Sess>, Fo
             c.system.hostname = host;
             c.system.domain = domain;
             c.system.timezone = tz;
-            c.system.dns_servers = dns;
             c.management.ssh = fon(&f, "ssh");
             c.management.webui_port = port;
             c.management.wan_allow_from = allow;

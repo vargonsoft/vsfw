@@ -279,3 +279,6 @@ details.panel-details > summary:hover { color: var(--primary); }
 .switch:hover { border-color: var(--primary); }
 .table tr.disabled td:has(> form > .switch) { opacity: 1; }
 .table th.w-switch { width: 5rem; }
+.panel-note { color: var(--muted); margin: .75rem 1rem; }
+.inline-add { display: flex; gap: .5rem; align-items: center; }
+.inline-add input { max-width: 18rem; }

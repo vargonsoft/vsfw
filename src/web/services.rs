@@ -38,7 +38,7 @@ fn remove<T>(list: &mut Vec<T>, i: usize) -> Result<(), Vec<String>> {
     Ok(())
 }
 
-async fn after(st: &S, s: &Sess, r: Result<(), Vec<String>>, to: &str, ok: &str) -> Response {
+pub(crate) async fn after(st: &S, s: &Sess, r: Result<(), Vec<String>>, to: &str, ok: &str) -> Response {
     match r {
         Ok(()) => back(st, s, to, "success", ok),
         Err(e) => back(st, s, to, "danger", e.join("\n")),

@@ -1,5 +1,6 @@
 mod apply;
 mod confgen;
+mod dnswatch;
 mod model;
 mod pfsense;
 mod sysinfo;
@@ -65,6 +66,14 @@ enum Cmd {
         #[arg(long, default_value = apply::DEFAULT_DIR)]
         dir: PathBuf,
     },
+    /// Keep the upstream DNS servers current (the vsfw-dnswatch service). Needs root.
+    DnsWatch {
+        #[arg(long, default_value = dnswatch::POLICY)]
+        policy: PathBuf,
+        /// Run once and exit.
+        #[arg(long)]
+        once: bool,
+    },
     /// Run the web UI.
     Serve {
         #[arg(short, long, default_value = "/etc/vsfw/config.toml")]
@@ -83,6 +92,9 @@ enum Cmd {
     },
 }
 
+/// Where the installed vsfw program lives (used in generated service units).
+pub const VSFW_BIN: &str = "/usr/local/sbin/vsfw";
+
 fn main() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::Import { xml, maps, out } => cmd_import(&xml, maps, out),
@@ -90,6 +102,9 @@ fn main() -> Result<()> {
         Cmd::Passwd { config, user } => cmd_passwd(&config, &user),
         Cmd::Apply { staged, dir, hash, confirm_secs } => apply::apply(&staged, &dir, &hash, confirm_secs),
         Cmd::Confirm { dir } => apply::confirm(&dir),
+        Cmd::DnsWatch { policy, once } => {
+            if once { dnswatch::sync(&policy) } else { dnswatch::watch(&policy, 15) }
+        }
         Cmd::Rollback { dir } => apply::rollback(&dir),
         Cmd::Serve { config, state, listen, dev_http, apply_dir } => {
             let rt = tokio::runtime::Builder::new_multi_thread()

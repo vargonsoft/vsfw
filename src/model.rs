@@ -96,13 +96,17 @@ pub struct System {
     pub hostname: String,
     pub domain: String,
     pub timezone: String,
-    /// Upstream DNS servers used by the DNS forwarder.
+    /// Upstream DNS servers entered by the administrator.
     pub dns_servers: Vec<String>,
+    /// Also use the DNS servers the ISP provides on WAN interfaces (DHCP, DHCPv6, RA).
+    pub isp_dns: bool,
+    /// Servers switched off individually (entered or ISP-provided).
+    pub dns_off: Vec<String>,
 }
 
 impl Default for System {
     fn default() -> Self {
-        System { hostname: "firewall".into(), domain: "home.arpa".into(), timezone: "UTC".into(), dns_servers: vec![] }
+        System { hostname: "firewall".into(), domain: "home.arpa".into(), timezone: "UTC".into(), dns_servers: vec![], isp_dns: true, dns_off: vec![] }
     }
 }
 

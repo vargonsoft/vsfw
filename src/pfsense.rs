@@ -187,6 +187,8 @@ fn import_system(root: Node, c: &mut Config, n: &mut Notes) {
             c.system.dns_servers.push(d);
         }
     }
+    // pfSense: "Allow DNS server list to be overridden by DHCP/PPP on WAN".
+    c.system.isp_dns = has(sys, "dnsallowoverride");
     c.management.ssh = has(sys, "ssh/enable");
     c.management.webui_port = text(sys, "webgui/port").parse().unwrap_or(443);
 

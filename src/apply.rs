@@ -25,6 +25,7 @@ const NETWORKD_DIR: &str = "/etc/systemd/network";
 const TIMER_UNIT: &str = "vsfw-rollback";
 /// Services vsfw may run, with the program each one needs.
 const UNITS: &[(&str, &str)] = &[
+    ("vsfw-dnswatch", crate::VSFW_BIN),
     ("vsfw-dnsmasq", "/usr/sbin/dnsmasq"),
     ("vsfw-ddclient", "/usr/bin/ddclient"),
     ("vsfw-miniupnpd", "/usr/sbin/miniupnpd"),

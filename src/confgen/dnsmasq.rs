@@ -30,12 +30,10 @@ pub fn generate(c: &Config) -> String {
         if dns.bogus_priv {
             l!("bogus-priv");
         }
-        l!("no-resolv");
-        l!("no-poll");
+        // Upstream servers come from the file vsfw-dnswatch maintains (entered and ISP servers);
+        // dnsmasq rereads it when it changes.
+        l!("resolv-file={}", crate::dnswatch::UPSTREAM);
         l!("cache-size=1000");
-        for s in &c.system.dns_servers {
-            l!("server={s}");
-        }
         if dns.rebind_protection {
             l!("stop-dns-rebind");
             l!("rebind-localhost-ok");
@@ -244,7 +242,7 @@ mod tests {
     fn dhcp_and_dns() {
         let s = generate(&sample());
         assert!(s.contains("interface=ens19\ninterface=ens19.10\ninterface=lo"));
-        assert!(s.contains("server=9.9.9.9"));
+        assert!(s.contains("resolv-file=/run/vsfw/resolv.dnsmasq"));
         assert!(s.contains("rebind-domain-ok=/plex.direct/"));
         assert!(s.contains("dhcp-range=set:lan,10.20.30.100,10.20.30.200,255.255.255.0,86400"));
         assert!(s.contains("dhcp-range=set:opt1,10.40.0.100,10.40.0.200,255.255.255.0,7200"));
