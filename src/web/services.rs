@@ -25,14 +25,14 @@ fn lookup<T: Clone + Default>(list: &[T], idx: &str) -> Option<T> {
 fn put<T>(list: &mut Vec<T>, idx: &Idx, item: T) -> Result<(), Vec<String>> {
     match idx {
         Idx::New => list.push(item),
-        Idx::At(i) => *list.get_mut(*i).ok_or(vec!["That entry no longer exists.".to_string()])? = item,
+        Idx::At(i) => *list.get_mut(*i).ok_or(vec!["The entry does not exist.".to_string()])? = item,
     }
     Ok(())
 }
 
 fn remove<T>(list: &mut Vec<T>, i: usize) -> Result<(), Vec<String>> {
     if i >= list.len() {
-        return Err(vec!["That entry no longer exists.".into()]);
+        return Err(vec!["The entry does not exist.".into()]);
     }
     list.remove(i);
     Ok(())
@@ -101,20 +101,20 @@ fn dhcp_form(c: &Config, i: &Interface, d: &Dhcp4, errs: &[String]) -> Markup {
     html! {
         (lan_tabs(c, "/services/dhcp", &base))
         (errors(errs))
-        @if i.net4().is_none() { div.alert.alert-info { (i.label()) " has no static IPv4 address, so it can't run a DHCP server. " a href={ "/interfaces/" (i.id) } { "Set one" } } }
+        @if i.net4().is_none() { div.alert.alert-info { (i.label()) " has no static IPv4 address. A DHCP server requires one. " a href={ "/interfaces/" (i.id) } { "Configure the interface" } } }
         form method="post" {
             (panel(&format!("DHCP Server on {} ({})", i.label(), i.ipv4), html! {
-                (check_field("Enable", "enabled", d.enabled, &format!("Run the DHCP server on {}", i.label()), ""))
+                (check_field("Enable", "enabled", d.enabled, &format!("Enable the DHCP server on {}", i.label()), ""))
                 (text_field("Range start", "range_start", &d.range_start, ""))
                 (text_field("Range end", "range_end", &d.range_end, ""))
-                (number_field("Lease time (seconds)", "lease_secs", d.lease_secs, "e.g. 86400 for one day."))
-                (textarea_field("DNS servers", "dns_servers", &d.dns_servers.join("\n"), 3, "Given to clients. Empty = this firewall."))
-                (text_field("Domain name", "domain", &d.domain, "Empty = the system domain."))
-                (text_field("Domain search list", "domain_search", &d.domain_search.join(", "), "Comma-separated."))
+                (number_field("Lease time (seconds)", "lease_secs", d.lease_secs, "Default lease duration. Example: 86400 (one day)."))
+                (textarea_field("DNS servers", "dns_servers", &d.dns_servers.join("\n"), 3, "DNS servers sent to clients. When blank, the firewall's own address is sent."))
+                (text_field("Domain name", "domain", &d.domain, "Domain name sent to clients. When blank, the system domain is used."))
+                (text_field("Domain search list", "domain_search", &d.domain_search.join(", "), "Comma-separated list of domains."))
             }))
             (panel("Network Boot (PXE)", html! {
-                (check_field("Enable", "pxe_enabled", d.pxe_enabled, "Offer network boot to clients", "The settings below are kept when this is off."))
-                (text_field("TFTP server", "pxe_server", &d.pxe_server, "Address of the server with the boot files."))
+                (check_field("Enable", "pxe_enabled", d.pxe_enabled, "Enable network booting", "When disabled, no boot options are sent. The settings below are retained."))
+                (text_field("TFTP server", "pxe_server", &d.pxe_server, "IPv4 address of the TFTP server that holds the boot files."))
                 (text_field("BIOS boot file", "pxe_bios", &d.pxe_bios, ""))
                 (text_field("UEFI 32-bit boot file", "pxe_uefi32", &d.pxe_uefi32, ""))
                 (text_field("UEFI 64-bit boot file", "pxe_uefi64", &d.pxe_uefi64, ""))
@@ -126,7 +126,7 @@ fn dhcp_form(c: &Config, i: &Interface, d: &Dhcp4, errs: &[String]) -> Markup {
             table.table {
                 thead { tr { th { "MAC address" } th { "IP address" } th { "Hostname" } th { "Description" } th.actions { "Actions" } } }
                 tbody {
-                    @if d.static_maps.is_empty() { (empty_row(5, "No static mappings.")) }
+                    @if d.static_maps.is_empty() { (empty_row(5, "No static mappings are defined.")) }
                     @for (n, m) in d.static_maps.iter().enumerate() {
                         tr {
                             td.mono { (m.mac) } td.mono { (m.ip) } td { (m.hostname) }
@@ -161,14 +161,14 @@ pub async fn dhcp_save(State(st): State<S>, Extension(s): Extension<Sess>, Path(
                 e.push("TFTP server must be an IPv4 address.".into());
             }
             if fon(&f, "pxe_enabled") && pxe.is_empty() {
-                e.push("Network boot needs a TFTP server address.".into());
+                e.push("Network booting requires a TFTP server address.".into());
             }
             let lease = fnum(&f, "lease_secs").unwrap_or(0);
             if lease < 120 {
                 e.push("Lease time must be at least 120 seconds.".into());
             }
             if c.iface(&id).is_none_or(|i| i.is_wan()) {
-                return Err(vec!["DHCP servers only run on LAN interfaces.".into()]);
+                return Err(vec!["A DHCP server can run only on a LAN interface.".into()]);
             }
             let d = dhcp4_mut(c, &id);
             d.enabled = fon(&f, "enabled");
@@ -201,12 +201,12 @@ fn static4_form(m: &StaticMap4, errs: &[String], cancel: &str) -> Markup {
         (errors(errs))
         form method="post" {
             (panel("Static DHCP Mapping", html! {
-                (text_field("MAC address", "mac", &m.mac, "e.g. aa:bb:cc:dd:ee:ff"))
-                (text_field("IP address", "ip", &m.ip, "Fixed address. Empty = any address from the pool."))
-                (text_field("Hostname", "hostname", &m.hostname, "Also registered in DNS."))
+                (text_field("MAC address", "mac", &m.mac, "Format: aa:bb:cc:dd:ee:ff."))
+                (text_field("IP address", "ip", &m.ip, "Reserved IPv4 address. When blank, an address is assigned from the pool."))
+                (text_field("Hostname", "hostname", &m.hostname, "Hostname registered in the DNS forwarder."))
                 (text_field("Description", "description", &m.description, ""))
-                (text_field("DNS servers", "dns_servers", &m.dns_servers.join(", "), "Only for this device. Empty = the pool's DNS servers."))
-                (number_field("Lease time (seconds)", "lease_secs", m.lease_secs, "0 = the pool's lease time."))
+                (text_field("DNS servers", "dns_servers", &m.dns_servers.join(", "), "DNS servers sent to this client only. When blank, the pool's DNS servers are sent."))
+                (number_field("Lease time (seconds)", "lease_secs", m.lease_secs, "Lease duration for this client. 0 uses the pool's lease time."))
             }))
             (save_bar(cancel))
         }
@@ -238,31 +238,31 @@ pub async fn static4_save(State(st): State<S>, Extension(s): Extension<Sess>, Pa
         .mutate(|c| {
             let mut e = vec![];
             if !is_mac(&m.mac) {
-                e.push("MAC address must look like aa:bb:cc:dd:ee:ff.".into());
+                e.push("MAC address must use the format aa:bb:cc:dd:ee:ff.".into());
             }
             if !m.ip.is_empty() && !is_ipv4(&m.ip) {
-                e.push("IP address isn't valid.".into());
+                e.push("Invalid IP address.".into());
             }
             if let (false, Some(net)) = (m.ip.is_empty(), c.iface(&id).and_then(|i| i.net4())) {
                 if is_ipv4(&m.ip) && !in_net4(&m.ip, &net) {
-                    e.push(format!("{} isn't in this interface's subnet {net}.", m.ip));
+                    e.push(format!("{} is outside the interface subnet {net}.", m.ip));
                 }
             }
             if !m.hostname.is_empty() && !is_hostname(&m.hostname) {
-                e.push("Hostname may only contain letters, digits and hyphens.".into());
+                e.push("Hostname must contain only letters, digits and hyphens.".into());
             }
             if m.dns_servers.iter().any(|d| !is_ipv4(d)) {
                 e.push("DNS servers must be IPv4 addresses.".into());
             }
             if c.iface(&id).is_none_or(|i| i.is_wan()) {
-                e.push("DHCP servers only run on LAN interfaces.".into());
+                e.push("A DHCP server can run only on a LAN interface.".into());
             }
             if !e.is_empty() {
                 return Err(e);
             }
             let d = dhcp4_mut(c, &id);
             if d.static_maps.iter().enumerate().any(|(j, x)| x.mac == m.mac && !matches!(idx, Idx::At(i) if i == j)) {
-                return Err(vec!["Another mapping already uses this MAC address.".into()]);
+                return Err(vec!["The MAC address is already assigned to another mapping.".into()]);
             }
             put(&mut d.static_maps, &idx, m.clone())
         })
@@ -280,7 +280,7 @@ pub async fn static4_delete(State(st): State<S>, Extension(s): Extension<Sess>, 
     let r = st
         .mutate(|c| match c.dhcp4.iter_mut().find(|d| d.interface == id) {
             Some(d) => remove(&mut d.static_maps, i),
-            None => Err(vec!["That entry no longer exists.".into()]),
+            None => Err(vec!["The entry does not exist.".into()]),
         })
         .await;
     after(&st, &s, r, &format!("/services/dhcp/{id}"), "Static mapping deleted.").await
@@ -289,11 +289,11 @@ pub async fn static4_delete(State(st): State<S>, Extension(s): Extension<Sess>, 
 // ---------- DHCPv6 & RA ----------
 
 const RA_MODES: &[(&str, &str)] = &[
-    ("assisted", "Assisted: SLAAC and DHCPv6 addresses"),
-    ("managed", "Managed: DHCPv6 addresses only"),
-    ("stateless", "Stateless: SLAAC, DHCPv6 for DNS only"),
+    ("assisted", "Assisted: SLAAC and DHCPv6 addressing"),
+    ("managed", "Managed: DHCPv6 addressing only"),
+    ("stateless", "Stateless: SLAAC addressing; DHCPv6 for DNS options only"),
     ("slaac", "SLAAC only"),
-    ("disabled", "Disabled: no router advertisements"),
+    ("disabled", "Disabled: no router advertisements are sent"),
 ];
 
 fn dhcp6_form(c: &Config, i: &Interface, d: &Dhcp6, errs: &[String]) -> Markup {
@@ -302,16 +302,16 @@ fn dhcp6_form(c: &Config, i: &Interface, d: &Dhcp6, errs: &[String]) -> Markup {
         (lan_tabs(c, "/services/dhcpv6", &base))
         (errors(errs))
         @if !c.has_ipv6_prefix(i) {
-            div.alert.alert-info { (i.label()) " has no IPv6 prefix, so these settings aren't used. " a href={ "/interfaces/" (i.id) } { "Set one" } }
+            div.alert.alert-info { (i.label()) " has no IPv6 prefix. These settings take effect only when a prefix is configured. " a href={ "/interfaces/" (i.id) } { "Configure the interface" } }
         }
         form method="post" {
             (panel(&format!("DHCPv6 Server & Router Advertisements on {}", i.label()), html! {
-                (check_field("Enable DHCPv6", "enabled", d.enabled, &format!("Run the DHCPv6 server on {}", i.label()), "When off, devices still get addresses by SLAAC."))
-                (select_field("Router advertisements", "ra_mode", &d.ra_mode, RA_MODES, "How devices get IPv6 addresses."))
-                (text_field("Range start", "range_start", &d.range_start, "Host part added to the prefix, e.g. ::1000."))
-                (text_field("Range end", "range_end", &d.range_end, "e.g. ::2000"))
+                (check_field("Enable DHCPv6", "enabled", d.enabled, &format!("Enable the DHCPv6 server on {}", i.label()), "When disabled, clients can still configure addresses through SLAAC if router advertisements allow it."))
+                (select_field("Router advertisements", "ra_mode", &d.ra_mode, RA_MODES, "Address configuration method advertised to clients."))
+                (text_field("Range start", "range_start", &d.range_start, "Interface identifier appended to the prefix. Example: ::1000."))
+                (text_field("Range end", "range_end", &d.range_end, "Example: ::2000."))
                 (number_field("Lease time (seconds)", "lease_secs", d.lease_secs, ""))
-                (textarea_field("DNS servers", "dns_servers", &d.dns_servers.join("\n"), 3, "IPv6 addresses given to clients. Empty = this firewall."))
+                (textarea_field("DNS servers", "dns_servers", &d.dns_servers.join("\n"), 3, "IPv6 DNS servers sent to clients. When blank, the firewall's own address is sent."))
             }))
             (save_bar(""))
         }
@@ -319,7 +319,7 @@ fn dhcp6_form(c: &Config, i: &Interface, d: &Dhcp6, errs: &[String]) -> Markup {
             table.table {
                 thead { tr { th { "DUID" } th { "IPv6 address" } th { "Hostname" } th { "Description" } th.actions { "Actions" } } }
                 tbody {
-                    @if d.static_maps.is_empty() { (empty_row(5, "No static mappings.")) }
+                    @if d.static_maps.is_empty() { (empty_row(5, "No static mappings are defined.")) }
                     @for (n, m) in d.static_maps.iter().enumerate() {
                         tr {
                             td.mono.small { (m.duid) } td.mono { (m.ip) } td { (m.hostname) } td { (m.description) }
@@ -347,18 +347,18 @@ pub async fn dhcp6_save(State(st): State<S>, Extension(s): Extension<Sess>, Path
             let mut e = vec![];
             let mode = fget(&f, "ra_mode");
             if !RA_MODES.iter().any(|(m, _)| *m == mode) {
-                e.push("Unknown router advertisement mode.".into());
+                e.push("Invalid router advertisement mode.".into());
             }
             let (a, b) = (fget(&f, "range_start"), fget(&f, "range_end"));
             if !a.is_empty() && !is_ipv6(&a) || !b.is_empty() && !is_ipv6(&b) {
-                e.push("Range start and end must look like ::1000.".into());
+                e.push("Range start and end must use the format ::1000.".into());
             }
             let dns = flist(&f, "dns_servers");
             if dns.iter().any(|d| !is_ipv6(d)) {
                 e.push("DNS servers must be IPv6 addresses.".into());
             }
             if c.iface(&id).is_none_or(|i| i.is_wan()) {
-                e.push("DHCPv6 servers only run on LAN interfaces.".into());
+                e.push("A DHCPv6 server can run only on a LAN interface.".into());
             }
             if !e.is_empty() {
                 return Err(e);
@@ -385,8 +385,8 @@ fn static6_form(m: &StaticMap6, errs: &[String], cancel: &str) -> Markup {
         (errors(errs))
         form method="post" {
             (panel("Static DHCPv6 Mapping", html! {
-                (text_field("DUID", "duid", &m.duid, "The device's DHCPv6 identifier, e.g. 00:01:00:01:…"))
-                (text_field("IPv6 address", "ip", &m.ip, "Host part added to the prefix, e.g. ::53."))
+                (text_field("DUID", "duid", &m.duid, "DHCP Unique Identifier of the client. Example: 00:01:00:01:…"))
+                (text_field("IPv6 address", "ip", &m.ip, "Interface identifier appended to the prefix. Example: ::53."))
                 (text_field("Hostname", "hostname", &m.hostname, ""))
                 (text_field("Description", "description", &m.description, ""))
             }))
@@ -418,16 +418,16 @@ pub async fn static6_save(State(st): State<S>, Extension(s): Extension<Sess>, Pa
         .mutate(|c| {
             let mut e = vec![];
             if !is_duid(&m.duid) {
-                e.push("DUID must be hex bytes separated by colons.".into());
+                e.push("DUID must consist of hexadecimal bytes separated by colons.".into());
             }
             if !m.ip.is_empty() && !is_ipv6(&m.ip) {
-                e.push("IPv6 address must look like ::53.".into());
+                e.push("IPv6 address must use the format ::53.".into());
             }
             if !m.hostname.is_empty() && !is_hostname(&m.hostname) {
-                e.push("Hostname may only contain letters, digits and hyphens.".into());
+                e.push("Hostname must contain only letters, digits and hyphens.".into());
             }
             if c.iface(&id).is_none_or(|i| i.is_wan()) {
-                e.push("DHCPv6 servers only run on LAN interfaces.".into());
+                e.push("A DHCPv6 server can run only on a LAN interface.".into());
             }
             if !e.is_empty() {
                 return Err(e);
@@ -448,7 +448,7 @@ pub async fn static6_delete(State(st): State<S>, Extension(s): Extension<Sess>, 
     let r = st
         .mutate(|c| match c.dhcp6.iter_mut().find(|d| d.interface == id) {
             Some(d) => remove(&mut d.static_maps, i),
-            None => Err(vec!["That entry no longer exists.".into()]),
+            None => Err(vec!["The entry does not exist.".into()]),
         })
         .await;
     after(&st, &s, r, &format!("/services/dhcpv6/{id}"), "Static mapping deleted.").await
@@ -462,17 +462,17 @@ fn dns_form(c: &Config, errs: &[String]) -> Markup {
         (errors(errs))
         form method="post" {
             (panel("DNS Forwarder", html! {
-                (check_field("Enable", "enabled", d.enabled, "Answer DNS queries from LAN devices", ""))
+                (check_field("Enable", "enabled", d.enabled, "Enable the DNS forwarder on LAN interfaces", ""))
                 div.form-row { span.label { "Upstream servers" } div.field {
-                    @if c.system.dns_servers.is_empty() { span.text-danger { "None set. " } }
+                    @if c.system.dns_servers.is_empty() { span.text-danger { "None configured. " } }
                     @else { span.mono { (c.system.dns_servers.join(", ")) } " " }
-                    a href="/system/general" { "Change in System › General Setup" }
+                    a href="/system/general" { "Configured in System › General Setup" }
                 } }
-                (check_field("Register DHCP clients", "register_dhcp", d.register_dhcp, "Put DHCP clients' hostnames in DNS", ""))
-                (check_field("Private reverse lookups", "bogus_priv", d.bogus_priv, "Don't send reverse lookups for private addresses upstream", ""))
-                (check_field("Rebind protection", "rebind_protection", d.rebind_protection, "Reject upstream answers that point to private addresses", "Protects against DNS rebinding attacks."))
-                (textarea_field("Rebind exceptions", "rebind_ok_domains", &d.rebind_ok_domains.join("\n"), 2, "Domains allowed to answer with private addresses, e.g. plex.direct. One per line."))
-                (textarea_field("Custom options", "custom_options", &d.custom_options.join("\n"), 3, "Extra dnsmasq lines, used as-is. Checked when you apply."))
+                (check_field("Register DHCP clients", "register_dhcp", d.register_dhcp, "Register DHCP client hostnames in DNS", ""))
+                (check_field("Private reverse lookups", "bogus_priv", d.bogus_priv, "Do not forward reverse lookups for private addresses to upstream servers", ""))
+                (check_field("Rebind protection", "rebind_protection", d.rebind_protection, "Discard upstream responses that resolve to private addresses", "Mitigates DNS rebinding attacks."))
+                (textarea_field("Rebind exceptions", "rebind_ok_domains", &d.rebind_ok_domains.join("\n"), 2, "Domains exempt from rebind protection, one per line. Example: plex.direct."))
+                (textarea_field("Custom options", "custom_options", &d.custom_options.join("\n"), 3, "Additional dnsmasq directives, one per line, passed through unchanged. Syntax is verified when changes are applied."))
             }))
             (save_bar(""))
         }
@@ -505,7 +505,7 @@ pub async fn dns_save(State(st): State<S>, Extension(s): Extension<Sess>, Form(f
         .mutate(|c| {
             let doms = flist(&f, "rebind_ok_domains");
             if let Some(bad) = doms.iter().find(|d| !is_domain(d)) {
-                return Err(vec![format!("'{bad}' isn't a domain name.")]);
+                return Err(vec![format!("'{bad}' is not a valid domain name.")]);
             }
             let custom: Vec<String> = fget(&f, "custom_options").lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
             let d = &mut c.dns;
@@ -533,9 +533,9 @@ fn host_form(h: &HostOverride, errs: &[String]) -> Markup {
         (errors(errs))
         form method="post" {
             (panel("Host Override", html! {
-                (text_field("Host", "host", &h.host, "Name without the domain. Leave empty to override the whole domain."))
+                (text_field("Host", "host", &h.host, "Hostname without the domain. When blank, the override applies to the entire domain."))
                 (text_field("Domain", "domain", &h.domain, ""))
-                (text_field("IP address", "ip", &h.ip, "IPv4 or IPv6 address to answer with."))
+                (text_field("IP address", "ip", &h.ip, "IPv4 or IPv6 address returned for this name."))
                 (text_field("Description", "description", &h.description, ""))
             }))
             (save_bar("/services/dns"))
@@ -563,13 +563,13 @@ pub async fn host_save(State(st): State<S>, Extension(s): Extension<Sess>, Path(
         .mutate(|c| {
             let mut e = vec![];
             if !h.host.is_empty() && !is_hostname(&h.host) {
-                e.push("Host may only contain letters, digits and hyphens.".into());
+                e.push("Host must contain only letters, digits and hyphens.".into());
             }
             if !is_domain(&h.domain) {
-                e.push("Domain isn't valid.".into());
+                e.push("Invalid domain name.".into());
             }
             if !is_ipv4(&h.ip) && !is_ipv6(&h.ip) {
-                e.push("IP address isn't valid.".into());
+                e.push("Invalid IP address.".into());
             }
             if !e.is_empty() {
                 return Err(e);
@@ -611,7 +611,7 @@ pub async fn ddns(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
             table.table {
                 thead { tr { th.w-icon {} th { "Service" } th { "Hostname" } th { "IP from" } th { "Description" } th.actions { "Actions" } } }
                 tbody {
-                    @if c.ddns.is_empty() { (empty_row(6, "No dynamic DNS clients.")) }
+                    @if c.ddns.is_empty() { (empty_row(6, "No Dynamic DNS clients are defined.")) }
                     @for (i, d) in c.ddns.iter().enumerate() {
                         tr class=[(!d.enabled).then_some("disabled")] {
                             td { @if d.enabled { span.badge.badge-ok { "on" } } @else { span.badge.badge-muted { "off" } } }
@@ -640,14 +640,14 @@ fn ddns_form(c: &Config, d: &Ddns, errs: &[String], is_new: bool) -> Markup {
         (errors(errs))
         form method="post" {
             (panel("Dynamic DNS Client", html! {
-                (check_field("Enable", "enabled", d.enabled, "Keep this name updated", ""))
-                (select_field("Service", "provider", &d.provider, &[("namecheap", "Namecheap")], "More services are coming."))
-                (text_field("Host", "host", &d.host, "Name to update, or @ for the domain itself."))
+                (check_field("Enable", "enabled", d.enabled, "Enable updates for this hostname", ""))
+                (select_field("Service", "provider", &d.provider, &[("namecheap", "Namecheap")], "Dynamic DNS provider."))
+                (text_field("Host", "host", &d.host, "Hostname to update. Use @ for the domain apex."))
                 (text_field("Domain", "domain", &d.domain, ""))
-                (password_field("Password", "password", if is_new { "The Dynamic DNS password from Namecheap." } else { "Leave empty to keep the current password." }))
-                (select_field("Interface", "interface", &d.interface, &as_opts(&wans), "The WAN connection whose address is published."))
+                (password_field("Password", "password", if is_new { "Dynamic DNS password issued by the provider." } else { "When blank, the stored password is retained." }))
+                (select_field("Interface", "interface", &d.interface, &as_opts(&wans), "WAN interface whose address is published."))
                 (select_field("IP address from", "ip_source", &d.ip_source,
-                    &[("interface", "The interface's own address"), ("web", "Public IP check (when the WAN is behind another router)")], ""))
+                    &[("interface", "Interface address"), ("web", "External IP check (use when the WAN is behind another NAT device)")], ""))
                 (text_field("Description", "description", &d.description, ""))
             }))
             (save_bar("/services/ddns"))
@@ -688,7 +688,7 @@ pub async fn ddns_save(State(st): State<S>, Extension(s): Extension<Sess>, Path(
             }
             let mut e = vec![];
             if !c.iface(&d.interface).is_some_and(|i| i.is_wan()) {
-                e.push("Choose a WAN interface.".into());
+                e.push("Select a WAN interface.".into());
             }
             if d.provider != "namecheap" {
                 e.push("Unknown service.".into());
@@ -697,13 +697,13 @@ pub async fn ddns_save(State(st): State<S>, Extension(s): Extension<Sess>, Path(
                 e.push("Host must be a name or @.".into());
             }
             if !is_domain(&d.domain) {
-                e.push("Domain isn't valid.".into());
+                e.push("Invalid domain name.".into());
             }
             if d.password.is_empty() {
                 e.push("A password is required.".into());
             }
             if d.password.contains('\'') || d.password.contains('\n') {
-                e.push("The password can't contain quotes or line breaks.".into());
+                e.push("The password must not contain quotes or line breaks.".into());
             }
             if !e.is_empty() {
                 return Err(e);
@@ -726,7 +726,7 @@ pub async fn ddns_op(State(st): State<S>, Extension(s): Extension<Sess>, Path((i
     let r = st
         .mutate(|c| match op.as_str() {
             "toggle" => {
-                let d = c.ddns.get_mut(i).ok_or(vec!["That client no longer exists.".to_string()])?;
+                let d = c.ddns.get_mut(i).ok_or(vec!["The client does not exist.".to_string()])?;
                 d.enabled = !d.enabled;
                 Ok(())
             }
@@ -750,16 +750,16 @@ pub async fn upnp(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
     let body = html! {
         form method="post" {
             (panel("UPnP & NAT-PMP", html! {
-                (check_field("Enable", "enabled", u.enabled, "Let LAN devices open ports automatically", "Used by game consoles, some video calls and peer-to-peer apps."))
+                (check_field("Enable", "enabled", u.enabled, "Enable automatic port mapping for internal clients", "Required by some game consoles, conferencing and peer-to-peer applications."))
                 (check_field("UPnP", "upnp", u.upnp, "Allow UPnP port mapping", ""))
                 (check_field("NAT-PMP", "natpmp", u.natpmp, "Allow NAT-PMP / PCP port mapping", ""))
-                (check_field("Secure mode", "secure_mode", u.secure_mode, "Devices may only open ports to themselves", "Recommended."))
-                (select_field("External interface", "ext_interface", &u.ext_interface, &as_opts(&wans), "The WAN connection ports are opened on."))
+                (check_field("Secure mode", "secure_mode", u.secure_mode, "Restrict mappings to the requesting client's own address", "Recommended."))
+                (select_field("External interface", "ext_interface", &u.ext_interface, &as_opts(&wans), "WAN interface on which mapped ports are opened."))
                 div.form-row { span.label { "Internal interfaces" } div.field {
                     @for i in c.lans() {
                         label.check { input type="checkbox" name={ "in_" (i.id) } checked[u.interfaces.contains(&i.id)]; " " (i.label()) } br;
                     }
-                    div.help { "Devices on these interfaces may open ports, only 1024-65535." }
+                    div.help { "Clients on the selected interfaces can create mappings for ports 1024-65535." }
                 } }
             }))
             (save_bar(""))
@@ -781,7 +781,7 @@ pub async fn upnp_save(State(st): State<S>, Extension(s): Extension<Sess>, Form(
                 interfaces: inside,
             };
             if c.upnp.enabled && c.upnp.interfaces.is_empty() {
-                return Err(vec!["Choose at least one internal interface.".into()]);
+                return Err(vec!["Select at least one internal interface.".into()]);
             }
             Ok(())
         })

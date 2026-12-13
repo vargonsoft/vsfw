@@ -141,7 +141,7 @@ pub fn import(xml: &str, opts: &ImportOptions) -> Result<(Config, Vec<Note>)> {
     )?;
     let root = doc.root_element();
     if !root.has_tag_name("pfsense") {
-        bail!("This isn't a pfSense configuration (the top element is <{}>).", root.tag_name().name());
+        bail!("This is not a pfSense configuration (the top element is <{}>).", root.tag_name().name());
     }
     let mut n = Notes(vec![]);
     let mut c = Config::default();
@@ -208,24 +208,24 @@ fn import_system(root: Node, c: &mut Config, n: &mut Notes) {
         n.info("Users", format!("User '{name}' imported; log in with the same password as on pfSense."));
     }
     if !kids(sys, "group").is_empty() {
-        n.info("Users", "Groups and privileges aren't used: every user is a full administrator.");
+        n.info("Users", "Groups and privileges are not imported. All users have full administrative access.");
     }
     if has(sys, "disablechecksumoffloading")
         || has(sys, "disablesegmentationoffloading")
         || has(sys, "disablelargereceiveoffloading")
     {
-        n.skip("System", "FreeBSD NIC offload settings don't apply to Linux; not imported.");
+        n.skip("System", "FreeBSD NIC offload settings do not apply to Linux; not imported.");
     }
     if child(root, "cert").is_some() {
-        n.skip("System", "Certificates aren't imported; the web UI makes its own self-signed certificate.");
+        n.skip("System", "Certificates are not imported. The web interface generates its own self-signed certificate.");
     }
     if child(root, "sshdata").is_some() {
-        n.warn("System", "SSH host keys aren't imported yet, so SSH clients will see a new host key.");
+        n.warn("System", "SSH host keys are not imported. SSH clients will report a changed host key.");
     }
     for t in kids(sys, "sysctl").into_iter().chain(path(root, "sysctl").map(|s| kids(s, "item")).unwrap_or_default()) {
         let name = text(t, "tunable");
         if !name.is_empty() {
-            n.skip("System", format!("FreeBSD tunable '{name}' doesn't apply to Linux; not imported."));
+            n.skip("System", format!("FreeBSD tunable '{name}' does not apply to Linux; not imported."));
         }
     }
 }
@@ -252,7 +252,7 @@ pub fn nics(xml: &str) -> Result<Vec<PfNic>> {
     let doc = Document::parse_with_options(xml, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() })?;
     let root = doc.root_element();
     if !root.has_tag_name("pfsense") {
-        bail!("This isn't a pfSense configuration.");
+        bail!("This is not a pfSense configuration.");
     }
     let mut out: Vec<PfNic> = vec![];
     let Some(ifs) = child(root, "interfaces") else { return Ok(out) };
@@ -289,7 +289,7 @@ fn import_interfaces(root: Node, c: &mut Config, n: &mut Notes, opts: &ImportOpt
         let pf_if = text(x, "if");
         let label = or(text(x, "descr"), &id.to_uppercase());
         if !is_iface_id(&id) {
-            n.skip("Interfaces", format!("Interface '{id}' ({label}) has a name vsfw can't use; not imported."));
+            n.skip("Interfaces", format!("Interface '{id}' ({label}) has a name vsfw cannot use; not imported."));
             continue;
         }
         if is_virtual(&pf_if) {
@@ -300,12 +300,12 @@ fn import_interfaces(root: Node, c: &mut Config, n: &mut Notes, opts: &ImportOpt
             } else {
                 format!("'{pf_if}'")
             };
-            n.skip("Interfaces", format!("{label} ({id}) is a {what} interface, which isn't supported yet; not imported."));
+            n.skip("Interfaces", format!("{label} ({id}) is a {what} interface, which is not supported yet; not imported."));
             continue;
         }
         let ipaddr = text(x, "ipaddr");
         if matches!(ipaddr.as_str(), "pppoe" | "pptp" | "l2tp" | "ppp") {
-            n.skip("Interfaces", format!("{label} ({id}) uses {ipaddr}, which isn't supported yet; not imported."));
+            n.skip("Interfaces", format!("{label} ({id}) uses {ipaddr}, which is not supported yet; not imported."));
             continue;
         }
 
@@ -346,7 +346,7 @@ fn import_interfaces(root: Node, c: &mut Config, n: &mut Notes, opts: &ImportOpt
                     }
                 }
             }
-            other => n.warn("Interfaces", format!("{label}: IPv4 type '{other}' isn't supported; IPv4 is off.")),
+            other => n.warn("Interfaces", format!("{label}: IPv4 type '{other}' is not supported; IPv4 is off.")),
         }
         i.dhcp_hostname = text(x, "dhcphostname");
         i.dhcp_reject_from = split_list(&text(x, "dhcprejectfrom"));
@@ -355,7 +355,7 @@ fn import_interfaces(root: Node, c: &mut Config, n: &mut Notes, opts: &ImportOpt
         }
         let mods = text(x, "adv_dhcp_option_modifiers");
         if !mods.is_empty() {
-            n.skip("Interfaces", format!("{label}: DHCP client tweak '{mods}' is for FreeBSD's dhclient; systemd-networkd doesn't need it."));
+            n.skip("Interfaces", format!("{label}: DHCP client tweak '{mods}' is for FreeBSD's dhclient; systemd-networkd does not need it."));
         }
 
         let v6 = text(x, "ipaddrv6");
@@ -378,13 +378,13 @@ fn import_interfaces(root: Node, c: &mut Config, n: &mut Notes, opts: &ImportOpt
             }
             "" | "none" => {}
             a if is_ipv6(a) => i.ipv6 = format!("{a}/{}", or(text(x, "subnetv6"), "64")),
-            other => n.skip("Interfaces", format!("{label}: IPv6 type '{other}' isn't supported yet; IPv6 is off.")),
+            other => n.skip("Interfaces", format!("{label}: IPv6 type '{other}' is not supported yet; IPv6 is off.")),
         }
         i.block_private = has(x, "blockpriv");
         i.block_bogons = has(x, "blockbogons");
         i.mtu = text(x, "mtu").parse().unwrap_or(0);
         if !text(x, "spoofmac").is_empty() {
-            n.skip("Interfaces", format!("{label}: MAC address spoofing isn't imported."));
+            n.skip("Interfaces", format!("{label}: MAC address spoofing is not imported."));
         }
 
         let mut desc = format!("{label} ({id}) imported as {}", if i.is_wan() { "WAN" } else { "LAN" });
@@ -411,14 +411,14 @@ fn import_interfaces(root: Node, c: &mut Config, n: &mut Notes, opts: &ImportOpt
         }
     }
     for card in unmapped {
-        n.warn("Interfaces", format!("Network card '{card}' isn't mapped to a Linux device; choose one on the interface pages before applying."));
+        n.warn("Interfaces", format!("Network card '{card}' is not mapped to a Linux device. Assign one on the interface pages before applying."));
     }
     let wans: Vec<String> = c.interfaces.iter().filter(|i| i.enabled && i.is_wan()).map(|i| i.label()).collect();
     if wans.len() > 1 {
         n.warn(
             "Interfaces",
             format!(
-                "{} WAN interfaces ({}). {} carries the default route and the others are backups by route priority only; gateway monitoring, failover groups and load balancing aren't supported yet.",
+                "{} WAN interfaces ({}). {} carries the default route and the others are backups by route priority only; gateway monitoring, failover groups and load balancing are not supported yet.",
                 wans.len(),
                 wans.join(", "),
                 wans[0]
@@ -443,16 +443,16 @@ fn import_aliases(root: Node, c: &mut Config, n: &mut Notes) {
         let kind = match ty.as_str() {
             "host" | "network" | "port" => ty.clone(),
             t if t.starts_with("url") => {
-                n.skip("Aliases", format!("Alias {name} downloads its list from a URL, which isn't supported yet; not imported."));
+                n.skip("Aliases", format!("Alias {name} downloads its list from a URL, which is not supported yet; not imported."));
                 continue;
             }
             other => {
-                n.skip("Aliases", format!("Alias {name} has type '{other}', which isn't supported; not imported."));
+                n.skip("Aliases", format!("Alias {name} has type '{other}', which is not supported; not imported."));
                 continue;
             }
         };
         if !is_alias_name(&name) {
-            n.skip("Aliases", format!("Alias '{name}' has a name vsfw can't use; not imported."));
+            n.skip("Aliases", format!("Alias '{name}' has a name vsfw cannot use; not imported."));
             continue;
         }
         let mut entries = vec![];
@@ -463,7 +463,7 @@ fn import_aliases(root: Node, c: &mut Config, n: &mut Notes) {
             if ok || is_alias_name(&e) {
                 entries.push(e);
             } else {
-                n.warn("Aliases", format!("Alias {name}: entry '{e}' (a hostname or address range) isn't supported yet; left out."));
+                n.warn("Aliases", format!("Alias {name}: entry '{e}' (a hostname or address range) is not supported yet; left out."));
             }
         }
         c.aliases.push(Alias { name, kind, entries, description: text(x, "descr") });
@@ -484,7 +484,7 @@ fn import_aliases(root: Node, c: &mut Config, n: &mut Notes) {
                 }
                 let keep = snapshot.alias(e).is_some_and(|o| (o.kind == "port") == (kind == "port"));
                 if !keep {
-                    n.warn("Aliases", format!("Alias {name}: entry '{e}' isn't an address or an imported alias; left out."));
+                    n.warn("Aliases", format!("Alias {name}: entry '{e}' is not an address or an imported alias; left out."));
                 }
                 keep
             });
@@ -534,7 +534,7 @@ fn conv_endpoint(e: Option<Node>, c: &Config) -> Result<(String, String), String
         if let Some(id) = net.strip_suffix("ip").filter(|id| c.iface(id).is_some()) {
             return Ok((format!("{id}-address"), port));
         }
-        return Err(format!("uses the network of '{net}', which isn't imported"));
+        return Err(format!("uses the network of '{net}', which is not imported"));
     }
     let addr = text(e, "address");
     if addr.is_empty() {
@@ -545,7 +545,7 @@ fn conv_endpoint(e: Option<Node>, c: &Config) -> Result<(String, String), String
     }
     match c.alias(&addr) {
         Some(a) if a.kind != "port" => Ok((addr, port)),
-        _ => Err(format!("uses alias '{addr}', which wasn't imported")),
+        _ => Err(format!("uses alias '{addr}', which was not imported")),
     }
 }
 
@@ -556,7 +556,7 @@ fn conv_port(raw: &str, c: &Config) -> Result<String, String> {
     }
     match c.alias(raw) {
         Some(a) if a.kind == "port" => Ok(raw.to_string()),
-        _ => Err(format!("uses port alias '{raw}', which wasn't imported")),
+        _ => Err(format!("uses port alias '{raw}', which was not imported")),
     }
 }
 
@@ -573,17 +573,17 @@ fn import_filter(root: Node, c: &mut Config, n: &mut Notes) -> HashSet<String> {
             continue; // recreated from the port forward's "filter_rule" flag
         }
         if has(r, "floating") {
-            n.skip("Firewall", format!("Floating rule {label} isn't supported yet."));
+            n.skip("Firewall", format!("Floating rule {label} is not supported yet."));
             continue;
         }
         let iface = text(r, "interface");
         if c.iface(&iface).is_none() {
-            n.skip("Firewall", format!("Rule {label} is on interface '{iface}', which isn't imported."));
+            n.skip("Firewall", format!("Rule {label} is on interface '{iface}', which is not imported."));
             continue;
         }
         let action = text(r, "type");
         if !["pass", "block", "reject"].contains(&action.as_str()) {
-            n.skip("Firewall", format!("Rule {label} has action '{action}', which isn't supported."));
+            n.skip("Firewall", format!("Rule {label} has action '{action}', which is not supported."));
             continue;
         }
         let family = match text(r, "ipprotocol").as_str() {
@@ -601,7 +601,7 @@ fn import_filter(root: Node, c: &mut Config, n: &mut Notes) -> HashSet<String> {
             p @ ("tcp" | "udp" | "tcp/udp" | "icmp") => p,
             "ipv6-icmp" => "icmp",
             other => {
-                n.skip("Firewall", format!("Rule {label} uses protocol '{other}', which isn't supported yet."));
+                n.skip("Firewall", format!("Rule {label} uses protocol '{other}', which is not supported yet."));
                 continue;
             }
         };
@@ -649,7 +649,7 @@ fn import_nat(root: Node, c: &mut Config, n: &mut Notes, assoc: &HashSet<String>
         m => {
             c.nat.outbound = "automatic".into();
             let count = path(nat, "outbound").map(|o| kids(o, "rule").len()).unwrap_or(0);
-            n.warn("NAT", format!("Outbound NAT mode '{m}' became automatic; {count} manual outbound rules weren't imported."));
+            n.warn("NAT", format!("Outbound NAT mode '{m}' became automatic; {count} manual outbound rules were not imported."));
         }
     }
     for r in kids(nat, "rule") {
@@ -663,13 +663,13 @@ fn import_nat(root: Node, c: &mut Config, n: &mut Notes, assoc: &HashSet<String>
                 continue;
             }
             None => {
-                n.skip("NAT", format!("Port forward {label} is on '{iface}', which isn't imported."));
+                n.skip("NAT", format!("Port forward {label} is on '{iface}', which is not imported."));
                 continue;
             }
         }
         let proto = text(r, "protocol");
         if !["tcp", "udp", "tcp/udp"].contains(&proto.as_str()) {
-            n.skip("NAT", format!("Port forward {label} uses protocol '{proto}', which isn't supported."));
+            n.skip("NAT", format!("Port forward {label} uses protocol '{proto}', which is not supported."));
             continue;
         }
         let dst = child(r, "destination");
@@ -681,7 +681,7 @@ fn import_nat(root: Node, c: &mut Config, n: &mut Notes, assoc: &HashSet<String>
         let src = match conv_endpoint(child(r, "source"), c) {
             Ok((s, _)) if s == "any" || is_v4_spec(&s) || c.alias(&s).is_some() => s,
             Ok((s, _)) => {
-                n.skip("NAT", format!("Port forward {label}: source '{s}' isn't supported."));
+                n.skip("NAT", format!("Port forward {label}: source '{s}' is not supported."));
                 continue;
             }
             Err(e) => {
@@ -691,7 +691,7 @@ fn import_nat(root: Node, c: &mut Config, n: &mut Notes, assoc: &HashSet<String>
         };
         let target = text(r, "target");
         if !is_ipv4(&target) {
-            n.skip("NAT", format!("Port forward {label}: redirect target '{target}' isn't an IPv4 address (aliases aren't supported there yet)."));
+            n.skip("NAT", format!("Port forward {label}: redirect target '{target}' is not an IPv4 address (aliases are not supported there yet)."));
             continue;
         }
         let local = text(r, "local-port");
@@ -703,7 +703,7 @@ fn import_nat(root: Node, c: &mut Config, n: &mut Notes, assoc: &HashSet<String>
         let aid = text(r, "associated-rule-id");
         let filter_rule = aid == "pass" || assoc.contains(&aid);
         if has(r, "natreflection") && text(r, "natreflection") != "disable" {
-            n.warn("NAT", format!("Port forward {label}: NAT reflection isn't supported yet."));
+            n.warn("NAT", format!("Port forward {label}: NAT reflection is not supported yet."));
         }
         c.nat.port_forwards.push(PortForward {
             enabled: !has(r, "disabled"),
@@ -728,14 +728,14 @@ fn import_dhcp4(root: Node, c: &mut Config, n: &mut Notes) {
         let enabled = has(d, "enable");
         let Some(iface) = c.iface(&id) else {
             if enabled {
-                n.skip("DHCP", format!("DHCP server on '{id}' isn't imported: that interface wasn't imported."));
+                n.skip("DHCP", format!("DHCP server on '{id}' is not imported: that interface was not imported."));
             }
             continue;
         };
         let name = iface.label();
         if iface.is_wan() {
             if enabled {
-                n.skip("DHCP", format!("DHCP server on {name} isn't imported: it's a WAN interface here."));
+                n.skip("DHCP", format!("DHCP server on {name} is not imported: it is a WAN interface here."));
             }
             continue;
         }
@@ -771,10 +771,10 @@ fn import_dhcp4(root: Node, c: &mut Config, n: &mut Notes) {
             n.info("DHCP", format!("{name}: network boot (PXE) settings imported ({state}), server {}.", h.pxe_server));
         }
         if !text(d, "gateway").is_empty() {
-            n.warn("DHCP", format!("{name}: a custom DHCP gateway isn't supported; clients get the interface address as gateway."));
+            n.warn("DHCP", format!("{name}: a custom DHCP gateway is not supported; clients get the interface address as gateway."));
         }
         if !text(d, "filename32arm").is_empty() || !text(d, "uefihttpboot").is_empty() {
-            n.skip("DHCP", format!("{name}: 32-bit ARM and UEFI HTTP boot files aren't imported."));
+            n.skip("DHCP", format!("{name}: 32-bit ARM and UEFI HTTP boot files are not imported."));
         }
         for (k, what) in [
             ("failover_peerip", "DHCP failover"),
@@ -785,11 +785,11 @@ fn import_dhcp4(root: Node, c: &mut Config, n: &mut Notes) {
             ("tftp", "TFTP server option"),
         ] {
             if !text(d, k).is_empty() {
-                n.skip("DHCP", format!("{name}: {what} isn't supported; not imported."));
+                n.skip("DHCP", format!("{name}: {what} is not supported; not imported."));
             }
         }
         if path(d, "numberoptions").map(|x| !kids(x, "item").is_empty()).unwrap_or(false) {
-            n.skip("DHCP", format!("{name}: custom numbered DHCP options aren't imported yet."));
+            n.skip("DHCP", format!("{name}: custom numbered DHCP options are not imported yet."));
         }
         let custom = h.static_maps.iter().filter(|s| !s.dns_servers.is_empty() || s.lease_secs > 0).count();
         n.info(
@@ -815,7 +815,7 @@ fn import_dhcp6(root: Node, c: &mut Config, n: &mut Notes) {
         let id = d.tag_name().name().to_string();
         let Some(iface) = c.iface(&id).filter(|i| !i.is_wan()) else {
             if has(d, "enable") {
-                n.skip("DHCPv6", format!("DHCPv6 server on '{id}' isn't imported: that LAN interface wasn't imported."));
+                n.skip("DHCPv6", format!("DHCPv6 server on '{id}' is not imported: that LAN interface was not imported."));
             }
             continue;
         };
@@ -846,7 +846,7 @@ fn import_dhcp6(root: Node, c: &mut Config, n: &mut Notes) {
             });
         }
         if !text(d, "prefixrange/from").is_empty() {
-            n.skip("DHCPv6", format!("{name}: prefix delegation to downstream routers isn't supported yet."));
+            n.skip("DHCPv6", format!("{name}: prefix delegation to downstream routers is not supported yet."));
         }
         n.info(
             "DHCPv6",
@@ -865,7 +865,7 @@ fn import_dns(root: Node, c: &mut Config, n: &mut Notes) {
     let unbound_on = path(root, "unbound").map(|u| has(u, "enable")).unwrap_or(false);
     let Some(d) = child(root, "dnsmasq") else {
         if unbound_on {
-            n.warn("DNS", "pfSense used the DNS Resolver (Unbound), which isn't supported; the DNS forwarder (dnsmasq) is used instead.");
+            n.warn("DNS", "pfSense used the DNS Resolver (Unbound), which is not supported; the DNS forwarder (dnsmasq) is used instead.");
         }
         c.dns.enabled = unbound_on;
         return;
@@ -873,7 +873,7 @@ fn import_dns(root: Node, c: &mut Config, n: &mut Notes) {
     let dns = &mut c.dns;
     dns.enabled = has(d, "enable") || unbound_on;
     if unbound_on {
-        n.warn("DNS", "pfSense used the DNS Resolver (Unbound), which isn't supported; the DNS forwarder (dnsmasq) is used instead.");
+        n.warn("DNS", "pfSense used the DNS Resolver (Unbound), which is not supported; the DNS forwarder (dnsmasq) is used instead.");
     } else if !dns.enabled {
         n.info("DNS", "DNS forwarder is off.");
     }
@@ -942,12 +942,12 @@ fn import_ddns(root: Node, c: &mut Config, n: &mut Notes) {
         let host = text(e, "host");
         let domain = text(e, "domainname");
         if provider != "namecheap" {
-            n.warn("Dynamic DNS", format!("{host}.{domain} uses '{provider}', which isn't supported yet; imported but disabled."));
+            n.warn("Dynamic DNS", format!("{host}.{domain} uses '{provider}', which is not supported yet; imported but disabled."));
         }
         let mut iface = text(e, "interface");
         if !c.iface(&iface).is_some_and(|i| i.is_wan()) {
             let first = c.wans().next().map(|w| w.id.clone()).unwrap_or_else(|| "wan".into());
-            n.warn("Dynamic DNS", format!("{host}.{domain} used interface '{iface}', which isn't a WAN here; it now uses '{first}'."));
+            n.warn("Dynamic DNS", format!("{host}.{domain} used interface '{iface}', which is not a WAN here; it now uses '{first}'."));
             iface = first;
         }
         c.ddns.push(Ddns {
@@ -965,7 +965,7 @@ fn import_ddns(root: Node, c: &mut Config, n: &mut Notes) {
         n.info("Dynamic DNS", format!("{} dynamic DNS entries imported (passwords included).", c.ddns.len()));
         n.warn(
             "Dynamic DNS",
-            "Dynamic DNS updates are switched off overall, so this firewall doesn't overwrite your names while pfSense is still in charge. Turn them on in Services › Dynamic DNS once vsfw takes over.",
+            "The Dynamic DNS service is disabled after import to prevent conflicting updates while pfSense remains active. Enable it in Services › Dynamic DNS when vsfw takes over.",
         );
     }
 }
@@ -976,14 +976,14 @@ fn import_packages(root: Node, c: &mut Config, n: &mut Notes) {
     for name in &installed {
         match name.to_ascii_lowercase().as_str() {
             "cron" | "shellcmd" => {}
-            "bandwidthd" => n.skip("Packages", "bandwidthd isn't ported (the project is dead). vnStat or ntopng can replace it."),
-            "iperf" => n.skip("Packages", "iperf: install the iperf3 package if you need it."),
-            "pfblockerng" | "pfblockerng-devel" => n.skip("Packages", "pfBlockerNG isn't supported."),
-            other => n.skip("Packages", format!("Package '{other}' isn't supported.")),
+            "bandwidthd" => n.skip("Packages", "bandwidthd is not supported (the project is unmaintained). vnStat or ntopng are alternatives."),
+            "iperf" => n.skip("Packages", "iperf is not included. Install the iperf3 package if required."),
+            "pfblockerng" | "pfblockerng-devel" => n.skip("Packages", "pfBlockerNG is not supported."),
+            other => n.skip("Packages", format!("Package '{other}' is not supported.")),
         }
     }
     if child(p, "pfblockerng").is_some() && !installed.iter().any(|x| x.to_ascii_lowercase().starts_with("pfblockerng")) {
-        n.skip("Packages", "Leftover pfBlockerNG settings found, but the package isn't installed; ignored.");
+        n.skip("Packages", "Leftover pfBlockerNG settings found, but the package is not installed; ignored.");
     }
     if let Some(s) = child(p, "shellcmdsettings") {
         for cmd in kids(s, "config") {
@@ -1018,7 +1018,7 @@ fn import_packages(root: Node, c: &mut Config, n: &mut Notes) {
             );
         }
         if (1..=8).any(|i| !text(u, &format!("permuser{i}")).is_empty()) {
-            n.warn("UPnP", "Custom UPnP permission rules weren't imported.");
+            n.warn("UPnP", "Custom UPnP permission rules were not imported.");
         }
     }
 
@@ -1072,7 +1072,7 @@ fn import_unsupported(root: Node, n: &mut Notes) {
         }
     }
     if path(root, "snmpd").map(|s| has(s, "enable")).unwrap_or(false) {
-        n.skip("Not supported", "SNMP is on in pfSense but isn't supported.");
+        n.skip("Not supported", "SNMP is on in pfSense but is not supported.");
     }
 }
 
@@ -1112,7 +1112,7 @@ pub(crate) mod tests {
         let spare = c.iface("opt2").unwrap();
         assert!(!spare.enabled);
         // vtnet2 wasn't mapped to a Linux device.
-        assert!(notes.iter().any(|n| n.msg.contains("'vtnet2' isn't mapped")));
+        assert!(notes.iter().any(|n| n.msg.contains("'vtnet2' is not mapped")));
         assert!(notes.iter().any(|n| n.msg.contains("OpenVPN")));
     }
 

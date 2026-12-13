@@ -24,14 +24,14 @@ pub async fn generated(State(st): State<S>, Extension(s): Extension<Sess>) -> Re
     let body = match confgen::generate(&c) {
         Err(errs) => html! {
             div.alert.alert-danger {
-                strong { "The configuration has problems, so no files can be generated:" }
+                strong { "The configuration contains errors. No files can be generated until they are corrected:" }
                 ul { @for e in &errs { li { (e) } } }
             }
         },
         Ok(files) => html! {
             p.lead {
-                "These are the system files your configuration produces. "
-                "Applying writes them to " code { (st.state_dir().join("staged").display()) } " for review."
+                "The following system files are generated from the configuration. "
+                "Applying the changes writes them to " code { (st.state_dir().join("staged").display()) } " for review."
             }
             nav.file-index {
                 @for (i, f) in files.iter().enumerate() {
@@ -56,18 +56,18 @@ pub async fn apply(State(st): State<S>, Extension(s): Extension<Sess>) -> Respon
     let c = st.config().await;
     let files = match confgen::generate(&c) {
         Ok(f) => f,
-        Err(errs) => return back(&st, &s, "/status/generated", "danger", format!("Not applied. Fix these first:\n{}", errs.join("\n"))),
+        Err(errs) => return back(&st, &s, "/status/generated", "danger", format!("Changes not applied. Correct the following errors:\n{}", errs.join("\n"))),
     };
     let staged = st.state_dir().join("staged");
     let _ = std::fs::remove_dir_all(&staged);
     for f in &files {
         let dest = staged.join(f.path.trim_start_matches('/'));
         if let Err(e) = crate::write_file(&dest, &f.content, f.mode) {
-            return back(&st, &s, "/status/generated", "danger", format!("Couldn't write {}: {e:#}", dest.display()));
+            return back(&st, &s, "/status/generated", "danger", format!("Failed to write {}: {e:#}", dest.display()));
         }
     }
     if let Err(e) = st.mark_applied(&c) {
-        return back(&st, &s, "/status/generated", "danger", format!("Couldn't record the applied state: {e:#}"));
+        return back(&st, &s, "/status/generated", "danger", format!("Failed to record the applied state: {e:#}"));
     }
     back(
         &st,
@@ -75,7 +75,7 @@ pub async fn apply(State(st): State<S>, Extension(s): Extension<Sess>) -> Respon
         "/status/generated",
         "success",
         format!(
-            "{} files written to {}.\nThey aren't live yet: loading them into the running system is the next step to build.",
+            "{} files written to {}.\nThe files are staged only. Loading them into the running system is not yet implemented.",
             files.len(),
             staged.display()
         ),
@@ -95,7 +95,7 @@ pub async fn import_form(State(st): State<S>, Extension(s): Extension<Sess>) -> 
         let body = html! {
             form method="post" action="/status/import/map" {
                 (panel("Match the Network Ports", html! {
-                    p { "pfSense and Linux name network ports differently. Choose which port on this system takes the place of each one." }
+                    p { "pfSense and Linux use different network port names. Select the port on this system that replaces each pfSense port." }
                     @for (n, card) in cards.iter().enumerate() {
                         // Guess: the port this config already uses for the same interface, else the n-th port.
                         @let guess = card.ids.iter().find_map(|id| c.iface(id).map(|i| if i.is_vlan() { i.vlan_parent.clone() } else { i.device.clone() }))
@@ -109,9 +109,9 @@ pub async fn import_form(State(st): State<S>, Extension(s): Extension<Sess>) -> 
                                             (d.name) " (" (d.mac) ")" @if !d.addrs.is_empty() { " " (d.addrs.join(", ")) }
                                         }
                                     }
-                                    option value="" selected[guess.is_empty()] { "Not on this system (choose later)" }
+                                    option value="" selected[guess.is_empty()] { "Not present (assign later)" }
                                 }
-                                div.help { "Used by " (card.used_by.join(", ")) "." }
+                                div.help { "Assigned to " (card.used_by.join(", ")) "." }
                             }
                         }
                     }
@@ -128,8 +128,8 @@ pub async fn import_form(State(st): State<S>, Extension(s): Extension<Sess>) -> 
         form method="post" enctype="multipart/form-data" {
             (panel("Import a pfSense Configuration", html! {
                 p {
-                    "In pfSense, go to " strong { "Diagnostics › Backup & Restore" } ", choose " strong { "Download configuration as XML" }
-                    ", and upload the file here. Next you'll match its network ports to this system's, then see a report of what carries over before anything changes."
+                    "In pfSense, open " strong { "Diagnostics › Backup & Restore" } ", select " strong { "Download configuration as XML" }
+                    ", and upload the resulting file. The next steps assign network ports and display an import report. The current configuration is not changed until the import is confirmed."
                 }
                 div.form-row {
                     label for="file" { "config.xml" }
@@ -149,7 +149,7 @@ pub async fn import_upload(State(st): State<S>, Extension(s): Extension<Sess>, m
             Ok(Some(field)) => {
                 let name = field.name().unwrap_or("").to_string();
                 let Ok(text) = field.text().await else {
-                    return back(&st, &s, "/status/import", "danger", "The upload couldn't be read.");
+                    return back(&st, &s, "/status/import", "danger", "The uploaded file could not be read.");
                 };
                 if name == "file" {
                     xml = text;
@@ -160,7 +160,7 @@ pub async fn import_upload(State(st): State<S>, Extension(s): Extension<Sess>, m
         }
     }
     if let Err(e) = nics(&xml) {
-        return back(&st, &s, "/status/import", "danger", format!("Couldn't read that file: {e:#}"));
+        return back(&st, &s, "/status/import", "danger", format!("The file could not be parsed: {e:#}"));
     }
     st.set_pending_xml(&s, Some(xml));
     Redirect::to("/status/import").into_response()
@@ -176,7 +176,7 @@ pub async fn import_map(State(st): State<S>, Extension(s): Extension<Sess>, Form
     let mut devs: Vec<&String> = nic_map.iter().map(|(_, d)| d).collect();
     devs.sort();
     if devs.windows(2).any(|w| w[0] == w[1]) {
-        return back(&st, &s, "/status/import", "danger", "Each pfSense port needs a different port on this system.");
+        return back(&st, &s, "/status/import", "danger", "Each pfSense port must be assigned to a different port on this system.");
     }
     match import(&xml, &ImportOptions { nic_map }) {
         Ok((mut config, notes)) => {
@@ -191,7 +191,7 @@ pub async fn import_map(State(st): State<S>, Extension(s): Extension<Sess>, Form
             st.set_pending_import(&s, Some(PendingImport { config, notes, problems }));
             Redirect::to("/status/import").into_response()
         }
-        Err(e) => back(&st, &s, "/status/import", "danger", format!("Couldn't import: {e:#}")),
+        Err(e) => back(&st, &s, "/status/import", "danger", format!("Import failed: {e:#}")),
     }
 }
 
@@ -216,7 +216,7 @@ fn report(p: &PendingImport) -> Markup {
         }
         @if !p.problems.is_empty() {
             div.alert.alert-danger {
-                strong { "Fix these after importing, before you apply:" }
+                strong { "The following errors must be corrected after import and before changes are applied:" }
                 ul { @for e in &p.problems { li { (e) } } }
             }
         }
@@ -242,7 +242,7 @@ fn report(p: &PendingImport) -> Markup {
             }
         }))
         div.form-actions {
-            form.inline method="post" action="/status/import/confirm" data-confirm="Replace the current configuration with the imported one?" {
+            form.inline method="post" action="/status/import/confirm" data-confirm="Replace the current configuration with the imported configuration?" {
                 button.btn.btn-success type="submit" { "Replace current configuration" }
             }
             form.inline method="post" action="/status/import/cancel" {
@@ -250,8 +250,8 @@ fn report(p: &PendingImport) -> Markup {
             }
         }
         p.help {
-            "Replacing changes only vsfw's saved configuration. Your management settings (SSH, web UI port, WAN access) are kept. "
-            "Nothing reaches the running system until you apply."
+            "Replacing modifies only the stored vsfw configuration. Management settings (SSH, web interface port, WAN access) are retained. "
+            "The running system is not changed until the changes are applied."
         }
     }
 }
@@ -269,7 +269,7 @@ pub async fn import_confirm(State(st): State<S>, Extension(s): Extension<Sess>) 
         .await;
     st.set_pending_import(&s, None);
     match r {
-        Ok(()) => back(&st, &s, "/", "success", "Imported. Review the pages, then apply."),
+        Ok(()) => back(&st, &s, "/", "success", "Configuration imported. Review the settings, then apply the changes."),
         Err(e) => back(&st, &s, "/status/import", "danger", e.join("\n")),
     }
 }

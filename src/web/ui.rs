@@ -94,7 +94,7 @@ pub fn page(ctx: &Ctx, crumbs: &[&str], body: Markup) -> Markup {
                     }
                     @if ctx.dirty {
                         div.alert.alert-warning.apply-bar {
-                            span { "The configuration has changed. Apply it to generate the new system files." }
+                            span { "The configuration has been modified. Apply the changes to generate the system files." }
                             span.apply-actions {
                                 a.btn.btn-default.btn-sm href="/status/generated" { "Preview" }
                                 form method="post" action="/apply" {
@@ -129,7 +129,7 @@ pub fn login_page(error: Option<&str>, no_users: bool) -> Markup {
                     div.login-brand { span.brand-mark { "vs" } span.brand-name { "fw" } }
                     @if no_users {
                         div.alert.alert-warning {
-                            "No users are configured. On the firewall, run: "
+                            "No users are configured. To create one, run the following command on the firewall: "
                             code { "vsfw passwd admin" }
                         }
                     }

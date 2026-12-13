@@ -75,7 +75,7 @@ impl AppState {
         let mut cur = self.cfg.write().await;
         let mut next = cur.clone();
         f(&mut next)?;
-        next.save(&self.cfg_path).map_err(|e| vec![format!("Couldn't save the configuration: {e:#}")])?;
+        next.save(&self.cfg_path).map_err(|e| vec![format!("Failed to save the configuration: {e:#}")])?;
         *cur = next;
         Ok(())
     }
@@ -219,7 +219,7 @@ fn same_origin(h: &HeaderMap, scheme: &str) -> bool {
 
 async fn auth(State(st): State<S>, mut req: Request, next: Next) -> Response {
     if req.method() == Method::POST && !same_origin(req.headers(), st.scheme) {
-        return (StatusCode::FORBIDDEN, "Cross-site request refused.").into_response();
+        return (StatusCode::FORBIDDEN, "Cross-site request rejected.").into_response();
     }
     let path = req.uri().path();
     if path.starts_with("/static/") || path == "/login" {
@@ -261,7 +261,7 @@ async fn login_post(State(st): State<S>, Form(f): Form<HashMap<String, String>>)
     };
     if !ok {
         tokio::time::sleep(Duration::from_secs(1)).await; // slow down guessing
-        return html(ui::login_page(Some("Username or password incorrect."), no_users));
+        return html(ui::login_page(Some("Invalid username or password."), no_users));
     }
     let token = random_token();
     st.sessions.lock().unwrap().insert(
@@ -363,7 +363,7 @@ pub async fn serve(cfg_path: PathBuf, state_dir: PathBuf, listen: Option<String>
     let cfg = if cfg_path.exists() {
         Config::load(&cfg_path)?
     } else {
-        eprintln!("{} doesn't exist yet; starting with defaults.", cfg_path.display());
+        eprintln!("{} does not exist yet; starting with defaults.", cfg_path.display());
         Config::default()
     };
     std::fs::create_dir_all(&state_dir).with_context(|| format!("creating {}", state_dir.display()))?;
