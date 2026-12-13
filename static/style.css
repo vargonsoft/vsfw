@@ -147,7 +147,7 @@ code, .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; 
 .table .empty { text-align: center; color: var(--muted); padding: 1.4rem; }
 .table tr.disabled td { opacity: .5; }
 .table tr.auto td { color: var(--muted); background: var(--surface-2); font-style: normal; }
-.table tr.auto td:nth-child(5) { font-style: italic; }
+.table tr.auto td:nth-child(6) { font-style: italic; }
 .table.report .area { white-space: nowrap; color: var(--muted); width: 8rem; }
 
 /* rule action icons */
@@ -277,4 +277,5 @@ details.panel-details > summary:hover { color: var(--primary); }
 .switch[aria-checked="true"] { background: color-mix(in srgb, var(--success) 18%, transparent); color: var(--success); border-color: color-mix(in srgb, var(--success) 45%, transparent); }
 .switch[aria-checked="true"] .knob { background: var(--success); }
 .switch:hover { border-color: var(--primary); }
-.table tr.disabled td:first-child { opacity: 1; }
+.table tr.disabled td:has(> form > .switch) { opacity: 1; }
+.table th.w-switch { width: 5rem; }

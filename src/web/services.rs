@@ -616,12 +616,7 @@ pub async fn ddns(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
                         @let href = format!("/services/ddns/edit/{i}");
                         tr class=[(!d.enabled).then_some("disabled")] data-href=(href) tabindex="0" title="Edit client" {
                             td {
-                                form.inline method="post" action={ "/services/ddns/" (i) "/toggle" } {
-                                    button.switch type="submit" role="switch" aria-checked=(if d.enabled { "true" } else { "false" })
-                                        title=(if d.enabled { "Disable updates for this hostname" } else { "Enable updates for this hostname" }) {
-                                        span.knob {} (if d.enabled { "On" } else { "Off" })
-                                    }
-                                }
+                                (switch_btn(&format!("/services/ddns/{i}/toggle"), d.enabled, "updates for this hostname", None))
                             }
                             td { strong { (if d.host == "@" { d.domain.clone() } else { format!("{}.{}", d.host, d.domain) }) } }
                             td { (d.provider) }

@@ -227,7 +227,8 @@ pub async fn assignments(State(st): State<S>, Extension(s): Extension<Sess>) -> 
                             }
                             td.mono { (i.ipv4) }
                             td.mono { @if i.ipv6 == "track" { "track " (i.track_interface) } @else { (i.ipv6) } }
-                            td { @if i.enabled { span.badge.badge-ok { "enabled" } } @else { span.badge.badge-muted { "disabled" } } }
+                            td { (switch_btn(&format!("/interfaces/{}/toggle", i.id), i.enabled, &format!("interface {}", i.label()),
+                                Some("Disable this interface? All traffic on it stops when the change is applied."))) }
                             td.actions {
                                 a.icon-btn href={ "/interfaces/" (i.id) } title="Edit" { (PreEscaped(ICON_EDIT)) }
                                 (post_btn(&format!("/interfaces/{}/delete", i.id), ICON_DELETE, "Delete", "danger",
@@ -301,6 +302,24 @@ pub async fn iface_add(State(st): State<S>, Extension(s): Extension<Sess>, Form(
         .await;
     match r {
         Ok(()) => back(&st, &s, &format!("/interfaces/{new_id}"), "success", "Interface added. Configure its addresses, then add firewall rules. All traffic on a new interface is blocked until rules permit it."),
+        Err(e) => back(&st, &s, "/interfaces", "danger", e.join("\n")),
+    }
+}
+
+pub async fn iface_toggle(State(st): State<S>, Extension(s): Extension<Sess>, Path(id): Path<String>) -> Response {
+    let r = st
+        .mutate(|c| {
+            let Some(i) = c.iface(&id) else { return Err(vec!["The interface does not exist.".into()]) };
+            if i.enabled && i.is_wan() && !c.interfaces.iter().any(|w| w.is_wan() && w.enabled && w.id != id) {
+                return Err(vec!["The only WAN interface cannot be disabled.".into()]);
+            }
+            let i = c.iface_mut(&id).unwrap();
+            i.enabled = !i.enabled;
+            Ok(())
+        })
+        .await;
+    match r {
+        Ok(()) => Redirect::to("/interfaces").into_response(),
         Err(e) => back(&st, &s, "/interfaces", "danger", e.join("\n")),
     }
 }

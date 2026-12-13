@@ -297,6 +297,7 @@ fn router(st: S) -> Router {
         .route("/interfaces", get(pages::assignments).post(pages::iface_add))
         .route("/interfaces/{iface}", get(pages::interface).post(pages::interface_save))
         .route("/interfaces/{iface}/delete", post(pages::iface_delete))
+        .route("/interfaces/{iface}/toggle", post(pages::iface_toggle))
         .route("/firewall/aliases", get(firewall::aliases))
         .route("/firewall/aliases/edit/{idx}", get(firewall::alias_edit).post(firewall::alias_save))
         .route("/firewall/aliases/{idx}/delete", post(firewall::alias_delete))

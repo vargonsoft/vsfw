@@ -82,46 +82,46 @@ pub async fn rules(State(st): State<S>, Extension(s): Extension<Sess>, Path(ifac
         }
         (panel_flush("Rules", html! {
             table.table.rules {
-                thead { tr { th.w-icon {} th { "From" } th { "To" } th { "Service" } th { "Description" } th.actions { "Actions" } } }
+                thead { tr { th.w-switch { "On" } th.w-icon {} th { "From" } th { "To" } th { "Service" } th { "Description" } th.actions { "Actions" } } }
                 tbody {
                     @if w.block_private {
-                        tr.auto { td { (action_icon("block", true)) } td { "Private networks" } td { "any" } td { "Any" }
+                        tr.auto { td {} td { (action_icon("block", true)) } td { "Private networks" } td { "any" } td { "Any" }
                             td { "Automatic: block private networks" } td.actions { (auto_link(&ipage, "Interface")) } }
                     }
                     @if w.block_bogons {
-                        tr.auto { td { (action_icon("block", true)) } td { "Bogon networks" } td { "any" } td { "Any" }
+                        tr.auto { td {} td { (action_icon("block", true)) } td { "Bogon networks" } td { "any" } td { "Any" }
                             td { "Automatic: block bogon networks" } td.actions { (auto_link(&ipage, "Interface")) } }
                     }
                     @for (i, p) in &fwd {
-                        tr.auto { td { (action_icon("pass", true)) } td { (addr_label(&c, &p.source)) }
+                        tr.auto { td {} td { (action_icon("pass", true)) } td { (addr_label(&c, &p.source)) }
                             td { span.mono { (p.target) } ":" (if p.target_port.is_empty() { &p.dest_port } else { &p.target_port }) }
                             td { (p.protocol.to_uppercase()) " " (port_cell(&c, &p.dest_port)) span.fam { "IPv4" } }
                             td { "Port forward: " (p.description) } td.actions { (auto_link(&format!("/firewall/forwards/edit/{i}"), "Forward")) } }
                     }
                     @if antilockout {
-                        tr.auto { td { (action_icon("pass", true)) } td { "any" } td { (w.label()) " address" }
+                        tr.auto { td {} td { (action_icon("pass", true)) } td { "any" } td { (w.label()) " address" }
                             td { "TCP " @if c.management.ssh { "22, " } (c.management.webui_port) }
                             td { "Automatic: anti-lockout (management access)" } td.actions {} }
                     }
-                    @if list.is_empty() { (empty_row(6, "No user-defined rules. Traffic not permitted above is blocked.")) }
+                    @if list.is_empty() { (empty_row(7, "No user-defined rules. Traffic not permitted above is blocked.")) }
                     @for (pos, (i, r)) in list.iter().enumerate() {
                         @let href = format!("{base}/edit/{i}");
                         tr class=[(!r.enabled).then_some("disabled")] data-href=(href) tabindex="0" title="Edit rule" {
-                            td { (action_icon(&r.action, r.enabled)) @if r.log { span.log-tag title="Logged" { "log" } } }
+                            td { (switch_btn(&format!("{base}/{i}/toggle"), r.enabled, "this rule", None)) }
+                            td { (action_icon(&r.action, true)) @if r.log { span.log-tag title="Logged" { "log" } } }
                             td { (from_cell(&c, r)) }
                             td { (addr_label(&c, &r.destination)) }
                             td { (service_cell(&c, r)) }
                             td { (r.description) }
                             td.actions {
                                 a.icon-btn href=(href) title="Edit" aria-label="Edit" { (PreEscaped(ICON_EDIT)) }
-                                (post_btn(&format!("{base}/{i}/toggle"), ICON_TOGGLE, if r.enabled { "Disable" } else { "Enable" }, "", None))
                                 @if pos > 0 { (post_btn(&format!("{base}/{i}/up"), ICON_UP, "Move up", "", None)) } @else { span.icon-btn {} }
                                 @if pos + 1 < list.len() { (post_btn(&format!("{base}/{i}/down"), ICON_DOWN, "Move down", "", None)) } @else { span.icon-btn {} }
                                 (post_btn(&format!("{base}/{i}/delete"), ICON_DELETE, "Delete", "danger", Some("Delete this rule?")))
                             }
                         }
                     }
-                    tr.auto.default-deny { td { (action_icon("block", true)) } td { "any" } td { "any" } td { "Any" }
+                    tr.auto.default-deny { td {} td { (action_icon("block", true)) } td { "any" } td { "any" } td { "Any" }
                         td { "Automatic: default deny (all unmatched traffic)" } td.actions {} }
                 }
             }
@@ -279,14 +279,14 @@ pub async fn forwards(State(st): State<S>, Extension(s): Extension<Sess>) -> Res
         (panel_flush("Port Forwards", html! {
             table.table {
                 thead { tr {
-                    th.w-icon {} th { "Interface" } th { "External port" } th { "Internal host" } th { "Allowed sources" } th { "Description" } th.actions { "Actions" }
+                    th.w-switch { "On" } th { "Interface" } th { "External port" } th { "Internal host" } th { "Allowed sources" } th { "Description" } th.actions { "Actions" }
                 } }
                 tbody {
                     @if c.nat.port_forwards.is_empty() { (empty_row(7, "No port forwards are defined.")) }
                     @for (i, p) in c.nat.port_forwards.iter().enumerate() {
                         @let href = format!("/firewall/forwards/edit/{i}");
                         tr class=[(!p.enabled).then_some("disabled")] data-href=(href) tabindex="0" title="Edit port forward" {
-                            td { (action_icon("pass", p.enabled)) }
+                            td { (switch_btn(&format!("/firewall/forwards/{i}/toggle"), p.enabled, "this port forward", None)) }
                             td { (iface_name(&c, &p.interface)) }
                             td { (p.protocol.to_uppercase()) " " (port_cell(&c, &p.dest_port)) }
                             td { span.mono { (p.target) } ":" (if p.target_port.is_empty() { &p.dest_port } else { &p.target_port }) }
@@ -294,7 +294,6 @@ pub async fn forwards(State(st): State<S>, Extension(s): Extension<Sess>) -> Res
                             td { (p.description) }
                             td.actions {
                                 a.icon-btn href=(href) title="Edit" aria-label="Edit" { (PreEscaped(ICON_EDIT)) }
-                                (post_btn(&format!("/firewall/forwards/{i}/toggle"), ICON_TOGGLE, if p.enabled { "Disable" } else { "Enable" }, "", None))
                                 (post_btn(&format!("/firewall/forwards/{i}/delete"), ICON_DELETE, "Delete", "danger", Some("Delete this port forward?")))
                             }
                         }

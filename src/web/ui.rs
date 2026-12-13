@@ -272,6 +272,19 @@ pub fn errors(errs: &[String]) -> Markup {
     }
 }
 
+/// On/Off switch that posts to `action` to flip the state. `confirm_off` asks before switching off.
+pub fn switch_btn(action: &str, on: bool, what: &str, confirm_off: Option<&str>) -> Markup {
+    let confirm = if on { confirm_off } else { None };
+    html! {
+        form.inline method="post" action=(action) data-confirm=[confirm] {
+            button.switch type="submit" role="switch" aria-checked=(if on { "true" } else { "false" })
+                title={ (if on { "Disable " } else { "Enable " }) (what) } aria-label={ "Enabled: " (what) } {
+                span.knob {} (if on { "On" } else { "Off" })
+            }
+        }
+    }
+}
+
 /// A small POST button (for toggle/delete/move), optionally with a confirm prompt.
 pub fn post_btn(action: &str, label: &str, title: &str, class: &str, confirm: Option<&str>) -> Markup {
     html! {
@@ -441,7 +454,6 @@ pub const ICON_EDIT: &str = r#"<svg viewBox="0 0 24 24"><path d="M4 20h4l10-10-4
 pub const ICON_DELETE: &str = r#"<svg viewBox="0 0 24 24"><path d="M6 7h12l-1 13H7zm3-3h6l1 2H8z"/></svg>"#;
 pub const ICON_UP: &str = r#"<svg viewBox="0 0 24 24"><path d="M12 5l7 8h-4v6H9v-6H5z"/></svg>"#;
 pub const ICON_DOWN: &str = r#"<svg viewBox="0 0 24 24"><path d="M12 19l-7-8h4V5h6v6h4z"/></svg>"#;
-pub const ICON_TOGGLE: &str = r#"<svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm0 2a7 7 0 0 1 5.6 11.2L7.8 6.4A7 7 0 0 1 12 5zm-5.6 2.8 9.8 9.8A7 7 0 0 1 6.4 7.8z"/></svg>"#;
 pub const ICON_PASS: &str = r#"<svg viewBox="0 0 24 24"><path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg>"#;
 pub const ICON_BLOCK: &str = r#"<svg viewBox="0 0 24 24"><path d="M19 6.4 17.6 5 12 10.6 6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12z"/></svg>"#;
 pub const ICON_REJECT: &str = r#"<svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 15h-2v-2h2zm0-4h-2V7h2z"/></svg>"#;
