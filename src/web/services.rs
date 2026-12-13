@@ -599,13 +599,13 @@ pub async fn ddns(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
     let body = html! {
         form method="post" action="/services/ddns/service" {
             (panel("Dynamic DNS", html! {
-                (check_field("Enable", "ddns_enabled", c.ddns_enabled, "Send updates for the enabled clients below",
-                    "Off: no updates are sent at all, whatever each client says. Leave it off while another router still updates these names."))
+                (check_field("Enable", "ddns_enabled", c.ddns_enabled, "Enable the Dynamic DNS service",
+                    "When disabled, no updates are sent for any client, regardless of the client's own setting. Keep this disabled while another device is updating the same hostnames."))
             }))
             (save_bar(""))
         }
         @if !c.ddns_enabled && c.ddns.iter().any(|d| d.enabled) {
-            div.alert.alert-info { "Dynamic DNS is switched off, so none of these clients send updates." }
+            div.alert.alert-info { "The Dynamic DNS service is disabled. No client updates are sent." }
         }
         (panel_flush("Dynamic DNS Clients", html! {
             table.table {
@@ -797,5 +797,5 @@ pub async fn ddns_service(State(st): State<S>, Extension(s): Extension<Sess>, Fo
             Ok(())
         })
         .await;
-    after(&st, &s, r, "/services/ddns", if on { "Dynamic DNS switched on. Updates start once you apply." } else { "Dynamic DNS switched off." }).await
+    after(&st, &s, r, "/services/ddns", if on { "Dynamic DNS service enabled. Updates begin after the changes are applied." } else { "Dynamic DNS service disabled." }).await
 }
