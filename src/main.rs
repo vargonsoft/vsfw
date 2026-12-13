@@ -1,0 +1,147 @@
+mod confgen;
+mod model;
+mod pfsense;
+mod sysinfo;
+mod web;
+
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand};
+use model::Config;
+use std::path::{Path, PathBuf};
+
+#[derive(Parser)]
+#[command(name = "vsfw", version, about = "pfSense-style firewall manager for Debian")]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Convert a pfSense config.xml into a vsfw config (report on stderr).
+    Import {
+        xml: PathBuf,
+        /// Linux interface to use as WAN (e.g. ens18).
+        #[arg(long)]
+        wan: Option<String>,
+        /// Linux interface to use as LAN (e.g. ens19).
+        #[arg(long)]
+        lan: Option<String>,
+        /// Write the config here instead of stdout.
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+    },
+    /// Generate the system files for a config into a directory (nothing is applied).
+    Generate {
+        #[arg(short, long, default_value = "/etc/vsfw/config.toml")]
+        config: PathBuf,
+        #[arg(short, long)]
+        out: PathBuf,
+    },
+    /// Set a user's password, read from stdin. Creates the user if needed.
+    Passwd {
+        #[arg(short, long, default_value = "/etc/vsfw/config.toml")]
+        config: PathBuf,
+        user: String,
+    },
+    /// Run the web UI.
+    Serve {
+        #[arg(short, long, default_value = "/etc/vsfw/config.toml")]
+        config: PathBuf,
+        #[arg(long, default_value = "/var/lib/vsfw")]
+        state: PathBuf,
+        /// Address to listen on; default is all addresses on the configured web UI port.
+        #[arg(long)]
+        listen: Option<String>,
+    },
+}
+
+fn main() -> Result<()> {
+    match Cli::parse().cmd {
+        Cmd::Import { xml, wan, lan, out } => cmd_import(&xml, wan, lan, out),
+        Cmd::Generate { config, out } => cmd_generate(&config, &out),
+        Cmd::Passwd { config, user } => cmd_passwd(&config, &user),
+        Cmd::Serve { config, state, listen } => {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()?;
+            rt.block_on(web::serve(config, state, listen))
+        }
+    }
+}
+
+fn cmd_import(xml: &Path, wan: Option<String>, lan: Option<String>, out: Option<PathBuf>) -> Result<()> {
+    let text = std::fs::read_to_string(xml).with_context(|| format!("reading {}", xml.display()))?;
+    let (cfg, notes) = pfsense::import(&text, &pfsense::ImportOptions { wan_ifname: wan, lan_ifname: lan })?;
+    for n in &notes {
+        eprintln!("[{:?}] {}: {}", n.level, n.area, n.msg);
+    }
+    let problems = model::validate(&cfg);
+    for p in &problems {
+        eprintln!("[Invalid] {p}");
+    }
+    match out {
+        Some(p) => {
+            cfg.save(&p)?;
+            eprintln!("Wrote {}", p.display());
+        }
+        None => print!("{}", cfg.to_toml()?),
+    }
+    Ok(())
+}
+
+fn cmd_generate(config: &Path, out: &Path) -> Result<()> {
+    let cfg = Config::load(config)?;
+    let files = match confgen::generate(&cfg) {
+        Ok(f) => f,
+        Err(errs) => {
+            for e in errs {
+                eprintln!("error: {e}");
+            }
+            bail!("config is invalid; nothing generated");
+        }
+    };
+    for f in files {
+        let dest = out.join(f.path.trim_start_matches('/'));
+        write_file(&dest, &f.content, f.mode)?;
+        println!("{}", dest.display());
+    }
+    Ok(())
+}
+
+fn cmd_passwd(config: &Path, user: &str) -> Result<()> {
+    let mut cfg = if config.exists() { Config::load(config)? } else { Config::default() };
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    let pw = line.trim_end_matches(['\n', '\r']);
+    if pw.len() < 8 {
+        bail!("password must be at least 8 characters");
+    }
+    let hash = bcrypt::hash(pw, 10)?;
+    match cfg.users.iter_mut().find(|u| u.name == user) {
+        Some(u) => u.bcrypt_hash = hash,
+        None => cfg.users.push(model::User { name: user.into(), bcrypt_hash: hash, description: String::new() }),
+    }
+    cfg.save(config)?;
+    eprintln!("Password set for '{user}'.");
+    Ok(())
+}
+
+pub fn write_file(path: &Path, content: &str, mode: u32) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(mode)
+        .open(path)
+        .with_context(|| format!("writing {}", path.display()))?;
+    f.write_all(content.as_bytes())?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+    Ok(())
+}
