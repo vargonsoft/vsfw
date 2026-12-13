@@ -173,7 +173,7 @@ fn rule_lines(r: &Rule, idx: usize, c: &Config) -> Vec<String> {
         m.extend(port_match(&r.destination_port, "dport", c));
         m.push("counter".into());
         if r.log {
-            m.push(format!("log prefix \"vsfw {} #{}: \"", r.interface, idx + 1));
+            m.push(format!("log prefix \"vsfw rule {}: \"", idx + 1));
         }
         m.push(verdict(&r.action).into());
         m.push(format!("comment \"{}\"", q(&label)));
@@ -286,16 +286,25 @@ pub fn generate(c: &Config) -> String {
         l!("");
     }
 
+    let log_limit = c.logging.protect.then(|| format!("limit rate {}/second burst {} packets", c.logging.rate.max(1), c.logging.rate.max(1) * 2));
     for i in &active {
         let id = &i.id;
         let protect = i.block_private || i.block_bogons;
         if protect {
             l!("\tchain protect_{id} {{");
             if i.block_private {
+                if let Some(lim) = &log_limit {
+                    l!("\t\tip saddr @private_v4 {lim} log prefix \"vsfw private: \"");
+                    l!("\t\tip6 saddr @private_v6 {lim} log prefix \"vsfw private: \"");
+                }
                 l!("\t\tip saddr @private_v4 counter drop comment \"Block private networks\"");
                 l!("\t\tip6 saddr @private_v6 counter drop comment \"Block private networks\"");
             }
             if i.block_bogons {
+                if let Some(lim) = &log_limit {
+                    l!("\t\tip saddr @bogons_v4 {lim} log prefix \"vsfw bogon: \"");
+                    l!("\t\tip6 saddr @bogons_v6 {lim} log prefix \"vsfw bogon: \"");
+                }
                 l!("\t\tip saddr @bogons_v4 counter drop comment \"Block bogon networks\"");
                 l!("\t\tip6 saddr @bogons_v6 counter drop comment \"Block bogon networks\"");
             }
@@ -373,6 +382,10 @@ pub fn generate(c: &Config) -> String {
         l!("\t\tiifname \"{}\" jump in_{}", q(&i.device), i.id);
     }
     l!("\t\tcounter comment \"Default deny\"");
+    if c.logging.default_deny {
+        // Broadcast and multicast chatter (discovery protocols) would drown out the rest.
+        l!("\t\tmeta pkttype host limit rate {}/second burst {} packets log prefix \"vsfw deny: \"", c.logging.rate.max(1), c.logging.rate.max(1) * 2);
+    }
     l!("\t}}");
     l!("");
     l!("\tchain forward {{");
@@ -387,6 +400,10 @@ pub fn generate(c: &Config) -> String {
         l!("\t\tiifname \"{}\" jump fwd_{}", q(&i.device), i.id);
     }
     l!("\t\tcounter comment \"Default deny\"");
+    if c.logging.default_deny {
+        // Broadcast and multicast chatter (discovery protocols) would drown out the rest.
+        l!("\t\tmeta pkttype host limit rate {}/second burst {} packets log prefix \"vsfw deny: \"", c.logging.rate.max(1), c.logging.rate.max(1) * 2);
+    }
     l!("\t}}");
     l!("");
     l!("\tchain output {{");
@@ -509,5 +526,19 @@ mod tests {
         let b = s.find("chain in_wan").unwrap();
         let j = s[b..].find("jump protect_wan").unwrap() + b;
         assert!(a < j);
+    }
+
+    #[test]
+    fn log_prefixes() {
+        let mut c = Config::default();
+        c.rules.push(Rule { interface: "lan".into(), log: true, ..Rule::default() });
+        let s = generate(&c);
+        assert!(s.contains("meta pkttype host limit rate 10/second burst 20 packets log prefix \"vsfw deny: \""));
+        assert!(s.contains("log prefix \"vsfw private: \""));
+        assert!(s.contains(&format!("log prefix \"vsfw rule {}: \"", c.rules.len())));
+        c.logging.default_deny = false;
+        c.logging.protect = false;
+        let s = generate(&c);
+        assert!(!s.contains("vsfw deny") && !s.contains("vsfw private"));
     }
 }

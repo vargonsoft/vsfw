@@ -183,7 +183,7 @@ form.inline { display: inline; margin: 0; }
 .form-row > label, .form-row > .label { font-weight: 600; padding-top: .45rem; text-align: right; }
 .field { max-width: 640px; }
 .help { color: var(--muted); font-size: .85rem; margin-top: .3rem; }
-input[type=text], input[type=password], input[type=number], select, textarea {
+input[type=text], input[type=password], input[type=number], input[type=search], select, textarea {
   width: 100%; font: inherit; color: var(--text); background: var(--surface);
   border: 1px solid var(--border); border-radius: 6px; padding: .45rem .6rem;
 }
@@ -282,3 +282,14 @@ details.panel-details > summary:hover { color: var(--primary); }
 .panel-note { color: var(--muted); margin: .75rem 1rem; }
 .inline-add { display: flex; gap: .5rem; align-items: center; }
 .inline-add input { max-width: 18rem; }
+.log-filter { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .9rem; }
+.log-filter select { width: auto; }
+.log-filter label { display: flex; gap: .4rem; align-items: center; white-space: nowrap; margin: 0; }
+.log-filter input[type=search] { flex: 1; min-width: 12rem; width: auto; }
+.tabs { overflow-x: auto; }
+.tabs a { white-space: nowrap; }
+.log-table td { font-size: .85rem; padding-top: .3rem; padding-bottom: .3rem; }
+.nowrap { white-space: nowrap; }
+.table-wrap { overflow-x: auto; }
+pre.log { max-height: 70vh; overflow: auto; font-size: .8rem; white-space: pre-wrap; word-break: break-all; }
+.small { font-size: .85rem; }

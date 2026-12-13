@@ -1,6 +1,7 @@
 mod apply;
 mod confgen;
 mod dnswatch;
+mod logs;
 mod model;
 mod pfsense;
 mod sysinfo;
@@ -74,6 +75,15 @@ enum Cmd {
         #[arg(long)]
         once: bool,
     },
+    /// Print the last entries of a log (firewall, dhcp, ddns, upnp, network, services, auth, system). Needs root.
+    Logs {
+        source: String,
+        #[arg(long, default_value_t = 200)]
+        lines: usize,
+        /// Only entries containing this text (case ignored).
+        #[arg(long, default_value = "")]
+        filter: String,
+    },
     /// Run the web UI.
     Serve {
         #[arg(short, long, default_value = "/etc/vsfw/config.toml")]
@@ -106,6 +116,10 @@ fn main() -> Result<()> {
             if once { dnswatch::sync(&policy) } else { dnswatch::watch(&policy, 15) }
         }
         Cmd::Rollback { dir } => apply::rollback(&dir),
+        Cmd::Logs { source, lines, filter } => {
+            print!("{}", logs::read(&source, lines, &filter)?);
+            Ok(())
+        }
         Cmd::Serve { config, state, listen, dev_http, apply_dir } => {
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)

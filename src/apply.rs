@@ -291,8 +291,9 @@ fn activate(log: &mut Log, networkd_devs: &[String]) {
     units(log);
 }
 
-/// System settings kept in files: the time zone.
+/// System settings kept in files: the time zone and the journal size.
 fn system_settings(log: &mut Log) {
+    log.run("systemctl", &["restart", "systemd-journald"]);
     if let Ok(tz) = std::fs::read_to_string("/etc/timezone") {
         let tz = tz.trim();
         if !tz.is_empty() && !tz.starts_with('#') {

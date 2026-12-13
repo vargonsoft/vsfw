@@ -29,7 +29,7 @@ fn menu(ctx: &Ctx) -> Vec<(&'static str, Vec<(String, String)>)> {
         ifs.push((if *enabled { label.clone() } else { format!("{label} (off)") }, format!("/interfaces/{id}")));
     }
     vec![
-        ("System", vec![s("General Setup", "/system/general")]),
+        ("System", vec![s("General Setup", "/system/general"), s("Logging", "/system/logging")]),
         ("Interfaces", ifs),
         ("Firewall", vec![s("Rules", "/firewall/rules"), s("Port Forwards", "/firewall/forwards"), s("Aliases", "/firewall/aliases")]),
         (
@@ -44,7 +44,7 @@ fn menu(ctx: &Ctx) -> Vec<(&'static str, Vec<(String, String)>)> {
         ),
         (
             "Status",
-            vec![s("Dashboard", "/"), s("Generated Config", "/status/generated"), s("Apply Log", "/status/apply"), s("Import pfSense Config", "/status/import")],
+            vec![s("Dashboard", "/"), s("Generated Config", "/status/generated"), s("Logs", "/status/logs"), s("Apply Log", "/status/apply"), s("Import pfSense Config", "/status/import")],
         ),
     ]
 }

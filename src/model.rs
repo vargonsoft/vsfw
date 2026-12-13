@@ -37,6 +37,26 @@ pub struct Config {
     pub dhcp6: Vec<Dhcp6>,
     pub users: Vec<User>,
     pub ddns: Vec<Ddns>,
+    pub logging: Logging,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Logging {
+    /// Log packets dropped by the default deny rules.
+    pub default_deny: bool,
+    /// Log packets dropped by "Block private networks" and "Block bogon networks".
+    pub protect: bool,
+    /// Most log entries per second for the two above (rules with Log set are not limited).
+    pub rate: u32,
+    /// Most disk space the system journal may use, in MB.
+    pub journal_mb: u32,
+}
+
+impl Default for Logging {
+    fn default() -> Self {
+        Logging { default_deny: true, protect: true, rate: 10, journal_mb: 64 }
+    }
 }
 
 impl Default for Config {
@@ -44,6 +64,7 @@ impl Default for Config {
         Config {
             version: CONFIG_VERSION,
             ddns_enabled: false,
+            logging: Logging::default(),
             system: System::default(),
             management: Management::default(),
             nat: Nat::default(),

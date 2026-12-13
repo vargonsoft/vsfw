@@ -3,6 +3,7 @@
 mod firewall;
 mod pages;
 mod services;
+mod logs;
 mod status;
 mod ui;
 
@@ -127,6 +128,14 @@ impl AppState {
     /// Run a live-apply subcommand of this program as root (through sudo when not root).
     /// Returns its output; Err carries the output of a failed run.
     pub async fn engine(&self, args: &[&str]) -> std::result::Result<String, String> {
+        let mut a: Vec<&str> = args.to_vec();
+        let dir = self.apply_dir.to_string_lossy().to_string();
+        a.extend(["--dir", dir.as_str()]);
+        self.privileged(&a).await
+    }
+
+    /// Run a vsfw subcommand as root (directly when already root, else via sudo).
+    pub async fn privileged(&self, args: &[&str]) -> std::result::Result<String, String> {
         use std::os::unix::fs::MetadataExt;
         // After an upgrade the running binary shows as "<path> (deleted)"; the path holds the new one.
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -137,8 +146,8 @@ impl AppState {
             c.arg("-n").arg(&exe);
             c
         };
-        cmd.args(args).arg("--dir").arg(&self.apply_dir);
-        let out = cmd.output().await.map_err(|e| format!("Failed to run the apply engine: {e}"))?;
+        cmd.args(args);
+        let out = cmd.output().await.map_err(|e| format!("Failed to run vsfw as root: {e}"))?;
         let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         if out.status.success() { Ok(text) } else { Err(text) }
     }
@@ -265,7 +274,11 @@ async fn login_get(State(st): State<S>) -> Response {
     html(ui::login_page(None, no_users))
 }
 
-async fn login_post(State(st): State<S>, Form(f): Form<HashMap<String, String>>) -> Response {
+async fn login_post(
+    State(st): State<S>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    Form(f): Form<HashMap<String, String>>,
+) -> Response {
     let user = f.get("username").cloned().unwrap_or_default();
     let pass = f.get("password").cloned().unwrap_or_default();
     let (hash, no_users) = {
@@ -276,10 +289,14 @@ async fn login_post(State(st): State<S>, Form(f): Form<HashMap<String, String>>)
         Some(h) => tokio::task::spawn_blocking(move || bcrypt::verify(pass, &h).unwrap_or(false)).await.unwrap_or(false),
         None => false,
     };
+    // Written to the journal (Status > Logs > Logins) when the web UI runs as a service.
+    let who: String = user.chars().filter(|c| c.is_ascii_graphic()).take(64).collect();
     if !ok {
+        eprintln!("vsfw-auth: Web UI login failed for user '{who}' from {}", peer.ip());
         tokio::time::sleep(Duration::from_secs(1)).await; // slow down guessing
         return html(ui::login_page(Some("Invalid username or password."), no_users));
     }
+    eprintln!("vsfw-auth: Web UI login succeeded for user '{who}' from {}", peer.ip());
     let token = random_token();
     st.sessions.lock().unwrap().insert(
         token.clone(),
@@ -311,6 +328,7 @@ fn router(st: S) -> Router {
         .route("/static/app.js", get(static_js))
         .route("/", get(pages::dashboard))
         .route("/system/general", get(pages::general).post(pages::general_save))
+        .route("/system/logging", get(pages::logging).post(pages::logging_save))
         .route("/interfaces", get(pages::assignments).post(pages::iface_add))
         .route("/interfaces/{iface}", get(pages::interface).post(pages::interface_save))
         .route("/interfaces/{iface}/delete", post(pages::iface_delete))
@@ -351,6 +369,9 @@ fn router(st: S) -> Router {
         .route("/apply/confirm", post(status::apply_confirm))
         .route("/apply/rollback", post(status::apply_rollback))
         .route("/status/apply", get(status::apply_status))
+        .route("/status/logs", get(|| async { Redirect::to("/status/logs/firewall") }))
+        .route("/status/logs/{source}", get(logs::view))
+        .route("/status/logs/{source}/download", get(logs::download))
         .route("/status/import", get(status::import_form).post(status::import_upload))
         .route("/status/import/map", post(status::import_map))
         .route("/status/import/confirm", post(status::import_confirm))
@@ -409,7 +430,7 @@ pub async fn serve(cfg_path: PathBuf, state_dir: PathBuf, listen: Option<String>
     if dev_http {
         eprintln!("vsfw web UI (development, plain HTTP) on http://{sock}");
         let listener = tokio::net::TcpListener::bind(sock).await?;
-        axum::serve(listener, router(st)).await?;
+        axum::serve(listener, router(st).into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
         return Ok(());
     }
     let (cert, key) = ensure_cert(&st.state_dir.join("tls"), &hostname)?;
@@ -419,6 +440,6 @@ pub async fn serve(cfg_path: PathBuf, state_dir: PathBuf, listen: Option<String>
     let _ = rustls::crypto::ring::default_provider().install_default();
     let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key).await?;
     eprintln!("vsfw web UI on https://{sock}");
-    axum_server::bind_rustls(sock, tls).serve(router(st).into_make_service()).await?;
+    axum_server::bind_rustls(sock, tls).serve(router(st).into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
     Ok(())
 }

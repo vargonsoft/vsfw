@@ -187,6 +187,10 @@ fn import_system(root: Node, c: &mut Config, n: &mut Notes) {
             c.system.dns_servers.push(d);
         }
     }
+    if let Some(sl) = root.children().find(|n| n.has_tag_name("syslog")) {
+        c.logging.default_deny = !has(sl, "nologdefaultblock");
+        c.logging.protect = !(has(sl, "nologbogons") && has(sl, "nologprivatenets"));
+    }
     // pfSense: "Allow DNS server list to be overridden by DHCP/PPP on WAN".
     c.system.isp_dns = has(sys, "dnsallowoverride");
     c.management.ssh = has(sys, "ssh/enable");

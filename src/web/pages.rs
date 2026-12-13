@@ -691,3 +691,62 @@ pub async fn interface_save(State(st): State<S>, Extension(s): Extension<Sess>, 
         }
     }
 }
+
+// ---------- System > Logging ----------
+
+fn logging_form(c: &Config, errs: &[String]) -> Markup {
+    let l = &c.logging;
+    html! {
+        (errors(errs))
+        p.lead { "Settings for the firewall log and the system log. Logs are viewed under Status > Logs." }
+        form method="post" {
+            (panel("Firewall Log", html! {
+                (check_field("Default deny", "default_deny", l.default_deny, "Log packets dropped by the default deny rules",
+                    "Packets that no rule permits. Rules with Log set are always logged."))
+                (check_field("Blocked networks", "protect", l.protect, "Log packets dropped by Block private networks and Block bogon networks", ""))
+                (number_field("Rate limit", "rate", l.rate,
+                    "Most entries per second for the two settings above. Excess packets are dropped without an entry. Range: 1-1000."))
+            }))
+            (panel("System Log", html! {
+                (number_field("Disk space (MB)", "journal_mb", l.journal_mb,
+                    "Most disk space the system log may use. The oldest entries are removed first. Range: 16-4096."))
+            }))
+            (save_bar(""))
+        }
+    }
+}
+
+pub async fn logging(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
+    let ctx = st.ctx(&s).await;
+    let c = st.config().await;
+    html(page(&ctx, &["System", "Logging"], logging_form(&c, &[])))
+}
+
+pub async fn logging_save(State(st): State<S>, Extension(s): Extension<Sess>, Form(f): Form<F>) -> Response {
+    let rate = fget(&f, "rate").parse::<u32>().unwrap_or(0);
+    let mb = fget(&f, "journal_mb").parse::<u32>().unwrap_or(0);
+    let r = st
+        .mutate(|c| {
+            let mut e = vec![];
+            if !(1..=1000).contains(&rate) {
+                e.push("Rate limit must be in the range 1-1000.".to_string());
+            }
+            if !(16..=4096).contains(&mb) {
+                e.push("Disk space must be in the range 16-4096 MB.".to_string());
+            }
+            if !e.is_empty() {
+                return Err(e);
+            }
+            c.logging = Logging { default_deny: fon(&f, "default_deny"), protect: fon(&f, "protect"), rate, journal_mb: mb };
+            Ok(())
+        })
+        .await;
+    match r {
+        Ok(()) => back(&st, &s, "/system/logging", "success", "Saved."),
+        Err(e) => {
+            let ctx = st.ctx(&s).await;
+            let c = st.config().await;
+            html(page(&ctx, &["System", "Logging"], logging_form(&c, &e)))
+        }
+    }
+}

@@ -84,6 +84,17 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
         });
     }
     files.push(GenFile {
+        path: "/etc/systemd/journald.conf.d/90-vsfw.conf".into(),
+        mode: 0o644,
+        content: format!(
+            "# {}\n[Journal]\nStorage=persistent\nSystemMaxUse={}M\nRuntimeMaxUse=16M\n",
+            HEADER,
+            c.logging.journal_mb.max(16)
+        ),
+        purpose: "Size limit of the system log".into(),
+        secret: false,
+    });
+    files.push(GenFile {
         path: crate::dnswatch::POLICY.into(),
         mode: 0o644,
         content: misc::dns_policy(c),
