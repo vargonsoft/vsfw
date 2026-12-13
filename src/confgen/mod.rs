@@ -67,7 +67,7 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
             secret: false,
         });
     }
-    if c.ddns.iter().any(|d| d.enabled) {
+    if c.ddns_enabled && c.ddns.iter().any(|d| d.enabled) {
         files.push(GenFile {
             path: format!("{GEN_DIR}/ddclient.conf"),
             mode: 0o600,
@@ -103,7 +103,8 @@ mod tests {
 
     pub(crate) fn sample() -> Config {
         let xml = include_str!("../../tests/fixtures/pfsense-sample.xml");
-        let (c, _) = import(xml, &crate::pfsense::tests::opts()).unwrap();
+        let (mut c, _) = import(xml, &crate::pfsense::tests::opts()).unwrap();
+        c.ddns_enabled = true;
         c
     }
 
@@ -115,6 +116,13 @@ mod tests {
         assert!(paths.contains(&"/etc/vsfw/generated/ddclient.conf"));
         assert!(paths.contains(&"/etc/vsfw/generated/miniupnpd.conf"));
         assert!(files.iter().find(|f| f.path.ends_with("ddclient.conf")).unwrap().secret);
+    }
+
+    #[test]
+    fn ddns_master_switch() {
+        let mut c = sample();
+        c.ddns_enabled = false;
+        assert!(!generate(&c).unwrap().iter().any(|f| f.path.ends_with("ddclient.conf")));
     }
 
     #[test]

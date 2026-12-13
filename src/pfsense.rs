@@ -963,6 +963,10 @@ fn import_ddns(root: Node, c: &mut Config, n: &mut Notes) {
     }
     if !c.ddns.is_empty() {
         n.info("Dynamic DNS", format!("{} dynamic DNS entries imported (passwords included).", c.ddns.len()));
+        n.warn(
+            "Dynamic DNS",
+            "Dynamic DNS updates are switched off overall, so this firewall doesn't overwrite your names while pfSense is still in charge. Turn them on in Services › Dynamic DNS once vsfw takes over.",
+        );
     }
 }
 
@@ -1190,6 +1194,7 @@ pub(crate) mod tests {
         assert_eq!(c.ddns[0].password, "0123456789abcdef0123456789abcdef");
         assert_eq!(c.ddns[1].password, "plain-secret");
         assert!(c.ddns[0].enabled);
+        assert!(!c.ddns_enabled, "imports leave Dynamic DNS off overall");
     }
 
     #[test]

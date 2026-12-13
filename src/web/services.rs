@@ -597,6 +597,16 @@ pub async fn ddns(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
     let ctx = st.ctx(&s).await;
     let c = st.config().await;
     let body = html! {
+        form method="post" action="/services/ddns/service" {
+            (panel("Dynamic DNS", html! {
+                (check_field("Enable", "ddns_enabled", c.ddns_enabled, "Send updates for the enabled clients below",
+                    "Off: no updates are sent at all, whatever each client says. Leave it off while another router still updates these names."))
+            }))
+            (save_bar(""))
+        }
+        @if !c.ddns_enabled && c.ddns.iter().any(|d| d.enabled) {
+            div.alert.alert-info { "Dynamic DNS is switched off, so none of these clients send updates." }
+        }
         (panel_flush("Dynamic DNS Clients", html! {
             table.table {
                 thead { tr { th.w-icon {} th { "Service" } th { "Hostname" } th { "IP from" } th { "Description" } th.actions { "Actions" } } }
@@ -777,4 +787,15 @@ pub async fn upnp_save(State(st): State<S>, Extension(s): Extension<Sess>, Form(
         })
         .await;
     after(&st, &s, r, "/services/upnp", "UPnP settings saved.").await
+}
+
+pub async fn ddns_service(State(st): State<S>, Extension(s): Extension<Sess>, Form(f): Form<F>) -> Response {
+    let on = fon(&f, "ddns_enabled");
+    let r = st
+        .mutate(|c| {
+            c.ddns_enabled = on;
+            Ok(())
+        })
+        .await;
+    after(&st, &s, r, "/services/ddns", if on { "Dynamic DNS switched on. Updates start once you apply." } else { "Dynamic DNS switched off." }).await
 }

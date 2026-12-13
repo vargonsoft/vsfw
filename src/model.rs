@@ -22,6 +22,9 @@ pub const CONFIG_VERSION: u32 = 2;
 #[serde(default)]
 pub struct Config {
     pub version: u32,
+    /// Master switch for Dynamic DNS updates (each entry also has its own).
+    /// Imports leave it off, so a new firewall doesn't fight the old one.
+    pub ddns_enabled: bool,
     pub system: System,
     pub management: Management,
     pub nat: Nat,
@@ -40,6 +43,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             version: CONFIG_VERSION,
+            ddns_enabled: false,
             system: System::default(),
             management: Management::default(),
             nat: Nat::default(),
