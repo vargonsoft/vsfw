@@ -53,6 +53,9 @@ enum Cmd {
         /// Address to listen on; default is all addresses on the configured web UI port.
         #[arg(long)]
         listen: Option<String>,
+        /// Development only: plain HTTP, and only on a loopback address.
+        #[arg(long)]
+        dev_http: bool,
     },
 }
 
@@ -61,12 +64,12 @@ fn main() -> Result<()> {
         Cmd::Import { xml, wan, lan, out } => cmd_import(&xml, wan, lan, out),
         Cmd::Generate { config, out } => cmd_generate(&config, &out),
         Cmd::Passwd { config, user } => cmd_passwd(&config, &user),
-        Cmd::Serve { config, state, listen } => {
+        Cmd::Serve { config, state, listen, dev_http } => {
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
                 .build()?;
-            rt.block_on(web::serve(config, state, listen))
+            rt.block_on(web::serve(config, state, listen, dev_http))
         }
     }
 }

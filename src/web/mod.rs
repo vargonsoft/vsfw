@@ -1,1 +1,377 @@
-pub async fn serve(_c: std::path::PathBuf, _s: std::path::PathBuf, _l: Option<String>) -> anyhow::Result<()> { anyhow::bail!("not yet") }
+//! Web server: HTTPS, login sessions, routing and shared state.
+
+mod firewall;
+mod pages;
+mod services;
+mod status;
+mod ui;
+
+use crate::model::Config;
+use crate::pfsense::Note;
+use anyhow::{Context, Result};
+use axum::{
+    Router,
+    extract::{Form, Request, State},
+    http::{HeaderMap, Method, StatusCode, header},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Redirect, Response},
+    routing::{get, post},
+};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::RwLock;
+use ui::{Ctx, Flash};
+
+const COOKIE: &str = "vsfw_session";
+const SESSION_TTL: Duration = Duration::from_secs(8 * 3600);
+
+pub struct PendingImport {
+    pub config: Config,
+    pub notes: Vec<Note>,
+    pub problems: Vec<String>,
+}
+
+struct Session {
+    user: String,
+    expires: Instant,
+    flash: Option<Flash>,
+    pending_import: Option<Arc<PendingImport>>,
+}
+
+pub struct AppState {
+    cfg: RwLock<Config>,
+    cfg_path: PathBuf,
+    state_dir: PathBuf,
+    sessions: Mutex<HashMap<String, Session>>,
+    /// Hash of the config as last applied (staged).
+    applied_hash: Mutex<String>,
+    /// "https", or "http" in --dev-http mode (loopback only).
+    scheme: &'static str,
+}
+
+pub type S = Arc<AppState>;
+
+/// The logged-in session, added to each request by the auth middleware.
+#[derive(Clone)]
+pub struct Sess {
+    pub token: String,
+    pub user: String,
+}
+
+impl AppState {
+    pub async fn config(&self) -> Config {
+        self.cfg.read().await.clone()
+    }
+
+    /// Apply a change to a copy of the config, save it, then swap it in.
+    pub async fn mutate<F>(&self, f: F) -> Result<(), Vec<String>>
+    where
+        F: FnOnce(&mut Config) -> Result<(), Vec<String>>,
+    {
+        let mut cur = self.cfg.write().await;
+        let mut next = cur.clone();
+        f(&mut next)?;
+        next.save(&self.cfg_path).map_err(|e| vec![format!("Couldn't save the configuration: {e:#}")])?;
+        *cur = next;
+        Ok(())
+    }
+
+    pub fn flash(&self, s: &Sess, kind: &'static str, msg: impl Into<String>) {
+        if let Some(sess) = self.sessions.lock().unwrap().get_mut(&s.token) {
+            sess.flash = Some(Flash { kind, msg: msg.into() });
+        }
+    }
+
+    pub async fn ctx(&self, s: &Sess) -> Ctx {
+        let flash = self.sessions.lock().unwrap().get_mut(&s.token).and_then(|x| x.flash.take());
+        let cfg = self.cfg.read().await;
+        Ctx {
+            user: s.user.clone(),
+            hostname: cfg.system.hostname.clone(),
+            domain: cfg.system.domain.clone(),
+            dirty: config_hash(&cfg) != *self.applied_hash.lock().unwrap(),
+            flash,
+        }
+    }
+
+    pub fn set_pending_import(&self, s: &Sess, p: Option<PendingImport>) {
+        if let Some(sess) = self.sessions.lock().unwrap().get_mut(&s.token) {
+            sess.pending_import = p.map(Arc::new);
+        }
+    }
+
+    pub fn pending_import(&self, s: &Sess) -> Option<Arc<PendingImport>> {
+        self.sessions.lock().unwrap().get(&s.token).and_then(|x| x.pending_import.clone())
+    }
+
+    pub fn mark_applied(&self, cfg: &Config) -> Result<()> {
+        let h = config_hash(cfg);
+        std::fs::write(self.state_dir.join("applied.hash"), &h)?;
+        *self.applied_hash.lock().unwrap() = h;
+        Ok(())
+    }
+
+    pub fn state_dir(&self) -> &std::path::Path {
+        &self.state_dir
+    }
+}
+
+pub fn config_hash(c: &Config) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    c.to_toml().unwrap_or_default().hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+/// Redirect after a POST, with a message shown on the next page.
+pub fn back(st: &S, s: &Sess, to: &str, kind: &'static str, msg: impl Into<String>) -> Response {
+    st.flash(s, kind, msg);
+    Redirect::to(to).into_response()
+}
+
+pub fn html(m: maud::Markup) -> Response {
+    Html(m.into_string()).into_response()
+}
+
+pub type F = HashMap<String, String>;
+
+/// Form text field, trimmed.
+pub fn fget(f: &F, k: &str) -> String {
+    f.get(k).map(|s| s.trim().to_string()).unwrap_or_default()
+}
+
+/// Checkbox: present means checked.
+pub fn fon(f: &F, k: &str) -> bool {
+    f.contains_key(k)
+}
+
+/// A list typed one per line or comma-separated.
+pub fn flist(f: &F, k: &str) -> Vec<String> {
+    fget(f, k)
+        .split(|c| c == '\n' || c == ',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+pub fn fnum(f: &F, k: &str) -> Option<u32> {
+    let v = fget(f, k);
+    if v.is_empty() { Some(0) } else { v.parse().ok() }
+}
+
+/// "new" or a list index.
+pub enum Idx {
+    New,
+    At(usize),
+}
+
+pub fn parse_idx(s: &str) -> Option<Idx> {
+    if s == "new" { Some(Idx::New) } else { s.parse().ok().map(Idx::At) }
+}
+
+pub fn not_found() -> Response {
+    (StatusCode::NOT_FOUND, "Not found").into_response()
+}
+
+fn random_token() -> String {
+    use std::io::Read;
+    let mut b = [0u8; 32];
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).expect("reading /dev/urandom");
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn cookie_token(h: &HeaderMap) -> Option<String> {
+    h.get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|kv| kv.trim().split_once('='))
+        .find(|(k, _)| *k == COOKIE)
+        .map(|(_, v)| v.to_string())
+}
+
+/// Refuse cross-site form posts: the Origin (or Referer) must match the Host.
+fn same_origin(h: &HeaderMap, scheme: &str) -> bool {
+    let Some(host) = h.get(header::HOST).and_then(|v| v.to_str().ok()) else { return false };
+    if let Some(o) = h.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        return o == format!("{scheme}://{host}");
+    }
+    if let Some(r) = h.get(header::REFERER).and_then(|v| v.to_str().ok()) {
+        return r.starts_with(&format!("{scheme}://{host}/"));
+    }
+    false
+}
+
+async fn auth(State(st): State<S>, mut req: Request, next: Next) -> Response {
+    if req.method() == Method::POST && !same_origin(req.headers(), st.scheme) {
+        return (StatusCode::FORBIDDEN, "Cross-site request refused.").into_response();
+    }
+    let path = req.uri().path();
+    if path.starts_with("/static/") || path == "/login" {
+        return next.run(req).await;
+    }
+    let found = cookie_token(req.headers()).and_then(|t| {
+        let mut sessions = st.sessions.lock().unwrap();
+        sessions.retain(|_, s| s.expires > Instant::now());
+        let s = sessions.get_mut(&t)?;
+        s.expires = Instant::now() + SESSION_TTL;
+        Some(Sess { token: t, user: s.user.clone() })
+    });
+    match found {
+        Some(s) => {
+            req.extensions_mut().insert(s);
+            let mut resp = next.run(req).await;
+            resp.headers_mut().insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+            resp
+        }
+        None => Redirect::to("/login").into_response(),
+    }
+}
+
+async fn login_get(State(st): State<S>) -> Response {
+    let no_users = st.cfg.read().await.users.is_empty();
+    html(ui::login_page(None, no_users))
+}
+
+async fn login_post(State(st): State<S>, Form(f): Form<HashMap<String, String>>) -> Response {
+    let user = f.get("username").cloned().unwrap_or_default();
+    let pass = f.get("password").cloned().unwrap_or_default();
+    let (hash, no_users) = {
+        let c = st.cfg.read().await;
+        (c.users.iter().find(|u| u.name == user).map(|u| u.bcrypt_hash.clone()), c.users.is_empty())
+    };
+    let ok = match hash {
+        Some(h) => tokio::task::spawn_blocking(move || bcrypt::verify(pass, &h).unwrap_or(false)).await.unwrap_or(false),
+        None => false,
+    };
+    if !ok {
+        tokio::time::sleep(Duration::from_secs(1)).await; // slow down guessing
+        return html(ui::login_page(Some("Username or password incorrect."), no_users));
+    }
+    let token = random_token();
+    st.sessions.lock().unwrap().insert(
+        token.clone(),
+        Session { user, expires: Instant::now() + SESSION_TTL, flash: None, pending_import: None },
+    );
+    let cookie = format!("{COOKIE}={token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age={}", SESSION_TTL.as_secs());
+    ([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response()
+}
+
+async fn logout(State(st): State<S>, axum::Extension(s): axum::Extension<Sess>) -> Response {
+    st.sessions.lock().unwrap().remove(&s.token);
+    let cookie = format!("{COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0");
+    ([(header::SET_COOKIE, cookie)], Redirect::to("/login")).into_response()
+}
+
+async fn static_css() -> Response {
+    ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], include_str!("../../static/style.css")).into_response()
+}
+
+async fn static_js() -> Response {
+    ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../../static/app.js")).into_response()
+}
+
+fn router(st: S) -> Router {
+    Router::new()
+        .route("/login", get(login_get).post(login_post))
+        .route("/logout", post(logout))
+        .route("/static/style.css", get(static_css))
+        .route("/static/app.js", get(static_js))
+        .route("/", get(pages::dashboard))
+        .route("/system/general", get(pages::general).post(pages::general_save))
+        .route("/interfaces/{iface}", get(pages::interface).post(pages::interface_save))
+        .route("/firewall/rules/{iface}", get(firewall::rules))
+        .route("/firewall/rules/{iface}/edit/{idx}", get(firewall::rule_edit).post(firewall::rule_save))
+        .route("/firewall/rules/{iface}/{idx}/{op}", post(firewall::rule_op))
+        .route("/firewall/nat", get(firewall::nat))
+        .route("/firewall/nat/outbound", post(firewall::nat_outbound))
+        .route("/firewall/nat/edit/{idx}", get(firewall::pf_edit).post(firewall::pf_save))
+        .route("/firewall/nat/{idx}/{op}", post(firewall::pf_op))
+        .route("/services/dhcp", get(services::dhcp).post(services::dhcp_save))
+        .route("/services/dhcp/static/{idx}", get(services::static4_edit).post(services::static4_save))
+        .route("/services/dhcp/static/{idx}/delete", post(services::static4_delete))
+        .route("/services/dhcpv6", get(services::dhcp6).post(services::dhcp6_save))
+        .route("/services/dhcpv6/static/{idx}", get(services::static6_edit).post(services::static6_save))
+        .route("/services/dhcpv6/static/{idx}/delete", post(services::static6_delete))
+        .route("/services/dns", get(services::dns).post(services::dns_save))
+        .route("/services/dns/host/{idx}", get(services::host_edit).post(services::host_save))
+        .route("/services/dns/host/{idx}/delete", post(services::host_delete))
+        .route("/services/ddns", get(services::ddns))
+        .route("/services/ddns/edit/{idx}", get(services::ddns_edit).post(services::ddns_save))
+        .route("/services/ddns/{idx}/{op}", post(services::ddns_op))
+        .route("/services/upnp", get(services::upnp).post(services::upnp_save))
+        .route("/status/generated", get(status::generated))
+        .route("/apply", post(status::apply))
+        .route("/status/import", get(status::import_form).post(status::import_upload))
+        .route("/status/import/confirm", post(status::import_confirm))
+        .route("/status/import/cancel", post(status::import_cancel))
+        .layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024))
+        .layer(middleware::from_fn_with_state(st.clone(), auth))
+        .with_state(st)
+}
+
+fn ensure_cert(dir: &std::path::Path, hostname: &str) -> Result<(PathBuf, PathBuf)> {
+    let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
+    if cert.exists() && key.exists() {
+        return Ok((cert, key));
+    }
+    std::fs::create_dir_all(dir)?;
+    let status = std::process::Command::new("openssl")
+        .args(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "3650"])
+        .arg("-keyout")
+        .arg(&key)
+        .arg("-out")
+        .arg(&cert)
+        .args(["-subj", &format!("/CN={hostname}/O=vsfw self-signed")])
+        .args(["-addext", &format!("subjectAltName=DNS:{hostname}")])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .context("running openssl to make a self-signed certificate")?;
+    anyhow::ensure!(status.success(), "openssl failed to create a certificate");
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))?;
+    Ok((cert, key))
+}
+
+pub async fn serve(cfg_path: PathBuf, state_dir: PathBuf, listen: Option<String>, dev_http: bool) -> Result<()> {
+    let cfg = if cfg_path.exists() {
+        Config::load(&cfg_path)?
+    } else {
+        eprintln!("{} doesn't exist yet; starting with defaults.", cfg_path.display());
+        Config::default()
+    };
+    std::fs::create_dir_all(&state_dir).with_context(|| format!("creating {}", state_dir.display()))?;
+    let applied = std::fs::read_to_string(state_dir.join("applied.hash")).unwrap_or_default();
+    let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim().to_string();
+    let addr = listen.unwrap_or_else(|| format!("0.0.0.0:{}", cfg.management.webui_port));
+    let sock: std::net::SocketAddr = addr.parse().with_context(|| format!("bad listen address {addr}"))?;
+    anyhow::ensure!(!dev_http || sock.ip().is_loopback(), "--dev-http only listens on 127.0.0.1 or ::1");
+
+    let st = Arc::new(AppState {
+        cfg: RwLock::new(cfg),
+        cfg_path,
+        state_dir,
+        sessions: Mutex::new(HashMap::new()),
+        applied_hash: Mutex::new(applied.trim().to_string()),
+        scheme: if dev_http { "http" } else { "https" },
+    });
+
+    if dev_http {
+        eprintln!("vsfw web UI (development, plain HTTP) on http://{sock}");
+        let listener = tokio::net::TcpListener::bind(sock).await?;
+        axum::serve(listener, router(st)).await?;
+        return Ok(());
+    }
+    let (cert, key) = ensure_cert(&st.state_dir.join("tls"), &hostname)?;
+    // ring keeps the binary small and needs no C toolchain; rustls marks it deprecated
+    // only because it lacks post-quantum key exchange.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key).await?;
+    eprintln!("vsfw web UI on https://{sock}");
+    axum_server::bind_rustls(sock, tls).serve(router(st).into_make_service()).await?;
+    Ok(())
+}

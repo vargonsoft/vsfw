@@ -266,10 +266,6 @@ pub fn textarea_field(label: &str, name: &str, value: &str, rows: u32, h: &str) 
     }
 }
 
-pub fn section_title(t: &str) -> Markup {
-    html! { h3.form-section { (t) } }
-}
-
 pub fn save_bar(cancel: &str) -> Markup {
     html! {
         div.form-actions {

@@ -463,12 +463,6 @@ impl Config {
         parse_cidr4(&self.interfaces.wan.ipv4).map(|(ip, _)| ip)
     }
 
-    pub fn iface_name(&self, logical: &str) -> &str {
-        match logical {
-            "wan" => &self.interfaces.wan.ifname,
-            _ => &self.interfaces.lan.ifname,
-        }
-    }
 }
 
 // ---------- small validation / parsing helpers ----------
