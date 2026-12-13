@@ -1,64 +1,154 @@
-//! systemd-networkd interface files.
+//! systemd-networkd files: one .network per interface, a .netdev per VLAN,
+//! and a small .network for VLAN parents that aren't interfaces themselves.
 
 use super::HEADER;
 use crate::model::*;
 use std::fmt::Write;
 
-pub fn wan(c: &Config) -> String {
-    let w = &c.interfaces.wan;
+pub struct NetFile {
+    pub path: String,
+    pub content: String,
+    pub purpose: String,
+}
+
+const DIR: &str = "/etc/systemd/network";
+
+/// Route priority for a WAN's default routes: the first WAN wins, the others
+/// are backups (lower numbers are preferred).
+fn wan_metric(c: &Config, id: &str) -> u32 {
+    let idx = c.wans().position(|w| w.id == id).unwrap_or(0) as u32;
+    1024 + 100 * idx
+}
+
+/// VLAN devices that sit on a given parent device.
+fn vlans_on<'a>(c: &'a Config, parent: &str) -> Vec<&'a Interface> {
+    c.active().filter(|i| i.is_vlan() && i.vlan_parent == parent).collect()
+}
+
+pub fn files(c: &Config) -> Vec<NetFile> {
+    let mut out = vec![];
+    for i in c.active() {
+        if i.is_vlan() {
+            out.push(NetFile {
+                path: format!("{DIR}/10-vsfw-{}.netdev", i.id),
+                content: format!(
+                    "# {HEADER}\n# {} ({}): VLAN {} on {}\n[NetDev]\nName={}\nKind=vlan\n\n[VLAN]\nId={}\n",
+                    i.label(),
+                    i.id,
+                    i.vlan_tag,
+                    i.vlan_parent,
+                    i.device,
+                    i.vlan_tag
+                ),
+                purpose: format!("{}: VLAN {} device", i.label(), i.vlan_tag),
+            });
+        }
+        out.push(NetFile {
+            path: format!("{DIR}/20-vsfw-{}.network", i.id),
+            content: network(c, i),
+            purpose: format!("{} interface ({})", i.label(), if i.is_wan() { "WAN" } else { "LAN" }),
+        });
+    }
+    // VLAN parents that aren't interfaces of their own still need to be up and carry the VLANs.
+    let mut parents: Vec<&str> = c.active().filter(|i| i.is_vlan()).map(|i| i.vlan_parent.as_str()).collect();
+    parents.sort();
+    parents.dedup();
+    for p in parents {
+        if c.active().any(|i| i.device == p) {
+            continue;
+        }
+        let mut o = format!("# {HEADER}\n# Carries VLANs only; no addresses of its own.\n[Match]\nName={p}\n\n[Link]\nRequiredForOnline=no\n\n[Network]\nLinkLocalAddressing=no\nIPv6AcceptRA=no\n");
+        for v in vlans_on(c, p) {
+            let _ = writeln!(o, "VLAN={}", v.device);
+        }
+        out.push(NetFile { path: format!("{DIR}/15-vsfw-parent-{p}.network"), content: o, purpose: format!("{p}: VLAN parent") });
+    }
+    out
+}
+
+fn network(c: &Config, i: &Interface) -> String {
     let mut o = String::new();
     macro_rules! l { ($($t:tt)*) => {{ let _ = writeln!(o, $($t)*); }} }
-    let dhcp4 = w.ipv4 == "dhcp";
-    let dhcp6 = w.ipv6 == "dhcp6";
+    let dhcp4 = i.ipv4 == "dhcp";
+    let dhcp6 = i.ipv6 == "dhcp6";
+    let track = i.ipv6 == "track" && c.has_ipv6_prefix(i);
+    let static6 = is_cidr6(&i.ipv6);
+    let metric = wan_metric(c, &i.id);
 
     l!("# {HEADER}");
-    l!("# {} ({})", w.description, w.ifname);
+    l!("# {} ({}), {}", i.label(), i.id, if i.is_wan() { "WAN" } else { "LAN" });
     l!("[Match]");
-    l!("Name={}", w.ifname);
+    l!("Name={}", i.device);
     l!("");
-    if w.mtu > 0 {
-        l!("[Link]");
-        l!("MTUBytes={}", w.mtu);
-        l!("");
+    l!("[Link]");
+    if i.mtu > 0 {
+        l!("MTUBytes={}", i.mtu);
     }
+    if !i.is_wan() {
+        l!("RequiredForOnline=no");
+    }
+    l!("");
     l!("[Network]");
-    l!(
-        "DHCP={}",
-        match (dhcp4, dhcp6) {
-            (true, true) => "yes",
-            (true, false) => "ipv4",
-            (false, true) => "ipv6",
-            (false, false) => "no",
-        }
-    );
-    if !dhcp4 {
-        l!("Address={}", w.ipv4);
-        if !w.gateway4.is_empty() {
-            l!("Gateway={}", w.gateway4);
-        }
+    if i.is_wan() {
+        l!(
+            "DHCP={}",
+            match (dhcp4, dhcp6) {
+                (true, true) => "yes",
+                (true, false) => "ipv4",
+                (false, true) => "ipv6",
+                (false, false) => "no",
+            }
+        );
+    }
+    if is_cidr4(&i.ipv4) {
+        l!("Address={}", i.ipv4);
+    }
+    if static6 {
+        l!("Address={}", i.ipv6);
+    }
+    if !i.is_wan() {
+        l!("ConfigureWithoutCarrier=yes");
     }
     l!("IPv6AcceptRA={}", if dhcp6 { "yes" } else { "no" });
-    if !dhcp6 {
+    if !i.is_wan() {
+        l!("# Router advertisements are sent by dnsmasq.");
+        l!("IPv6SendRA=no");
+    }
+    if i.is_wan() && !dhcp6 && !static6 {
         l!("LinkLocalAddressing=no");
     }
     l!("IPv4Forwarding=yes");
     l!("IPv6Forwarding=yes");
     l!("# The firewall uses its own DNS forwarder, not the ISP's servers.");
     l!("DNSDefaultRoute=no");
+    for v in vlans_on(c, &i.device) {
+        l!("VLAN={}", v.device);
+    }
+    if track {
+        l!("DHCPPrefixDelegation=yes");
+    }
     l!("");
+
+    if i.is_wan() && !dhcp4 && !i.gateway4.is_empty() {
+        l!("[Route]");
+        l!("Gateway={}", i.gateway4);
+        l!("Metric={metric}");
+        l!("");
+    }
     if dhcp4 {
         l!("[DHCPv4]");
         l!("UseDNS=no");
         l!("UseNTP=no");
-        if !w.dhcp_hostname.is_empty() {
+        l!("RouteMetric={metric}");
+        if !i.dhcp_hostname.is_empty() {
             l!("SendHostname=yes");
-            l!("Hostname={}", w.dhcp_hostname);
+            l!("Hostname={}", i.dhcp_hostname);
         } else {
             l!("SendHostname=no");
         }
-        if !w.dhcp_reject_from.is_empty() {
+        if !i.dhcp_reject_from.is_empty() {
             l!("# Ignore offers from these DHCP servers (e.g. the modem's own).");
-            l!("DenyList={}", w.dhcp_reject_from.join(" "));
+            l!("DenyList={}", i.dhcp_reject_from.join(" "));
         }
         l!("");
     }
@@ -66,56 +156,29 @@ pub fn wan(c: &Config) -> String {
         l!("[DHCPv6]");
         l!("UseDNS=no");
         l!("UseNTP=no");
-        if w.pd_length > 0 {
-            l!("PrefixDelegationHint=::/{}", w.pd_length);
+        if i.pd_length > 0 {
+            l!("PrefixDelegationHint=::/{}", i.pd_length);
         }
-        if w.ipv6_prefix_only {
-            l!("# Only a delegated prefix; no address on the WAN itself.");
+        if i.ipv6_prefix_only {
+            l!("# Only a delegated prefix; no address on this interface itself.");
             l!("UseAddress=no");
         }
         l!("");
         l!("[IPv6AcceptRA]");
         l!("UseDNS=no");
-        if w.pd_length > 0 {
+        l!("RouteMetric={metric}");
+        if i.pd_length > 0 {
             l!("# Ask for a prefix even if the ISP's router advertisement doesn't say to.");
             l!("DHCPv6Client=always");
         }
         l!("");
     }
-    o
-}
-
-pub fn lan(c: &Config) -> String {
-    let l_ = &c.interfaces.lan;
-    let w = &c.interfaces.wan;
-    let mut o = String::new();
-    macro_rules! l { ($($t:tt)*) => {{ let _ = writeln!(o, $($t)*); }} }
-    let track = l_.ipv6_track_wan && w.ipv6 == "dhcp6" && w.pd_length > 0;
-
-    l!("# {HEADER}");
-    l!("# {} ({})", l_.description, l_.ifname);
-    l!("[Match]");
-    l!("Name={}", l_.ifname);
-    l!("");
-    l!("[Link]");
-    l!("RequiredForOnline=no");
-    l!("");
-    l!("[Network]");
-    l!("Address={}", l_.address);
-    l!("ConfigureWithoutCarrier=yes");
-    l!("IPv6AcceptRA=no");
-    l!("# Router advertisements on the LAN are sent by dnsmasq.");
-    l!("IPv6SendRA=no");
-    l!("IPv4Forwarding=yes");
-    l!("IPv6Forwarding=yes");
-    l!("DNSDefaultRoute=no");
     if track {
-        l!("DHCPPrefixDelegation=yes");
-        l!("");
+        let up = c.iface(&i.track_interface).map(|w| w.device.clone()).unwrap_or_default();
         l!("[DHCPPrefixDelegation]");
-        l!("# Take a /64 from the WAN's delegated prefix (pfSense: Track Interface).");
-        l!("UplinkInterface={}", w.ifname);
-        l!("SubnetId={}", l_.ipv6_prefix_id);
+        l!("# Take a /64 from {}'s delegated prefix (pfSense: Track Interface).", i.track_interface);
+        l!("UplinkInterface={up}");
+        l!("SubnetId={}", i.track_prefix_id);
         l!("Announce=no");
         l!("Assign=yes");
         l!("Token=::1");
@@ -128,9 +191,14 @@ mod tests {
     use super::*;
     use crate::confgen::tests::sample;
 
+    fn file<'a>(f: &'a [NetFile], name: &str) -> &'a str {
+        &f.iter().find(|x| x.path.ends_with(name)).unwrap_or_else(|| panic!("no {name}")).content
+    }
+
     #[test]
     fn wan_file() {
-        let s = wan(&sample());
+        let f = files(&sample());
+        let s = file(&f, "20-vsfw-wan.network");
         assert!(s.contains("Name=ens18"));
         assert!(s.contains("DHCP=yes"));
         assert!(s.contains("DenyList=10.0.0.1"));
@@ -139,10 +207,37 @@ mod tests {
     }
 
     #[test]
-    fn lan_file_tracks_wan_prefix() {
-        let s = lan(&sample());
-        assert!(s.contains("Address=10.20.30.1/24"));
-        assert!(s.contains("UplinkInterface=ens18"));
-        assert!(s.contains("Token=::1"));
+    fn lan_and_vlan_files() {
+        let f = files(&sample());
+        let lan = file(&f, "20-vsfw-lan.network");
+        assert!(lan.contains("Address=10.20.30.1/24"));
+        assert!(lan.contains("UplinkInterface=ens18"));
+        assert!(lan.contains("VLAN=ens19.10"));
+        let netdev = file(&f, "10-vsfw-opt1.netdev");
+        assert!(netdev.contains("Name=ens19.10\nKind=vlan"));
+        assert!(netdev.contains("Id=10"));
+        let guest = file(&f, "20-vsfw-opt1.network");
+        assert!(guest.contains("Address=10.40.0.1/24"));
+        assert!(guest.contains("SubnetId=1"));
+        assert!(!f.iter().any(|x| x.path.contains("opt2")), "disabled interface");
+    }
+
+    #[test]
+    fn vlan_parent_without_interface() {
+        let mut c = sample();
+        c.iface_mut("lan").unwrap().device = "ens20".into();
+        let f = files(&c);
+        let p = file(&f, "15-vsfw-parent-ens19.network");
+        assert!(p.contains("VLAN=ens19.10"));
+        assert!(p.contains("LinkLocalAddressing=no"));
+    }
+
+    #[test]
+    fn second_wan_is_backup() {
+        let mut c = sample();
+        c.interfaces.push(Interface { id: "opt4".into(), role: "wan".into(), device: "ens21".into(), ipv4: "dhcp".into(), ..Default::default() });
+        let f = files(&c);
+        assert!(file(&f, "20-vsfw-wan.network").contains("RouteMetric=1024"));
+        assert!(file(&f, "20-vsfw-opt4.network").contains("RouteMetric=1124"));
     }
 }

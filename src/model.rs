@@ -2,29 +2,88 @@
 //! edits it, the importer produces it, and the generators turn it into system
 //! config files. It is stored as TOML (default /etc/vsfw/config.toml, mode 0600).
 //!
-//! Addresses in rules use a small text syntax so they are easy to edit:
-//!   any | lan-net | wan-net | lan-address | wan-address | self | <ip> | <ip/prefix>
-//! Ports: "" (any), "80", or "1000-2000".
+//! Interfaces have a short id ("wan", "lan", "opt1", ...) that rules, DHCP and
+//! NAT refer to. Each has a role: "wan" (upstream: NAT, blocks, default route)
+//! or "lan" (internal).
+//!
+//! Addresses in rules use a small text syntax so they're easy to edit:
+//!   any | self | <id>-net | <id>-address | <ip> | <ip/prefix> | <alias name>
+//! Ports: "" (any), "80", "1000-2000", or the name of a port alias.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub const CONFIG_VERSION: u32 = 2;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
+    pub version: u32,
     pub system: System,
     pub management: Management,
-    pub interfaces: Interfaces,
-    pub firewall: Firewall,
     pub nat: Nat,
-    pub dhcp4: Dhcp4,
-    pub dhcp6: Dhcp6,
     pub dns: Dns,
     pub upnp: Upnp,
+    pub interfaces: Vec<Interface>,
+    pub aliases: Vec<Alias>,
+    pub rules: Vec<Rule>,
+    pub dhcp4: Vec<Dhcp4>,
+    pub dhcp6: Vec<Dhcp6>,
     pub users: Vec<User>,
     pub ddns: Vec<Ddns>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            version: CONFIG_VERSION,
+            system: System::default(),
+            management: Management::default(),
+            nat: Nat::default(),
+            dns: Dns::default(),
+            upnp: Upnp::default(),
+            interfaces: vec![
+                Interface {
+                    id: "wan".into(),
+                    description: "WAN".into(),
+                    role: "wan".into(),
+                    device: "eth0".into(),
+                    ipv6: "dhcp6".into(),
+                    block_private: true,
+                    block_bogons: true,
+                    ..Interface::default()
+                },
+                Interface {
+                    id: "lan".into(),
+                    description: "LAN".into(),
+                    role: "lan".into(),
+                    device: "eth1".into(),
+                    ipv4: "192.168.1.1/24".into(),
+                    ipv6: "track".into(),
+                    track_interface: "wan".into(),
+                    ..Interface::default()
+                },
+            ],
+            aliases: vec![],
+            rules: vec![
+                Rule { interface: "lan".into(), source: "lan-net".into(), description: "Default allow LAN to any rule".into(), ..Rule::default() },
+                Rule {
+                    interface: "lan".into(),
+                    family: "inet6".into(),
+                    source: "lan-net".into(),
+                    description: "Default allow LAN IPv6 to any rule".into(),
+                    ..Rule::default()
+                },
+            ],
+            dhcp4: vec![Dhcp4::default()],
+            dhcp6: vec![],
+            users: vec![],
+            ddns: vec![],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -39,12 +98,7 @@ pub struct System {
 
 impl Default for System {
     fn default() -> Self {
-        System {
-            hostname: "firewall".into(),
-            domain: "home.arpa".into(),
-            timezone: "UTC".into(),
-            dns_servers: vec![],
-        }
+        System { hostname: "firewall".into(), domain: "home.arpa".into(), timezone: "UTC".into(), dns_servers: vec![] }
     }
 }
 
@@ -62,7 +116,7 @@ pub struct User {
 pub struct Management {
     pub ssh: bool,
     pub webui_port: u16,
-    /// Networks allowed to reach SSH and the web UI from the WAN side.
+    /// Networks allowed to reach SSH and the web UI through WAN interfaces.
     /// Checked before "block private networks", so a lab WAN can still manage it.
     pub wan_allow_from: Vec<String>,
 }
@@ -73,83 +127,103 @@ impl Default for Management {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-#[serde(default)]
-pub struct Interfaces {
-    pub wan: Wan,
-    pub lan: Lan,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
-pub struct Wan {
-    pub ifname: String,
+pub struct Interface {
+    /// Short id used everywhere else: wan, lan, opt1, ... (lowercase letters, digits, _).
+    pub id: String,
     pub description: String,
-    /// "dhcp" or a static "a.b.c.d/nn".
+    pub enabled: bool,
+    /// wan | lan
+    pub role: String,
+    /// Linux network device, e.g. ens19, or ens19.10 for a VLAN.
+    pub device: String,
+    /// For a VLAN: the parent device ("" = not a VLAN) and tag.
+    pub vlan_parent: String,
+    pub vlan_tag: u16,
+    /// dhcp | none | a.b.c.d/nn
     pub ipv4: String,
     pub gateway4: String,
     pub dhcp_hostname: String,
     /// DHCP servers whose offers are ignored (e.g. a modem handing out 10.0.0.x).
     pub dhcp_reject_from: Vec<String>,
-    /// "dhcp6" or "none".
+    /// dhcp6 | track | none | an IPv6 address with prefix
     pub ipv6: String,
-    /// Delegated prefix length to request from the ISP (0 = don't request one).
+    /// DHCPv6: delegated prefix length to request (0 = don't request one).
     pub pd_length: u8,
-    /// Ask the ISP only for a delegated prefix, no address on the WAN itself.
+    /// DHCPv6: ask only for a delegated prefix, no address on this interface.
     pub ipv6_prefix_only: bool,
+    /// track: the WAN interface whose delegated prefix to use, and which /64 of it.
+    pub track_interface: String,
+    pub track_prefix_id: u32,
     pub block_private: bool,
     pub block_bogons: bool,
     /// 0 = leave the default.
     pub mtu: u32,
 }
 
-impl Default for Wan {
+impl Default for Interface {
     fn default() -> Self {
-        Wan {
-            ifname: "eth0".into(),
-            description: "WAN".into(),
-            ipv4: "dhcp".into(),
+        Interface {
+            id: String::new(),
+            description: String::new(),
+            enabled: true,
+            role: "lan".into(),
+            device: String::new(),
+            vlan_parent: String::new(),
+            vlan_tag: 0,
+            ipv4: "none".into(),
             gateway4: String::new(),
             dhcp_hostname: String::new(),
             dhcp_reject_from: vec![],
-            ipv6: "dhcp6".into(),
+            ipv6: "none".into(),
             pd_length: 64,
             ipv6_prefix_only: false,
-            block_private: true,
-            block_bogons: true,
+            track_interface: String::new(),
+            track_prefix_id: 0,
+            block_private: false,
+            block_bogons: false,
             mtu: 0,
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct Lan {
-    pub ifname: String,
-    pub description: String,
-    /// "a.b.c.d/nn"
-    pub address: String,
-    /// Take an IPv6 prefix from the WAN's delegated prefix ("Track Interface").
-    pub ipv6_track_wan: bool,
-    pub ipv6_prefix_id: u32,
-}
-
-impl Default for Lan {
-    fn default() -> Self {
-        Lan {
-            ifname: "eth1".into(),
-            description: "LAN".into(),
-            address: "192.168.1.1/24".into(),
-            ipv6_track_wan: true,
-            ipv6_prefix_id: 0,
-        }
+impl Interface {
+    pub fn is_wan(&self) -> bool {
+        self.role == "wan"
+    }
+    pub fn is_vlan(&self) -> bool {
+        !self.vlan_parent.is_empty()
+    }
+    pub fn net4(&self) -> Option<String> {
+        let (ip, len) = parse_cidr4(&self.ipv4)?;
+        Some(format!("{}/{}", network4(ip, len), len))
+    }
+    pub fn ip4(&self) -> Option<Ipv4Addr> {
+        parse_cidr4(&self.ipv4).map(|(ip, _)| ip)
+    }
+    /// Description, or the id in capitals.
+    pub fn label(&self) -> String {
+        if self.description.is_empty() { self.id.to_uppercase() } else { self.description.clone() }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+/// A named list of addresses or ports, usable in rules (pfSense aliases).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
-pub struct Firewall {
-    pub rules: Vec<Rule>,
+pub struct Alias {
+    pub name: String,
+    /// host | network | port
+    pub kind: String,
+    /// Addresses/networks (or ports/ranges), or names of other aliases of the same kind.
+    pub entries: Vec<String>,
+    pub description: String,
+}
+
+impl Default for Alias {
+    fn default() -> Self {
+        Alias { name: String::new(), kind: "host".into(), entries: vec![], description: String::new() }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -158,7 +232,7 @@ pub struct Rule {
     pub enabled: bool,
     /// pass | block | reject
     pub action: String,
-    /// wan | lan
+    /// Interface id the rule applies to (traffic arriving there).
     pub interface: String,
     /// inet | inet6 | inet46
     pub family: String,
@@ -208,10 +282,11 @@ impl Default for Nat {
 #[serde(default)]
 pub struct PortForward {
     pub enabled: bool,
+    /// A WAN interface id.
     pub interface: String,
     /// tcp | udp | tcp/udp
     pub protocol: String,
-    /// "any" or an address/network.
+    /// "any", an IPv4 address/network, or an address alias.
     pub source: String,
     pub dest_port: String,
     pub target: String,
@@ -240,6 +315,8 @@ impl Default for PortForward {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Dhcp4 {
+    /// Interface id this server runs on.
+    pub interface: String,
     pub enabled: bool,
     pub range_start: String,
     pub range_end: String,
@@ -247,7 +324,8 @@ pub struct Dhcp4 {
     pub domain: String,
     pub domain_search: Vec<String>,
     pub dns_servers: Vec<String>,
-    /// Network boot (PXE): TFTP server and boot file per client architecture.
+    /// Network boot (PXE): on/off, TFTP server and boot file per client architecture.
+    pub pxe_enabled: bool,
     pub pxe_server: String,
     pub pxe_bios: String,
     pub pxe_uefi32: String,
@@ -259,6 +337,7 @@ pub struct Dhcp4 {
 impl Default for Dhcp4 {
     fn default() -> Self {
         Dhcp4 {
+            interface: "lan".into(),
             enabled: true,
             range_start: "192.168.1.100".into(),
             range_end: "192.168.1.199".into(),
@@ -266,6 +345,7 @@ impl Default for Dhcp4 {
             domain: String::new(),
             domain_search: vec![],
             dns_servers: vec![],
+            pxe_enabled: false,
             pxe_server: String::new(),
             pxe_bios: String::new(),
             pxe_uefi32: String::new(),
@@ -292,10 +372,11 @@ pub struct StaticMap4 {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Dhcp6 {
+    pub interface: String,
     pub enabled: bool,
     /// assisted | managed | stateless | slaac | disabled
     pub ra_mode: String,
-    /// Host parts appended to the LAN prefix, e.g. "::1000".
+    /// Host parts appended to the interface's prefix, e.g. "::1000".
     pub range_start: String,
     pub range_end: String,
     pub lease_secs: u32,
@@ -306,6 +387,7 @@ pub struct Dhcp6 {
 impl Default for Dhcp6 {
     fn default() -> Self {
         Dhcp6 {
+            interface: "lan".into(),
             enabled: false,
             ra_mode: "slaac".into(),
             range_start: "::1000".into(),
@@ -373,6 +455,8 @@ pub struct Ddns {
     pub host: String,
     pub domain: String,
     pub password: String,
+    /// WAN interface id whose address is published.
+    pub interface: String,
     /// interface | web
     pub ip_source: String,
     pub description: String,
@@ -386,6 +470,7 @@ impl Default for Ddns {
             host: String::new(),
             domain: String::new(),
             password: String::new(),
+            interface: "wan".into(),
             ip_source: "interface".into(),
             description: String::new(),
         }
@@ -400,19 +485,33 @@ pub struct Upnp {
     pub natpmp: bool,
     /// Clients may only create mappings to themselves.
     pub secure_mode: bool,
+    /// WAN interface id the mappings are made on.
+    pub ext_interface: String,
+    /// Internal interface ids whose clients may request mappings.
+    pub interfaces: Vec<String>,
 }
 
 impl Default for Upnp {
     fn default() -> Self {
-        Upnp { enabled: false, upnp: true, natpmp: true, secure_mode: true }
+        Upnp { enabled: false, upnp: true, natpmp: true, secure_mode: true, ext_interface: "wan".into(), interfaces: vec!["lan".into()] }
     }
 }
 
+// ---------- Config helpers ----------
+
 impl Config {
     pub fn load(path: &Path) -> Result<Config> {
-        let s = std::fs::read_to_string(path)
-            .with_context(|| format!("reading {}", path.display()))?;
-        toml::from_str(&s).with_context(|| format!("parsing {}", path.display()))
+        let s = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let c: Config = toml::from_str(&s)
+            .with_context(|| format!("parsing {} (a config from an older vsfw needs to be imported again)", path.display()))?;
+        anyhow::ensure!(
+            c.version == CONFIG_VERSION,
+            "{} is config version {}; this vsfw reads version {}",
+            path.display(),
+            c.version,
+            CONFIG_VERSION
+        );
+        Ok(c)
     }
 
     pub fn to_toml(&self) -> Result<String> {
@@ -443,26 +542,223 @@ impl Config {
         Ok(())
     }
 
-    /// The LAN network in CIDR form, e.g. 192.168.50.0/24.
-    pub fn lan_net4(&self) -> Option<String> {
-        let (ip, len) = parse_cidr4(&self.interfaces.lan.address)?;
-        Some(format!("{}/{}", network4(ip, len), len))
+    pub fn iface(&self, id: &str) -> Option<&Interface> {
+        self.interfaces.iter().find(|i| i.id == id)
     }
 
-    pub fn lan_ip4(&self) -> Option<Ipv4Addr> {
-        parse_cidr4(&self.interfaces.lan.address).map(|(ip, _)| ip)
+    pub fn iface_mut(&mut self, id: &str) -> Option<&mut Interface> {
+        self.interfaces.iter_mut().find(|i| i.id == id)
     }
 
-    /// The WAN network if the WAN is static.
-    pub fn wan_net4(&self) -> Option<String> {
-        let (ip, len) = parse_cidr4(&self.interfaces.wan.ipv4)?;
-        Some(format!("{}/{}", network4(ip, len), len))
+    pub fn active(&self) -> impl Iterator<Item = &Interface> {
+        self.interfaces.iter().filter(|i| i.enabled)
     }
 
-    pub fn wan_ip4(&self) -> Option<Ipv4Addr> {
-        parse_cidr4(&self.interfaces.wan.ipv4).map(|(ip, _)| ip)
+    pub fn wans(&self) -> impl Iterator<Item = &Interface> {
+        self.active().filter(|i| i.is_wan())
     }
 
+    pub fn lans(&self) -> impl Iterator<Item = &Interface> {
+        self.active().filter(|i| !i.is_wan())
+    }
+
+    /// The interface that gets the anti-lockout rule: "lan" if it's an
+    /// enabled LAN-role interface, else the first one that is.
+    pub fn mgmt_lan(&self) -> Option<&Interface> {
+        self.lans().find(|i| i.id == "lan").or_else(|| self.lans().next())
+    }
+
+    pub fn alias(&self, name: &str) -> Option<&Alias> {
+        self.aliases.iter().find(|a| a.name == name)
+    }
+
+    pub fn dhcp4_for(&self, id: &str) -> Option<&Dhcp4> {
+        self.dhcp4.iter().find(|d| d.interface == id)
+    }
+
+    pub fn dhcp6_for(&self, id: &str) -> Option<&Dhcp6> {
+        self.dhcp6.iter().find(|d| d.interface == id)
+    }
+
+    /// Does this interface get an IPv6 prefix it can hand out?
+    pub fn has_ipv6_prefix(&self, i: &Interface) -> bool {
+        match i.ipv6.as_str() {
+            "track" => self.iface(&i.track_interface).map(|w| w.enabled && w.ipv6 == "dhcp6" && w.pd_length > 0).unwrap_or(false),
+            s => is_cidr6(s),
+        }
+    }
+
+    /// Next free optN id.
+    pub fn next_opt_id(&self) -> String {
+        (1..).map(|n| format!("opt{n}")).find(|id| self.iface(id).is_none()).unwrap()
+    }
+
+    /// Everything that refers to an interface id, so deleting it can be refused.
+    pub fn iface_references(&self, id: &str) -> Vec<String> {
+        let mut r = vec![];
+        let n = self.rules.iter().filter(|x| x.interface == id).count();
+        if n > 0 {
+            r.push(format!("{n} firewall rules"));
+        }
+        let (net, addr) = (format!("{id}-net"), format!("{id}-address"));
+        let n = self.rules.iter().filter(|x| [&x.source, &x.destination].iter().any(|s| **s == net || **s == addr)).count();
+        if n > 0 {
+            r.push(format!("{n} rules using its subnet or address"));
+        }
+        let n = self.nat.port_forwards.iter().filter(|p| p.interface == id).count();
+        if n > 0 {
+            r.push(format!("{n} port forwards"));
+        }
+        if self.dhcp4.iter().any(|d| d.interface == id) {
+            r.push("its DHCP server".into());
+        }
+        if self.dhcp6.iter().any(|d| d.interface == id) {
+            r.push("its DHCPv6 server".into());
+        }
+        if self.interfaces.iter().any(|i| i.ipv6 == "track" && i.track_interface == id) {
+            r.push("interfaces tracking its IPv6 prefix".into());
+        }
+        if self.upnp.ext_interface == id || self.upnp.interfaces.iter().any(|x| x == id) {
+            r.push("UPnP settings".into());
+        }
+        if self.ddns.iter().any(|d| d.interface == id) {
+            r.push("dynamic DNS entries".into());
+        }
+        r
+    }
+
+    /// Everything that refers to an alias, so deleting it can be refused.
+    pub fn alias_references(&self, name: &str) -> Vec<String> {
+        let mut r = vec![];
+        let n = self
+            .rules
+            .iter()
+            .filter(|x| [&x.source, &x.destination, &x.source_port, &x.destination_port].iter().any(|s| *s == name))
+            .count();
+        if n > 0 {
+            r.push(format!("{n} firewall rules"));
+        }
+        let n = self.nat.port_forwards.iter().filter(|p| p.source == name).count();
+        if n > 0 {
+            r.push(format!("{n} port forwards"));
+        }
+        for a in &self.aliases {
+            if a.name != name && a.entries.iter().any(|e| e == name) {
+                r.push(format!("alias {}", a.name));
+            }
+        }
+        r
+    }
+
+    /// Rename an alias everywhere it's used.
+    pub fn rename_alias(&mut self, old: &str, new: &str) {
+        let fix = |s: &mut String| {
+            if s == old {
+                *s = new.to_string();
+            }
+        };
+        for r in &mut self.rules {
+            fix(&mut r.source);
+            fix(&mut r.destination);
+            fix(&mut r.source_port);
+            fix(&mut r.destination_port);
+        }
+        for p in &mut self.nat.port_forwards {
+            fix(&mut p.source);
+        }
+        for a in &mut self.aliases {
+            fix(&mut a.name);
+            a.entries.iter_mut().for_each(fix);
+        }
+    }
+
+    /// Expand an alias (and aliases nested in it) into plain entries.
+    pub fn expand_alias(&self, name: &str) -> Result<Vec<String>, String> {
+        fn go(c: &Config, name: &str, seen: &mut Vec<String>, out: &mut Vec<String>) -> Result<(), String> {
+            if seen.iter().any(|s| s == name) {
+                return Err(format!("contains itself ({} → {name})", seen.join(" → ")));
+            }
+            let a = c.alias(name).ok_or_else(|| format!("alias '{name}' doesn't exist"))?;
+            seen.push(name.to_string());
+            for e in &a.entries {
+                if c.alias(e).is_some() {
+                    go(c, e, seen, out)?;
+                } else {
+                    out.push(e.clone());
+                }
+            }
+            seen.pop();
+            Ok(())
+        }
+        let mut out = vec![];
+        go(self, name, &mut vec![], &mut out)?;
+        out.sort();
+        out.dedup();
+        Ok(out)
+    }
+}
+
+// ---------- address specs ----------
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Addr<'a> {
+    Any,
+    SelfAddr,
+    /// <id>-net
+    Net(&'a str),
+    /// <id>-address
+    IfAddr(&'a str),
+    V4(&'a str),
+    V6(&'a str),
+    Alias(&'a str),
+}
+
+pub fn parse_addr(s: &str) -> Option<Addr<'_>> {
+    if s.is_empty() || s == "any" {
+        return Some(Addr::Any);
+    }
+    if s == "self" {
+        return Some(Addr::SelfAddr);
+    }
+    if is_v4_spec(s) {
+        return Some(Addr::V4(s));
+    }
+    if is_v6_spec(s) {
+        return Some(Addr::V6(s));
+    }
+    if let Some(id) = s.strip_suffix("-net").filter(|id| is_iface_id(id)) {
+        return Some(Addr::Net(id));
+    }
+    if let Some(id) = s.strip_suffix("-address").filter(|id| is_iface_id(id)) {
+        return Some(Addr::IfAddr(id));
+    }
+    is_alias_name(s).then_some(Addr::Alias(s))
+}
+
+/// What's wrong with an address spec in this config, if anything.
+pub fn check_addr(c: &Config, s: &str) -> Option<String> {
+    match parse_addr(s) {
+        None => Some(format!("'{s}' isn't an address, network, interface subnet or alias.")),
+        Some(Addr::Net(id) | Addr::IfAddr(id)) if c.iface(id).is_none() => Some(format!("'{s}' refers to interface '{id}', which doesn't exist.")),
+        Some(Addr::Alias(a)) => match c.alias(a) {
+            None => Some(format!("alias '{a}' doesn't exist.")),
+            Some(al) if al.kind == "port" => Some(format!("'{a}' is a port alias, not an address alias.")),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// What's wrong with a port spec in this config, if anything.
+pub fn check_port(c: &Config, s: &str) -> Option<String> {
+    if is_port_spec(s) {
+        return None;
+    }
+    match c.alias(s) {
+        Some(a) if a.kind == "port" => None,
+        Some(_) => Some(format!("'{s}' isn't a port alias.")),
+        None => Some(format!("'{s}' isn't a port, range or port alias.")),
+    }
 }
 
 // ---------- small validation / parsing helpers ----------
@@ -475,13 +771,19 @@ pub fn parse_cidr4(s: &str) -> Option<(Ipv4Addr, u8)> {
 }
 
 pub fn network4(ip: Ipv4Addr, len: u8) -> Ipv4Addr {
-    let mask = if len == 0 { 0 } else { u32::MAX << (32 - len as u32) };
-    Ipv4Addr::from(u32::from(ip) & mask)
+    Ipv4Addr::from(u32::from(ip) & u32::from(netmask4(len)))
 }
 
 pub fn netmask4(len: u8) -> Ipv4Addr {
     let mask = if len == 0 { 0 } else { u32::MAX << (32 - len as u32) };
     Ipv4Addr::from(mask)
+}
+
+pub fn in_net4(ip: &str, net: &str) -> bool {
+    match (ip.parse::<Ipv4Addr>(), parse_cidr4(net)) {
+        (Ok(a), Some((n, len))) => network4(a, len) == network4(n, len),
+        _ => false,
+    }
 }
 
 pub fn is_ipv4(s: &str) -> bool {
@@ -505,7 +807,7 @@ pub fn is_cidr6(s: &str) -> bool {
 
 /// Any IPv4/IPv6 address or network.
 pub fn is_ip_or_net(s: &str) -> bool {
-    is_ipv4(s) || is_ipv6(s) || is_cidr4(s) || is_cidr6(s)
+    is_v4_spec(s) || is_v6_spec(s)
 }
 
 pub fn is_v4_spec(s: &str) -> bool {
@@ -518,70 +820,153 @@ pub fn is_v6_spec(s: &str) -> bool {
 
 /// "" | "80" | "1000-2000"
 pub fn is_port_spec(s: &str) -> bool {
-    if s.is_empty() {
-        return true;
-    }
-    let ok = |p: &str| p.parse::<u16>().map(|n| n > 0).unwrap_or(false);
-    match s.split_once('-') {
-        Some((a, b)) => {
-            ok(a) && ok(b) && a.parse::<u16>().unwrap() <= b.parse::<u16>().unwrap()
-        }
-        None => ok(s),
-    }
+    s.is_empty() || port_range(s).is_some()
 }
 
 pub fn port_range(s: &str) -> Option<(u16, u16)> {
-    if s.is_empty() || !is_port_spec(s) {
-        return None;
-    }
-    match s.split_once('-') {
-        Some((a, b)) => Some((a.parse().ok()?, b.parse().ok()?)),
-        None => {
-            let p = s.parse().ok()?;
-            Some((p, p))
-        }
-    }
+    let p = |x: &str| x.parse::<u16>().ok().filter(|n| *n > 0);
+    let (a, b) = match s.split_once('-') {
+        Some((a, b)) => (p(a)?, p(b)?),
+        None => (p(s)?, p(s)?),
+    };
+    (a <= b).then_some((a, b))
 }
 
 pub fn is_mac(s: &str) -> bool {
     let parts: Vec<&str> = s.split(':').collect();
-    parts.len() == 6
-        && parts.iter().all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()))
+    parts.len() == 6 && parts.iter().all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 pub fn is_duid(s: &str) -> bool {
     let parts: Vec<&str> = s.split(':').collect();
-    parts.len() >= 4
-        && parts.iter().all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()))
+    parts.len() >= 4 && parts.iter().all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 pub fn is_hostname(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 63
-        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-        && !s.starts_with('-')
-        && !s.ends_with('-')
+    !s.is_empty() && s.len() <= 63 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !s.starts_with('-') && !s.ends_with('-')
 }
 
 pub fn is_domain(s: &str) -> bool {
     !s.is_empty() && s.len() <= 253 && s.split('.').all(is_hostname)
 }
 
-pub const ADDR_KEYWORDS: [&str; 6] =
-    ["any", "lan-net", "wan-net", "lan-address", "wan-address", "self"];
+/// Interface ids: short, lowercase, safe in nftables chain names.
+pub fn is_iface_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 16
+        && s.starts_with(|c: char| c.is_ascii_lowercase())
+        && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
 
-pub fn is_addr_spec(s: &str) -> bool {
-    ADDR_KEYWORDS.contains(&s) || is_ip_or_net(s)
+/// Alias names, as pfSense allows: letters, digits and _, not starting with a digit.
+pub fn is_alias_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 31
+        && !s.starts_with(|c: char| c.is_ascii_digit())
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !["any", "self"].contains(&s)
+}
+
+/// Linux network device names: 1-15 characters, no slashes or spaces.
+pub fn is_device_name(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 15 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+// ---------- validation ----------
+
+pub fn validate_interface(c: &Config, i: &Interface) -> Vec<String> {
+    let mut e = vec![];
+    let name = i.label();
+    if !is_iface_id(&i.id) {
+        e.push(format!("Interface id '{}' must be lowercase letters, digits or _, starting with a letter.", i.id));
+    }
+    if i.role != "wan" && i.role != "lan" {
+        e.push(format!("{name}: type must be WAN or LAN."));
+    }
+    if !is_device_name(&i.device) {
+        e.push(format!("{name}: network device '{}' isn't a valid Linux device name (at most 15 characters).", i.device));
+    }
+    if i.is_vlan() {
+        if !(1..=4094).contains(&i.vlan_tag) {
+            e.push(format!("{name}: VLAN tag must be 1-4094."));
+        }
+        if !is_device_name(&i.vlan_parent) {
+            e.push(format!("{name}: VLAN parent '{}' isn't a valid device name.", i.vlan_parent));
+        }
+        if i.vlan_parent == i.device {
+            e.push(format!("{name}: a VLAN needs its own device name, e.g. {}.{}.", i.vlan_parent, i.vlan_tag));
+        }
+    }
+    match i.ipv4.as_str() {
+        "none" => {}
+        "dhcp" if i.is_wan() => {}
+        "dhcp" => e.push(format!("{name}: LAN interfaces need a static IPv4 address, or none.")),
+        s if is_cidr4(s) => {}
+        s => e.push(format!("{name}: IPv4 '{s}' must be DHCP, none, or a.b.c.d/nn.")),
+    }
+    if !i.gateway4.is_empty() && !is_ipv4(&i.gateway4) {
+        e.push(format!("{name}: gateway must be an IPv4 address."));
+    }
+    for r in &i.dhcp_reject_from {
+        if !is_ipv4(r) {
+            e.push(format!("{name}: '{r}' isn't an IPv4 address."));
+        }
+    }
+    match i.ipv6.as_str() {
+        "none" => {}
+        "dhcp6" if i.is_wan() => {
+            if i.pd_length > 64 {
+                e.push(format!("{name}: delegated prefix length must be 0-64."));
+            }
+        }
+        "dhcp6" => e.push(format!("{name}: only WAN interfaces can use DHCPv6; LAN interfaces track a WAN.")),
+        "track" if i.is_wan() => e.push(format!("{name}: a WAN interface can't track another interface.")),
+        "track" => match c.iface(&i.track_interface) {
+            Some(w) if w.is_wan() && w.ipv6 == "dhcp6" => {}
+            Some(w) => e.push(format!("{name}: can only track a WAN interface that uses DHCPv6, not {}.", w.label())),
+            None => e.push(format!("{name}: tracks interface '{}', which doesn't exist.", i.track_interface)),
+        },
+        s if is_cidr6(s) => {}
+        s => e.push(format!("{name}: IPv6 '{s}' must be DHCPv6, track, none, or an address with prefix.")),
+    }
+    if i.mtu != 0 && !(576..=9216).contains(&i.mtu) {
+        e.push(format!("{name}: MTU must be 576-9216, or empty for the default."));
+    }
+    e
+}
+
+pub fn validate_alias(c: &Config, a: &Alias) -> Vec<String> {
+    let mut e = vec![];
+    if !is_alias_name(&a.name) {
+        e.push(format!("Alias name '{}' may only use letters, digits and _, and can't start with a digit.", a.name));
+    }
+    if !["host", "network", "port"].contains(&a.kind.as_str()) {
+        e.push(format!("Alias {}: type must be host, network or port.", a.name));
+    }
+    if a.entries.is_empty() {
+        e.push(format!("Alias {}: add at least one entry.", a.name));
+    }
+    for x in &a.entries {
+        let ok = match c.alias(x) {
+            Some(other) => (other.kind == "port") == (a.kind == "port"),
+            None if a.kind == "port" => !x.is_empty() && is_port_spec(x),
+            None => is_ip_or_net(x),
+        };
+        if !ok {
+            e.push(format!("Alias {}: '{x}' isn't valid in a {} alias.", a.name, a.kind));
+        }
+    }
+    e
 }
 
 /// Validate one firewall rule; returns human-readable problems.
-pub fn validate_rule(r: &Rule) -> Vec<String> {
+pub fn validate_rule(c: &Config, r: &Rule) -> Vec<String> {
     let mut e = vec![];
     if !["pass", "block", "reject"].contains(&r.action.as_str()) {
         e.push(format!("Unknown action '{}'.", r.action));
     }
-    if !["wan", "lan"].contains(&r.interface.as_str()) {
-        e.push(format!("Unknown interface '{}'.", r.interface));
+    if c.iface(&r.interface).is_none() {
+        e.push(format!("Interface '{}' doesn't exist.", r.interface));
     }
     if !["inet", "inet6", "inet46"].contains(&r.family.as_str()) {
         e.push(format!("Unknown address family '{}'.", r.family));
@@ -589,35 +974,30 @@ pub fn validate_rule(r: &Rule) -> Vec<String> {
     if !["any", "tcp", "udp", "tcp/udp", "icmp"].contains(&r.protocol.as_str()) {
         e.push(format!("Unknown protocol '{}'.", r.protocol));
     }
-    if !is_addr_spec(&r.source) {
-        e.push(format!("Source '{}' is not an address, network or keyword.", r.source));
-    }
-    if !is_addr_spec(&r.destination) {
-        e.push(format!("Destination '{}' is not an address, network or keyword.", r.destination));
-    }
+    e.extend(check_addr(c, &r.source).map(|m| format!("Source: {m}")));
+    e.extend(check_addr(c, &r.destination).map(|m| format!("Destination: {m}")));
     let has_ports = !r.source_port.is_empty() || !r.destination_port.is_empty();
     if has_ports && !["tcp", "udp", "tcp/udp"].contains(&r.protocol.as_str()) {
         e.push("Ports can only be set for TCP or UDP.".into());
     }
-    if !is_port_spec(&r.source_port) {
-        e.push(format!("Source port '{}' is not a port or range.", r.source_port));
-    }
-    if !is_port_spec(&r.destination_port) {
-        e.push(format!("Destination port '{}' is not a port or range.", r.destination_port));
-    }
+    e.extend(check_port(c, &r.source_port).map(|m| format!("Source port: {m}")));
+    e.extend(check_port(c, &r.destination_port).map(|m| format!("Destination port: {m}")));
     e
 }
 
-pub fn validate_port_forward(p: &PortForward) -> Vec<String> {
+pub fn validate_port_forward(c: &Config, p: &PortForward) -> Vec<String> {
     let mut e = vec![];
     if !["tcp", "udp", "tcp/udp"].contains(&p.protocol.as_str()) {
         e.push("Protocol must be TCP, UDP or TCP/UDP.".into());
     }
-    if p.interface != "wan" {
-        e.push("Port forwards are only supported on WAN.".into());
+    match c.iface(&p.interface) {
+        Some(i) if i.is_wan() => {}
+        Some(i) => e.push(format!("Port forwards must be on a WAN interface; {} is a LAN interface.", i.label())),
+        None => e.push(format!("Interface '{}' doesn't exist.", p.interface)),
     }
-    if !(p.source == "any" || is_v4_spec(&p.source)) {
-        e.push("Source must be 'any' or an IPv4 address/network.".into());
+    let src_ok = p.source == "any" || is_v4_spec(&p.source) || c.alias(&p.source).map(|a| a.kind != "port").unwrap_or(false);
+    if !src_ok {
+        e.push("Source must be 'any', an IPv4 address or network, or an address alias.".into());
     }
     if p.dest_port.is_empty() || !is_port_spec(&p.dest_port) {
         e.push("Destination port must be a port or range.".into());
@@ -628,9 +1008,47 @@ pub fn validate_port_forward(p: &PortForward) -> Vec<String> {
     if !is_port_spec(&p.target_port) {
         e.push("Redirect port must be a port or range.".into());
     }
-    if let Some((c, d)) = port_range(&p.target_port) {
-        if c != d && p.target_port != p.dest_port {
+    if let Some((a, b)) = port_range(&p.target_port) {
+        if a != b && p.target_port != p.dest_port {
             e.push("Redirect port must be a single port, or the same range as the destination port.".into());
+        }
+    }
+    e
+}
+
+pub fn validate_dhcp4(c: &Config, d: &Dhcp4) -> Vec<String> {
+    let Some(i) = c.iface(&d.interface) else {
+        return vec![format!("DHCP server: interface '{}' doesn't exist.", d.interface)];
+    };
+    let name = i.label();
+    let mut e = vec![];
+    if d.enabled {
+        if i.is_wan() {
+            e.push(format!("DHCP server on {name}: DHCP servers only run on LAN interfaces."));
+        }
+        match i.net4() {
+            None => e.push(format!("DHCP server on {name}: the interface needs a static IPv4 address.")),
+            Some(net) => {
+                for (what, ip) in [("start", &d.range_start), ("end", &d.range_end)] {
+                    if !is_ipv4(ip) {
+                        e.push(format!("DHCP server on {name}: range {what} must be an IPv4 address."));
+                    } else if !in_net4(ip, &net) {
+                        e.push(format!("DHCP server on {name}: range {what} {ip} isn't in {net}."));
+                    }
+                }
+            }
+        }
+    }
+    let mut macs = HashMap::new();
+    for s in &d.static_maps {
+        if !is_mac(&s.mac) {
+            e.push(format!("DHCP server on {name}: mapping '{}' has a bad MAC '{}'.", s.hostname, s.mac));
+        }
+        if !s.ip.is_empty() && !is_ipv4(&s.ip) {
+            e.push(format!("DHCP server on {name}: mapping '{}' has a bad IP '{}'.", s.hostname, s.ip));
+        }
+        if let Some(prev) = macs.insert(s.mac.to_lowercase(), s.hostname.clone()) {
+            e.push(format!("DHCP server on {name}: MAC {} is used by both '{prev}' and '{}'.", s.mac, s.hostname));
         }
     }
     e
@@ -639,45 +1057,152 @@ pub fn validate_port_forward(p: &PortForward) -> Vec<String> {
 /// Whole-config checks the generators rely on.
 pub fn validate(c: &Config) -> Vec<String> {
     let mut e = vec![];
-    let w = &c.interfaces.wan;
-    let l = &c.interfaces.lan;
-    if w.ifname.is_empty() || l.ifname.is_empty() {
-        e.push("WAN and LAN interface names must be set.".into());
+    if c.wans().next().is_none() {
+        e.push("At least one enabled WAN interface is needed.".into());
     }
-    if w.ifname == l.ifname {
-        e.push("WAN and LAN must be different interfaces.".into());
-    }
-    if w.ipv4 != "dhcp" && !is_cidr4(&w.ipv4) {
-        e.push(format!("WAN IPv4 '{}' must be 'dhcp' or a.b.c.d/nn.", w.ipv4));
-    }
-    if !is_cidr4(&l.address) {
-        e.push(format!("LAN address '{}' must be a.b.c.d/nn.", l.address));
-    }
-    for (i, r) in c.firewall.rules.iter().enumerate() {
-        for m in validate_rule(r) {
-            e.push(format!("Firewall rule {} ({}): {}", i + 1, r.description, m));
+    let mut ids = HashSet::new();
+    let mut devs = HashSet::new();
+    for i in &c.interfaces {
+        if !ids.insert(i.id.as_str()) {
+            e.push(format!("Interface id '{}' is used twice.", i.id));
         }
-    }
-    for (i, p) in c.nat.port_forwards.iter().enumerate() {
-        for m in validate_port_forward(p) {
-            e.push(format!("Port forward {} ({}): {}", i + 1, p.description, m));
-        }
-    }
-    if c.dhcp4.enabled {
-        if !is_ipv4(&c.dhcp4.range_start) || !is_ipv4(&c.dhcp4.range_end) {
-            e.push("DHCP range start and end must be IPv4 addresses.".into());
-        }
-        for s in &c.dhcp4.static_maps {
-            if !is_mac(&s.mac) {
-                e.push(format!("DHCP static mapping '{}': bad MAC '{}'.", s.hostname, s.mac));
+        if i.enabled {
+            if !devs.insert(i.device.as_str()) {
+                e.push(format!("Network device '{}' is assigned to two interfaces.", i.device));
             }
-            if !is_ipv4(&s.ip) {
-                e.push(format!("DHCP static mapping '{}': bad IP '{}'.", s.hostname, s.ip));
+            e.extend(validate_interface(c, i));
+        }
+    }
+    let mut names = HashSet::new();
+    for a in &c.aliases {
+        if !names.insert(a.name.as_str()) {
+            e.push(format!("Alias '{}' is defined twice.", a.name));
+        }
+        e.extend(validate_alias(c, a));
+        if let Err(m) = c.expand_alias(&a.name) {
+            e.push(format!("Alias {}: {m}.", a.name));
+        }
+    }
+    for (n, r) in c.rules.iter().enumerate() {
+        for m in validate_rule(c, r) {
+            e.push(format!("Firewall rule {} ({}): {m}", n + 1, r.description));
+        }
+    }
+    for (n, p) in c.nat.port_forwards.iter().enumerate() {
+        for m in validate_port_forward(c, p) {
+            e.push(format!("Port forward {} ({}): {m}", n + 1, p.description));
+        }
+    }
+    let mut seen = HashSet::new();
+    for d in &c.dhcp4 {
+        if !seen.insert(d.interface.as_str()) {
+            e.push(format!("Two DHCP servers on interface '{}'.", d.interface));
+        }
+        e.extend(validate_dhcp4(c, d));
+    }
+    let mut seen = HashSet::new();
+    for d in &c.dhcp6 {
+        if !seen.insert(d.interface.as_str()) {
+            e.push(format!("Two DHCPv6 servers on interface '{}'.", d.interface));
+        }
+        if c.iface(&d.interface).is_none() {
+            e.push(format!("DHCPv6 server: interface '{}' doesn't exist.", d.interface));
+        }
+        for s in &d.static_maps {
+            if !is_duid(&s.duid) {
+                e.push(format!("DHCPv6 mapping '{}': bad DUID '{}'.", s.hostname, s.duid));
             }
+        }
+    }
+    if c.upnp.enabled {
+        if !c.iface(&c.upnp.ext_interface).map(|i| i.is_wan()).unwrap_or(false) {
+            e.push("UPnP: the external interface must be a WAN interface.".into());
+        }
+        if c.upnp.interfaces.is_empty() {
+            e.push("UPnP: choose at least one internal interface.".into());
+        }
+        for id in &c.upnp.interfaces {
+            if !c.iface(id).map(|i| !i.is_wan()).unwrap_or(false) {
+                e.push(format!("UPnP: '{id}' isn't a LAN interface."));
+            }
+        }
+    }
+    for d in c.ddns.iter().filter(|d| d.enabled) {
+        if c.iface(&d.interface).is_none() {
+            e.push(format!("Dynamic DNS {}.{}: interface '{}' doesn't exist.", d.host, d.domain, d.interface));
+        }
+    }
+    for a in &c.management.wan_allow_from {
+        if !is_ip_or_net(a) {
+            e.push(format!("Management access: '{a}' isn't an address or network."));
         }
     }
     if c.dns.enabled && c.system.dns_servers.is_empty() {
         e.push("DNS forwarder is on but no upstream DNS servers are set (System > General).".into());
     }
     e
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_is_valid() {
+        let mut c = Config::default();
+        c.system.dns_servers = vec!["9.9.9.9".into()];
+        assert_eq!(validate(&c), Vec::<String>::new());
+    }
+
+    #[test]
+    fn addr_specs() {
+        assert_eq!(parse_addr("lan-net"), Some(Addr::Net("lan")));
+        assert_eq!(parse_addr("opt2-address"), Some(Addr::IfAddr("opt2")));
+        assert_eq!(parse_addr("Web_Servers"), Some(Addr::Alias("Web_Servers")));
+        assert_eq!(parse_addr("10.0.0.0/8"), Some(Addr::V4("10.0.0.0/8")));
+        assert_eq!(parse_addr("bad spec!"), None);
+        let c = Config::default();
+        assert!(check_addr(&c, "opt9-net").is_some());
+        assert!(check_addr(&c, "Nope").is_some());
+        assert!(check_addr(&c, "lan-net").is_none());
+    }
+
+    #[test]
+    fn nested_aliases_and_cycles() {
+        let mut c = Config::default();
+        c.aliases = vec![
+            Alias { name: "A".into(), entries: vec!["10.0.0.1".into(), "B".into()], ..Default::default() },
+            Alias { name: "B".into(), entries: vec!["10.0.0.2".into()], ..Default::default() },
+        ];
+        assert_eq!(c.expand_alias("A").unwrap(), vec!["10.0.0.1", "10.0.0.2"]);
+        c.aliases[1].entries.push("A".into());
+        assert!(c.expand_alias("A").is_err());
+    }
+
+    #[test]
+    fn rename_alias_updates_users() {
+        let mut c = Config::default();
+        c.aliases = vec![Alias { name: "Old".into(), entries: vec!["10.0.0.1".into()], ..Default::default() }];
+        c.rules[0].destination = "Old".into();
+        c.rename_alias("Old", "New");
+        assert_eq!(c.rules[0].destination, "New");
+        assert_eq!(c.aliases[0].name, "New");
+    }
+
+    #[test]
+    fn dhcp_range_must_fit_subnet() {
+        let mut c = Config::default();
+        c.dhcp4[0].range_end = "10.9.9.9".into();
+        assert!(validate_dhcp4(&c, &c.dhcp4[0]).iter().any(|m| m.contains("isn't in")));
+    }
+
+    #[test]
+    fn ports() {
+        assert!(is_port_spec(""));
+        assert!(is_port_spec("80"));
+        assert!(is_port_spec("1000-2000"));
+        assert!(!is_port_spec("2000-1000"));
+        assert!(!is_port_spec("0"));
+        assert!(!is_port_spec("http"));
+    }
 }

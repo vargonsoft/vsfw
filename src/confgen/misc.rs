@@ -34,19 +34,20 @@ pub fn ddclient(c: &Config) -> String {
     l!("");
 
     // Namecheap uses one password per domain, so group hosts by domain + password + IP source.
-    let mut groups: Vec<(&str, &str, &str, Vec<&str>)> = vec![];
+    let mut groups: Vec<(&str, &str, String, Vec<&str>)> = vec![];
     for d in c.ddns.iter().filter(|d| d.enabled && d.provider == "namecheap") {
-        match groups.iter_mut().find(|g| g.0 == d.domain && g.1 == d.password && g.2 == d.ip_source) {
+        let source = if d.ip_source == "web" {
+            "usev4=webv4, webv4=ipify-ipv4".to_string()
+        } else {
+            format!("usev4=ifv4, ifv4={}", c.iface(&d.interface).map(|i| i.device.as_str()).unwrap_or("?"))
+        };
+        match groups.iter_mut().find(|g| g.0 == d.domain && g.1 == d.password && g.2 == source) {
             Some(g) => g.3.push(&d.host),
-            None => groups.push((&d.domain, &d.password, &d.ip_source, vec![&d.host])),
+            None => groups.push((&d.domain, &d.password, source, vec![&d.host])),
         }
     }
     for (domain, password, source, hosts) in groups {
-        if source == "web" {
-            l!("usev4=webv4, webv4=ipify-ipv4");
-        } else {
-            l!("usev4=ifv4, ifv4={}", c.interfaces.wan.ifname);
-        }
+        l!("{source}");
         l!("protocol=namecheap");
         l!("server={NAMECHEAP_SERVER}");
         l!("login={domain}");
@@ -70,12 +71,14 @@ fn stable_uuid(seed: &str) -> String {
 
 pub fn miniupnpd(c: &Config) -> String {
     let u = &c.upnp;
-    let lan_net = c.lan_net4().unwrap_or_default();
+    let inside: Vec<&Interface> = u.interfaces.iter().filter_map(|id| c.iface(id)).filter(|i| i.enabled).collect();
     let mut o = String::new();
     macro_rules! l { ($($t:tt)*) => {{ let _ = writeln!(o, $($t)*); }} }
     l!("# {HEADER}");
-    l!("ext_ifname={}", c.interfaces.wan.ifname);
-    l!("listening_ip={}", c.interfaces.lan.ifname);
+    l!("ext_ifname={}", c.iface(&u.ext_interface).map(|i| i.device.as_str()).unwrap_or(""));
+    for i in &inside {
+        l!("listening_ip={}", i.device);
+    }
     l!("enable_upnp={}", if u.upnp { "yes" } else { "no" });
     l!("enable_natpmp={}", if u.natpmp { "yes" } else { "no" });
     l!("secure_mode={}", if u.secure_mode { "yes" } else { "no" });
@@ -89,9 +92,9 @@ pub fn miniupnpd(c: &Config) -> String {
     l!("upnp_nat_chain=upnp_prerouting");
     l!("upnp_nat_postrouting_chain=upnp_postrouting");
     l!("");
-    l!("# Only LAN clients, only unprivileged ports.");
-    if !lan_net.is_empty() {
-        l!("allow 1024-65535 {lan_net} 1024-65535");
+    l!("# Only clients on the chosen interfaces, only unprivileged ports.");
+    for net in inside.iter().filter_map(|i| i.net4()) {
+        l!("allow 1024-65535 {net} 1024-65535");
     }
     l!("deny 0-65535 0.0.0.0/0 0-65535");
     o
@@ -115,6 +118,8 @@ mod tests {
     fn upnp_limits_to_lan() {
         let s = miniupnpd(&sample());
         assert!(s.contains("allow 1024-65535 10.20.30.0/24 1024-65535"));
+        assert!(s.contains("allow 1024-65535 10.40.0.0/24 1024-65535"));
+        assert!(s.contains("listening_ip=ens19.10"));
         assert!(s.contains("ext_ifname=ens18"));
     }
 

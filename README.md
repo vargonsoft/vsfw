@@ -10,14 +10,15 @@ It can import a pfSense `config.xml` and reports anything it can't carry over.
 
 ## Status
 
-- Working: importer, generators, web UI, staging of generated files.
+- Working: importer, generators, web UI, staging of generated files; any
+  number of WAN/LAN interfaces, VLANs, and host/network/port aliases.
 - Not yet: loading staged files into the running system (with automatic
-  rollback), more than one LAN, VLANs, aliases, VPNs.
+  rollback), multi-WAN failover, PPPoE, VPNs, URL aliases.
 
 ## Commands
 
 ```sh
-vsfw import config.xml --wan ens18 --lan ens19 -o /etc/vsfw/config.toml
+vsfw import config.xml --map vtnet1=ens18 --map vtnet0=ens19 -o /etc/vsfw/config.toml
 vsfw generate -c /etc/vsfw/config.toml -o /tmp/out   # write files under /tmp/out, apply nothing
 vsfw passwd admin -c /etc/vsfw/config.toml            # set a password, read from stdin
 vsfw serve                                            # HTTPS on the configured web UI port

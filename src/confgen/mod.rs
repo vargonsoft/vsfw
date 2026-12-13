@@ -17,7 +17,7 @@ pub struct GenFile {
     pub mode: u32,
     pub content: String,
     /// What uses it, for the preview page.
-    pub purpose: &'static str,
+    pub purpose: String,
     /// Contains secrets: masked in the web preview.
     pub secret: bool,
 }
@@ -36,44 +36,34 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
             path: format!("{GEN_DIR}/nftables.nft"),
             mode: 0o644,
             content: nft::generate(c),
-            purpose: "Firewall rules and NAT (nftables)",
+            purpose: "Firewall rules and NAT (nftables)".into(),
             secret: false,
         },
         GenFile {
             path: "/etc/sysctl.d/90-vsfw.conf".into(),
             mode: 0o644,
             content: misc::sysctl(c),
-            purpose: "Kernel settings: IP forwarding",
-            secret: false,
-        },
-        GenFile {
-            path: "/etc/systemd/network/10-vsfw-wan.network".into(),
-            mode: 0o644,
-            content: networkd::wan(c),
-            purpose: "WAN interface (systemd-networkd)",
-            secret: false,
-        },
-        GenFile {
-            path: "/etc/systemd/network/20-vsfw-lan.network".into(),
-            mode: 0o644,
-            content: networkd::lan(c),
-            purpose: "LAN interface (systemd-networkd)",
+            purpose: "Kernel settings: IP forwarding".into(),
             secret: false,
         },
     ];
-    if c.dns.enabled || c.dhcp4.enabled || c.dhcp6.enabled {
+    for f in networkd::files(c) {
+        files.push(GenFile { path: f.path, mode: 0o644, content: f.content, purpose: f.purpose, secret: false });
+    }
+    let dhcp_on = c.dhcp4.iter().any(|d| d.enabled) || c.lans().any(|i| c.has_ipv6_prefix(i));
+    if c.dns.enabled || dhcp_on {
         files.push(GenFile {
             path: format!("{GEN_DIR}/dnsmasq.conf"),
             mode: 0o644,
             content: dnsmasq::generate(c),
-            purpose: "DNS forwarder, DHCP, DHCPv6 and router advertisements (dnsmasq)",
+            purpose: "DNS forwarder, DHCP, DHCPv6 and router advertisements (dnsmasq)".into(),
             secret: false,
         });
         files.push(GenFile {
             path: "/etc/systemd/system/vsfw-dnsmasq.service".into(),
             mode: 0o644,
             content: dnsmasq::unit(),
-            purpose: "Service that runs dnsmasq with the file above",
+            purpose: "Service that runs dnsmasq with the file above".into(),
             secret: false,
         });
     }
@@ -82,7 +72,7 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
             path: format!("{GEN_DIR}/ddclient.conf"),
             mode: 0o600,
             content: misc::ddclient(c),
-            purpose: "Dynamic DNS updates (ddclient)",
+            purpose: "Dynamic DNS updates (ddclient)".into(),
             secret: true,
         });
     }
@@ -91,7 +81,7 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
             path: format!("{GEN_DIR}/miniupnpd.conf"),
             mode: 0o644,
             content: misc::miniupnpd(c),
-            purpose: "UPnP and NAT-PMP (miniupnpd)",
+            purpose: "UPnP and NAT-PMP (miniupnpd)".into(),
             secret: false,
         });
     }
@@ -109,15 +99,11 @@ pub(crate) fn q(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pfsense::{ImportOptions, import};
+    use crate::pfsense::import;
 
     pub(crate) fn sample() -> Config {
         let xml = include_str!("../../tests/fixtures/pfsense-sample.xml");
-        let (c, _) = import(
-            xml,
-            &ImportOptions { wan_ifname: Some("ens18".into()), lan_ifname: Some("ens19".into()) },
-        )
-        .unwrap();
+        let (c, _) = import(xml, &crate::pfsense::tests::opts()).unwrap();
         c
     }
 
@@ -134,7 +120,7 @@ mod tests {
     #[test]
     fn refuses_invalid_config() {
         let mut c = sample();
-        c.interfaces.lan.ifname = c.interfaces.wan.ifname.clone();
+        c.iface_mut("lan").unwrap().device = "ens18".into();
         assert!(generate(&c).is_err());
     }
 }

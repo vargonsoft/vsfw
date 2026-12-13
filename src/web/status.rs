@@ -3,7 +3,7 @@
 use super::ui::*;
 use super::*;
 use crate::confgen;
-use crate::pfsense::{ImportOptions, Level, import};
+use crate::pfsense::{ImportOptions, Level, import, nics};
 use crate::sysinfo;
 use axum::Extension;
 use axum::extract::Multipart;
@@ -82,56 +82,68 @@ pub async fn apply(State(st): State<S>, Extension(s): Extension<Sess>) -> Respon
     )
 }
 
-fn iface_select(name: &str, label: &str, current: &str, ifs: &[sysinfo::IfInfo]) -> Markup {
-    html! {
-        div.form-row {
-            label for=(name) { (label) }
-            div.field {
-                select id=(name) name=(name) {
-                    @for i in ifs {
-                        option value=(i.name) selected[i.name == current] {
-                            (i.name) " (" (i.mac) ")"
-                            @if !i.addrs.is_empty() { " " (i.addrs.join(", ")) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 pub async fn import_form(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
     let ctx = st.ctx(&s).await;
     if let Some(p) = st.pending_import(&s) {
         return html(page(&ctx, &["Status", "Import pfSense Config", "Review"], report(&p)));
     }
-    let c = st.config().await;
-    let ifs = tokio::task::spawn_blocking(sysinfo::interfaces).await.unwrap_or_default();
+    if let Some(xml) = st.pending_xml(&s) {
+        let c = st.config().await;
+        let ifs = tokio::task::spawn_blocking(sysinfo::interfaces).await.unwrap_or_default();
+        let cards = nics(&xml).unwrap_or_default();
+        let devs: Vec<&sysinfo::IfInfo> = ifs.iter().filter(|i| !i.name.contains('.')).collect();
+        let body = html! {
+            form method="post" action="/status/import/map" {
+                (panel("Match the Network Ports", html! {
+                    p { "pfSense and Linux name network ports differently. Choose which port on this system takes the place of each one." }
+                    @for (n, card) in cards.iter().enumerate() {
+                        // Guess: the port this config already uses for the same interface, else the n-th port.
+                        @let guess = card.ids.iter().find_map(|id| c.iface(id).map(|i| if i.is_vlan() { i.vlan_parent.clone() } else { i.device.clone() }))
+                            .or_else(|| devs.get(n).map(|d| d.name.clone())).unwrap_or_default();
+                        div.form-row {
+                            label for={ "nic_" (card.name) } { span.mono { (card.name) } }
+                            div.field {
+                                select id={ "nic_" (card.name) } name={ "nic_" (card.name) } {
+                                    @for d in &devs {
+                                        option value=(d.name) selected[d.name == guess] {
+                                            (d.name) " (" (d.mac) ")" @if !d.addrs.is_empty() { " " (d.addrs.join(", ")) }
+                                        }
+                                    }
+                                    option value="" selected[guess.is_empty()] { "Not on this system (choose later)" }
+                                }
+                                div.help { "Used by " (card.used_by.join(", ")) "." }
+                            }
+                        }
+                    }
+                }))
+                div.form-actions {
+                    button.btn.btn-primary type="submit" { "Review import" }
+                }
+            }
+            form.inline method="post" action="/status/import/cancel" { button.btn.btn-default type="submit" { "Cancel" } }
+        };
+        return html(page(&ctx, &["Status", "Import pfSense Config", "Network Ports"], body));
+    }
     let body = html! {
         form method="post" enctype="multipart/form-data" {
             (panel("Import a pfSense Configuration", html! {
                 p {
                     "In pfSense, go to " strong { "Diagnostics › Backup & Restore" } ", choose " strong { "Download configuration as XML" }
-                    ", and upload the file here. You'll see a report of what carries over before anything changes."
+                    ", and upload the file here. Next you'll match its network ports to this system's, then see a report of what carries over before anything changes."
                 }
                 div.form-row {
                     label for="file" { "config.xml" }
                     div.field { input #file type="file" name="file" accept=".xml,text/xml" required; }
                 }
-                (iface_select("wan", "Use as WAN", &c.interfaces.wan.ifname, &ifs))
-                (iface_select("lan", "Use as LAN", &c.interfaces.lan.ifname, &ifs))
-                div.form-row { span.label {} div.field { div.help {
-                    "Interface names differ between pfSense and Linux, so choose which network ports to use."
-                } } }
             }))
-            div.form-actions { button.btn.btn-primary type="submit" { "Upload and review" } }
+            div.form-actions { button.btn.btn-primary type="submit" { "Upload" } }
         }
     };
     html(page(&ctx, &["Status", "Import pfSense Config"], body))
 }
 
 pub async fn import_upload(State(st): State<S>, Extension(s): Extension<Sess>, mut mp: Multipart) -> Response {
-    let (mut xml, mut wan, mut lan) = (String::new(), None, None);
+    let mut xml = String::new();
     loop {
         match mp.next_field().await {
             Ok(Some(field)) => {
@@ -139,21 +151,34 @@ pub async fn import_upload(State(st): State<S>, Extension(s): Extension<Sess>, m
                 let Ok(text) = field.text().await else {
                     return back(&st, &s, "/status/import", "danger", "The upload couldn't be read.");
                 };
-                match name.as_str() {
-                    "file" => xml = text,
-                    "wan" => wan = Some(text),
-                    "lan" => lan = Some(text),
-                    _ => {}
+                if name == "file" {
+                    xml = text;
                 }
             }
             Ok(None) => break,
             Err(e) => return back(&st, &s, "/status/import", "danger", format!("Upload failed: {e}")),
         }
     }
-    if wan.is_some() && wan == lan {
-        return back(&st, &s, "/status/import", "danger", "WAN and LAN must be different network ports.");
+    if let Err(e) = nics(&xml) {
+        return back(&st, &s, "/status/import", "danger", format!("Couldn't read that file: {e:#}"));
     }
-    match import(&xml, &ImportOptions { wan_ifname: wan, lan_ifname: lan }) {
+    st.set_pending_xml(&s, Some(xml));
+    Redirect::to("/status/import").into_response()
+}
+
+pub async fn import_map(State(st): State<S>, Extension(s): Extension<Sess>, Form(f): Form<F>) -> Response {
+    let Some(xml) = st.pending_xml(&s) else { return Redirect::to("/status/import").into_response() };
+    let nic_map: Vec<(String, String)> = f
+        .iter()
+        .filter_map(|(k, v)| k.strip_prefix("nic_").map(|card| (card.to_string(), v.trim().to_string())))
+        .filter(|(_, v)| !v.is_empty())
+        .collect();
+    let mut devs: Vec<&String> = nic_map.iter().map(|(_, d)| d).collect();
+    devs.sort();
+    if devs.windows(2).any(|w| w[0] == w[1]) {
+        return back(&st, &s, "/status/import", "danger", "Each pfSense port needs a different port on this system.");
+    }
+    match import(&xml, &ImportOptions { nic_map }) {
         Ok((mut config, notes)) => {
             // Keep how this box is managed and who can log in, unless the import brings users.
             let cur = st.config().await;
@@ -162,6 +187,7 @@ pub async fn import_upload(State(st): State<S>, Extension(s): Extension<Sess>, m
                 config.users = cur.users.clone();
             }
             let problems = crate::model::validate(&config);
+            st.set_pending_xml(&s, None);
             st.set_pending_import(&s, Some(PendingImport { config, notes, problems }));
             Redirect::to("/status/import").into_response()
         }
@@ -173,9 +199,11 @@ fn report(p: &PendingImport) -> Markup {
     let c = &p.config;
     let count = |l: Level| p.notes.iter().filter(|n| n.level == l).count();
     let summary = [
-        ("Firewall rules", c.firewall.rules.len()),
+        ("Interfaces", c.interfaces.len()),
+        ("Aliases", c.aliases.len()),
+        ("Firewall rules", c.rules.len()),
         ("Port forwards", c.nat.port_forwards.len()),
-        ("DHCP mappings", c.dhcp4.static_maps.len() + c.dhcp6.static_maps.len()),
+        ("DHCP mappings", c.dhcp4.iter().map(|d| d.static_maps.len()).sum::<usize>() + c.dhcp6.iter().map(|d| d.static_maps.len()).sum::<usize>()),
         ("DNS overrides", c.dns.host_overrides.len()),
         ("Dynamic DNS", c.ddns.len()),
         ("Users", c.users.len()),
@@ -247,6 +275,7 @@ pub async fn import_confirm(State(st): State<S>, Extension(s): Extension<Sess>) 
 }
 
 pub async fn import_cancel(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
+    st.set_pending_xml(&s, None);
     st.set_pending_import(&s, None);
     back(&st, &s, "/status/import", "info", "Import cancelled.")
 }

@@ -37,6 +37,8 @@ struct Session {
     user: String,
     expires: Instant,
     flash: Option<Flash>,
+    /// An uploaded pfSense config waiting for its network cards to be mapped.
+    pending_xml: Option<Arc<String>>,
     pending_import: Option<Arc<PendingImport>>,
 }
 
@@ -93,6 +95,7 @@ impl AppState {
             domain: cfg.system.domain.clone(),
             dirty: config_hash(&cfg) != *self.applied_hash.lock().unwrap(),
             flash,
+            ifaces: cfg.interfaces.iter().map(|i| (i.id.clone(), i.label(), i.enabled)).collect(),
         }
     }
 
@@ -100,6 +103,16 @@ impl AppState {
         if let Some(sess) = self.sessions.lock().unwrap().get_mut(&s.token) {
             sess.pending_import = p.map(Arc::new);
         }
+    }
+
+    pub fn set_pending_xml(&self, s: &Sess, x: Option<String>) {
+        if let Some(sess) = self.sessions.lock().unwrap().get_mut(&s.token) {
+            sess.pending_xml = x.map(Arc::new);
+        }
+    }
+
+    pub fn pending_xml(&self, s: &Sess) -> Option<Arc<String>> {
+        self.sessions.lock().unwrap().get(&s.token).and_then(|x| x.pending_xml.clone())
     }
 
     pub fn pending_import(&self, s: &Sess) -> Option<Arc<PendingImport>> {
@@ -253,7 +266,7 @@ async fn login_post(State(st): State<S>, Form(f): Form<HashMap<String, String>>)
     let token = random_token();
     st.sessions.lock().unwrap().insert(
         token.clone(),
-        Session { user, expires: Instant::now() + SESSION_TTL, flash: None, pending_import: None },
+        Session { user, expires: Instant::now() + SESSION_TTL, flash: None, pending_xml: None, pending_import: None },
     );
     let cookie = format!("{COOKIE}={token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age={}", SESSION_TTL.as_secs());
     ([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response()
@@ -281,7 +294,13 @@ fn router(st: S) -> Router {
         .route("/static/app.js", get(static_js))
         .route("/", get(pages::dashboard))
         .route("/system/general", get(pages::general).post(pages::general_save))
+        .route("/interfaces", get(pages::assignments).post(pages::iface_add))
         .route("/interfaces/{iface}", get(pages::interface).post(pages::interface_save))
+        .route("/interfaces/{iface}/delete", post(pages::iface_delete))
+        .route("/firewall/aliases", get(firewall::aliases))
+        .route("/firewall/aliases/edit/{idx}", get(firewall::alias_edit).post(firewall::alias_save))
+        .route("/firewall/aliases/{idx}/delete", post(firewall::alias_delete))
+        .route("/firewall/rules", get(firewall::rules_first))
         .route("/firewall/rules/{iface}", get(firewall::rules))
         .route("/firewall/rules/{iface}/edit/{idx}", get(firewall::rule_edit).post(firewall::rule_save))
         .route("/firewall/rules/{iface}/{idx}/{op}", post(firewall::rule_op))
@@ -289,12 +308,14 @@ fn router(st: S) -> Router {
         .route("/firewall/nat/outbound", post(firewall::nat_outbound))
         .route("/firewall/nat/edit/{idx}", get(firewall::pf_edit).post(firewall::pf_save))
         .route("/firewall/nat/{idx}/{op}", post(firewall::pf_op))
-        .route("/services/dhcp", get(services::dhcp).post(services::dhcp_save))
-        .route("/services/dhcp/static/{idx}", get(services::static4_edit).post(services::static4_save))
-        .route("/services/dhcp/static/{idx}/delete", post(services::static4_delete))
-        .route("/services/dhcpv6", get(services::dhcp6).post(services::dhcp6_save))
-        .route("/services/dhcpv6/static/{idx}", get(services::static6_edit).post(services::static6_save))
-        .route("/services/dhcpv6/static/{idx}/delete", post(services::static6_delete))
+        .route("/services/dhcp", get(services::dhcp_first))
+        .route("/services/dhcp/{iface}", get(services::dhcp).post(services::dhcp_save))
+        .route("/services/dhcp/{iface}/static/{idx}", get(services::static4_edit).post(services::static4_save))
+        .route("/services/dhcp/{iface}/static/{idx}/delete", post(services::static4_delete))
+        .route("/services/dhcpv6", get(services::dhcp6_first))
+        .route("/services/dhcpv6/{iface}", get(services::dhcp6).post(services::dhcp6_save))
+        .route("/services/dhcpv6/{iface}/static/{idx}", get(services::static6_edit).post(services::static6_save))
+        .route("/services/dhcpv6/{iface}/static/{idx}/delete", post(services::static6_delete))
         .route("/services/dns", get(services::dns).post(services::dns_save))
         .route("/services/dns/host/{idx}", get(services::host_edit).post(services::host_save))
         .route("/services/dns/host/{idx}/delete", post(services::host_delete))
@@ -305,6 +326,7 @@ fn router(st: S) -> Router {
         .route("/status/generated", get(status::generated))
         .route("/apply", post(status::apply))
         .route("/status/import", get(status::import_form).post(status::import_upload))
+        .route("/status/import/map", post(status::import_map))
         .route("/status/import/confirm", post(status::import_confirm))
         .route("/status/import/cancel", post(status::import_cancel))
         .layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024))

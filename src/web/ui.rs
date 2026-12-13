@@ -1,5 +1,6 @@
 //! Page layout and form helpers: the pfSense-style chrome around every page.
 
+use crate::model::{Addr, Config, Interface, parse_addr};
 use maud::{DOCTYPE, Markup, PreEscaped, html};
 
 #[derive(Clone)]
@@ -15,42 +16,36 @@ pub struct Ctx {
     pub domain: String,
     pub dirty: bool,
     pub flash: Option<Flash>,
+    /// (id, label, enabled) of every interface, for the menu.
+    pub ifaces: Vec<(String, String, bool)>,
 }
 
-struct MenuItem {
-    label: &'static str,
-    href: &'static str,
+fn menu(ctx: &Ctx) -> Vec<(&'static str, Vec<(String, String)>)> {
+    let s = |a: &str, b: &str| (a.to_string(), b.to_string());
+    let mut ifs = vec![s("Assignments", "/interfaces")];
+    for (id, label, enabled) in &ctx.ifaces {
+        ifs.push((if *enabled { label.clone() } else { format!("{label} (off)") }, format!("/interfaces/{id}")));
+    }
+    vec![
+        ("System", vec![s("General Setup", "/system/general")]),
+        ("Interfaces", ifs),
+        ("Firewall", vec![s("Aliases", "/firewall/aliases"), s("Rules", "/firewall/rules"), s("NAT", "/firewall/nat")]),
+        (
+            "Services",
+            vec![
+                s("DHCP Server", "/services/dhcp"),
+                s("DHCPv6 & RA", "/services/dhcpv6"),
+                s("DNS Forwarder", "/services/dns"),
+                s("Dynamic DNS", "/services/ddns"),
+                s("UPnP & NAT-PMP", "/services/upnp"),
+            ],
+        ),
+        (
+            "Status",
+            vec![s("Dashboard", "/"), s("Generated Config", "/status/generated"), s("Import pfSense Config", "/status/import")],
+        ),
+    ]
 }
-
-const MENU: &[(&str, &[MenuItem])] = &[
-    ("System", &[MenuItem { label: "General Setup", href: "/system/general" }]),
-    (
-        "Interfaces",
-        &[MenuItem { label: "WAN", href: "/interfaces/wan" }, MenuItem { label: "LAN", href: "/interfaces/lan" }],
-    ),
-    (
-        "Firewall",
-        &[MenuItem { label: "Rules", href: "/firewall/rules/wan" }, MenuItem { label: "NAT", href: "/firewall/nat" }],
-    ),
-    (
-        "Services",
-        &[
-            MenuItem { label: "DHCP Server", href: "/services/dhcp" },
-            MenuItem { label: "DHCPv6 & RA", href: "/services/dhcpv6" },
-            MenuItem { label: "DNS Forwarder", href: "/services/dns" },
-            MenuItem { label: "Dynamic DNS", href: "/services/ddns" },
-            MenuItem { label: "UPnP & NAT-PMP", href: "/services/upnp" },
-        ],
-    ),
-    (
-        "Status",
-        &[
-            MenuItem { label: "Dashboard", href: "/" },
-            MenuItem { label: "Generated Config", href: "/status/generated" },
-            MenuItem { label: "Import pfSense Config", href: "/status/import" },
-        ],
-    ),
-];
 
 pub fn page(ctx: &Ctx, crumbs: &[&str], body: Markup) -> Markup {
     let title = crumbs.join(" / ");
@@ -72,12 +67,12 @@ pub fn page(ctx: &Ctx, crumbs: &[&str], body: Markup) -> Markup {
                     }
                     button.menu-toggle type="button" aria-label="Menu" { "☰" }
                     ul.menu {
-                        @for (name, items) in MENU {
+                        @for (name, items) in menu(ctx) {
                             li.dropdown {
                                 button.dropdown-label type="button" { (name) span.caret {} }
                                 ul.dropdown-menu {
-                                    @for it in items.iter() {
-                                        li { a href=(it.href) { (it.label) } }
+                                    @for (label, href) in &items {
+                                        li { a href=(href) { (label) } }
                                     }
                                 }
                             }
@@ -299,34 +294,64 @@ pub fn empty_row(cols: usize, text: &str) -> Markup {
     html! { tr { td.empty colspan=(cols) { (text) } } }
 }
 
-pub fn addr_datalist() -> Markup {
+/// Suggestions for address fields: keywords, each interface's subnet and address, and aliases.
+pub fn addr_datalist(c: &Config) -> Markup {
     html! {
         datalist #addr-keywords {
             option value="any" { "Any" }
-            option value="lan-net" { "LAN subnet" }
-            option value="lan-address" { "LAN address" }
-            option value="wan-net" { "WAN subnet" }
-            option value="wan-address" { "WAN address" }
             option value="self" { "This firewall" }
+            @for i in &c.interfaces {
+                option value={ (i.id) "-net" } { (i.label()) " subnet" }
+                option value={ (i.id) "-address" } { (i.label()) " address" }
+            }
+            @for a in c.aliases.iter().filter(|a| a.kind != "port") {
+                option value=(a.name) { "Alias: " (a.description) }
+            }
+        }
+        datalist #port-aliases {
+            @for a in c.aliases.iter().filter(|a| a.kind == "port") {
+                option value=(a.name) { "Alias: " (a.description) }
+            }
         }
     }
 }
 
 /// Friendly display for an address spec.
-pub fn addr_label(s: &str) -> String {
-    match s {
-        "any" | "" => "*".into(),
-        "lan-net" => "LAN subnet".into(),
-        "lan-address" => "LAN address".into(),
-        "wan-net" => "WAN subnet".into(),
-        "wan-address" => "WAN address".into(),
-        "self" => "This firewall".into(),
-        x => x.into(),
+pub fn addr_label(c: &Config, s: &str) -> Markup {
+    let name = |id: &str| c.iface(id).map(|i| i.label()).unwrap_or_else(|| id.to_uppercase());
+    match parse_addr(s) {
+        Some(Addr::Any) => html! { "*" },
+        Some(Addr::SelfAddr) => html! { "This firewall" },
+        Some(Addr::Net(id)) => html! { (name(id)) " subnet" },
+        Some(Addr::IfAddr(id)) => html! { (name(id)) " address" },
+        Some(Addr::Alias(a)) => alias_chip(c, a),
+        _ => html! { (s) },
     }
 }
 
-pub fn port_label(s: &str) -> String {
-    if s.is_empty() { "*".into() } else { s.into() }
+/// An alias name with its contents as a tooltip.
+pub fn alias_chip(c: &Config, name: &str) -> Markup {
+    let tip = c.expand_alias(name).map(|e| e.join(", ")).unwrap_or_else(|e| e);
+    html! { a.alias-chip href="/firewall/aliases" title=(tip) { (name) } }
+}
+
+/// Options for an interface select: (id, label).
+pub fn iface_choices(c: &Config, want: impl Fn(&Interface) -> bool) -> Vec<(String, String)> {
+    c.interfaces.iter().filter(|i| want(i)).map(|i| (i.id.clone(), i.label())).collect()
+}
+
+pub fn as_opts(v: &[(String, String)]) -> Vec<(&str, &str)> {
+    v.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect()
+}
+
+pub fn port_cell(c: &Config, s: &str) -> Markup {
+    if s.is_empty() {
+        html! { "*" }
+    } else if c.alias(s).is_some() {
+        alias_chip(c, s)
+    } else {
+        html! { (s) }
+    }
 }
 
 // Inline SVG icons (no external assets).

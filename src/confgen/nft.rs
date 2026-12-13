@@ -1,9 +1,10 @@
 //! nftables ruleset, modelled on pfSense's behaviour:
 //! - default deny inbound on every interface; rules are per interface, first match wins
 //! - an interface's rules apply both to traffic to the firewall and through it
-//! - WAN: block private networks and bogons first (if enabled)
-//! - LAN: anti-lockout rule for SSH and the web UI
-//! - automatic outbound NAT (masquerade) for the LAN network
+//! - "block private networks" / "block bogons" are checked first where enabled
+//! - the main LAN gets an anti-lockout rule for SSH and the web UI
+//! - automatic outbound NAT (masquerade) for every LAN network out of every WAN
+//! - aliases become nftables sets
 //!
 //! Everything lives in one table, `inet vsfw`, which is replaced atomically on
 //! each load, so other tables on the host are left alone.
@@ -37,12 +38,38 @@ impl Fam {
             Fam::V6 => "ip6",
         }
     }
+    fn suffix(self) -> &'static str {
+        match self {
+            Fam::V4 => "4",
+            Fam::V6 => "6",
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
 enum Dir {
     Src,
     Dst,
+}
+
+/// nftables set names for an alias.
+fn alias_set(name: &str, fam: Fam) -> String {
+    format!("a_{name}_{}", fam.suffix())
+}
+fn port_set(name: &str) -> String {
+    format!("a_{name}_p")
+}
+
+/// Expanded alias entries for one family.
+fn alias_entries(c: &Config, name: &str, fam: Fam) -> Vec<String> {
+    c.expand_alias(name)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| match fam {
+            Fam::V4 => is_v4_spec(e),
+            Fam::V6 => is_v6_spec(e),
+        })
+        .collect()
 }
 
 /// Match expression for an address spec, or Err if it can't apply to this family.
@@ -52,42 +79,55 @@ fn addr_match(spec: &str, dir: Dir, fam: Fam, c: &Config) -> Result<Option<Strin
         Dir::Dst => ("daddr", "oifname", "fib daddr type local"),
     };
     let ip = fam.ip();
-    let wan = q(&c.interfaces.wan.ifname);
-    let lan = q(&c.interfaces.lan.ifname);
-    Ok(match spec {
-        "" | "any" => None,
-        "self" => Some(fib.into()),
-        "lan-net" => match (fam, c.lan_net4()) {
-            (Fam::V4, Some(net)) => Some(format!("ip {sd} {net}")),
-            // The IPv6 LAN prefix comes from the ISP and can change, so match by interface.
-            _ => Some(format!("{io} \"{lan}\"")),
-        },
-        "wan-net" => match (fam, c.wan_net4()) {
-            (Fam::V4, Some(net)) => Some(format!("ip {sd} {net}")),
-            _ => Some(format!("{io} \"{wan}\"")),
-        },
-        "lan-address" => match (fam, c.lan_ip4()) {
-            (Fam::V4, Some(a)) => Some(format!("ip {sd} {a}")),
-            _ => Some(fib.into()),
-        },
-        "wan-address" => match (fam, c.wan_ip4()) {
-            (Fam::V4, Some(a)) => Some(format!("ip {sd} {a}")),
-            _ => Some(fib.into()),
-        },
-        s if is_v4_spec(s) => {
+    Ok(match parse_addr(spec).ok_or(())? {
+        Addr::Any => None,
+        Addr::SelfAddr => Some(fib.into()),
+        Addr::Net(id) => {
+            let i = c.iface(id).ok_or(())?;
+            match fam {
+                Fam::V4 if i.net4().is_some() => Some(format!("ip {sd} {}", i.net4().unwrap())),
+                Fam::V6 if is_cidr6(&i.ipv6) => Some(format!("ip6 {sd} {}", i.ipv6)),
+                // Dynamic addresses (DHCP, a tracked prefix) can change, so match by interface.
+                _ => Some(format!("{io} \"{}\"", q(&i.device))),
+            }
+        }
+        Addr::IfAddr(id) => {
+            let i = c.iface(id).ok_or(())?;
+            match (fam, i.ip4(), i.ipv6.split_once('/')) {
+                (Fam::V4, Some(a), _) => Some(format!("ip {sd} {a}")),
+                (Fam::V6, _, Some((a, _))) if is_ipv6(a) => Some(format!("ip6 {sd} {a}")),
+                _ => Some(fib.into()),
+            }
+        }
+        Addr::V4(s) => {
             if fam != Fam::V4 {
                 return Err(());
             }
-            Some(format!("{ip} {sd} {s}"))
+            Some(format!("ip {sd} {s}"))
         }
-        s if is_v6_spec(s) => {
+        Addr::V6(s) => {
             if fam != Fam::V6 {
                 return Err(());
             }
-            Some(format!("{ip} {sd} {s}"))
+            Some(format!("ip6 {sd} {s}"))
         }
-        _ => return Err(()),
+        Addr::Alias(name) => {
+            if alias_entries(c, name, fam).is_empty() {
+                return Err(());
+            }
+            Some(format!("{ip} {sd} @{}", alias_set(name, fam)))
+        }
     })
+}
+
+fn port_match(spec: &str, dir: &str, c: &Config) -> Option<String> {
+    if spec.is_empty() {
+        None
+    } else if c.alias(spec).is_some() {
+        Some(format!("th {dir} @{}", port_set(spec)))
+    } else {
+        Some(format!("th {dir} {spec}"))
+    }
 }
 
 fn proto_match(proto: &str, fam: Fam) -> Option<&'static str> {
@@ -122,24 +162,15 @@ fn rule_lines(r: &Rule, idx: usize, c: &Config) -> Vec<String> {
     };
     let mut out = vec![];
     for &fam in fams {
-        let mut m = vec![fam.nfproto().to_string()];
-        let (Ok(s), Ok(d)) = (
-            addr_match(&r.source, Dir::Src, fam, c),
-            addr_match(&r.destination, Dir::Dst, fam, c),
-        ) else {
-            continue; // address doesn't exist in this family
+        let (Ok(s), Ok(d)) = (addr_match(&r.source, Dir::Src, fam, c), addr_match(&r.destination, Dir::Dst, fam, c)) else {
+            continue; // no address of this family to match
         };
+        let mut m = vec![fam.nfproto().to_string()];
         m.extend(s);
         m.extend(d);
-        if let Some(p) = proto_match(&r.protocol, fam) {
-            m.push(p.into());
-        }
-        if !r.source_port.is_empty() {
-            m.push(format!("th sport {}", r.source_port));
-        }
-        if !r.destination_port.is_empty() {
-            m.push(format!("th dport {}", r.destination_port));
-        }
+        m.extend(proto_match(&r.protocol, fam).map(String::from));
+        m.extend(port_match(&r.source_port, "sport", c));
+        m.extend(port_match(&r.destination_port, "dport", c));
         m.push("counter".into());
         if r.log {
             m.push(format!("log prefix \"vsfw {} #{}: \"", r.interface, idx + 1));
@@ -149,12 +180,12 @@ fn rule_lines(r: &Rule, idx: usize, c: &Config) -> Vec<String> {
         out.push(m.join(" "));
     }
     if out.is_empty() {
-        out.push(format!("# skipped (address family mismatch): {}", q(&label)));
+        out.push(format!("# skipped (no addresses of this family): {}", q(&label)));
     }
     out
 }
 
-fn ports_list(c: &Config) -> String {
+fn mgmt_ports(c: &Config) -> String {
     let mut p = vec![c.management.webui_port.to_string()];
     if c.management.ssh {
         p.insert(0, "22".into());
@@ -162,19 +193,47 @@ fn ports_list(c: &Config) -> String {
     format!("{{ {} }}", p.join(", "))
 }
 
-pub fn generate(c: &Config) -> String {
-    let wan = q(&c.interfaces.wan.ifname);
-    let lan = q(&c.interfaces.lan.ifname);
-    let w = &c.interfaces.wan;
-    let mut o = String::new();
-    let mgmt4: Vec<_> = c.management.wan_allow_from.iter().filter(|a| is_v4_spec(a)).cloned().collect();
-    let mgmt6: Vec<_> = c.management.wan_allow_from.iter().filter(|a| is_v6_spec(a)).cloned().collect();
+fn set_line(name: &str, ty: &str, els: &[String]) -> String {
+    if els.is_empty() {
+        format!("set {name} {{ type {ty}; flags interval; }}")
+    } else {
+        format!("set {name} {{ type {ty}; flags interval; auto-merge; elements = {{ {} }} }}", els.join(", "))
+    }
+}
 
+/// Source match for a port forward (any, an IPv4 address/network, or an alias).
+fn fwd_src(p: &PortForward, c: &Config) -> String {
+    if p.source == "any" {
+        String::new()
+    } else if c.alias(&p.source).is_some() {
+        format!(" ip saddr @{}", alias_set(&p.source, Fam::V4))
+    } else {
+        format!(" ip saddr {}", p.source)
+    }
+}
+
+fn dev_set(devs: &[String]) -> String {
+    let quoted: Vec<String> = devs.iter().map(|d| format!("\"{}\"", q(d))).collect();
+    if quoted.len() == 1 { quoted[0].clone() } else { format!("{{ {} }}", quoted.join(", ")) }
+}
+
+pub fn generate(c: &Config) -> String {
+    let mut o = String::new();
     macro_rules! l { ($($t:tt)*) => {{ let _ = writeln!(o, $($t)*); }} }
+
+    let active: Vec<&Interface> = c.active().collect();
+    let wans: Vec<&Interface> = c.wans().collect();
+    let wan_devs: Vec<String> = wans.iter().map(|w| w.device.clone()).collect();
+    let mgmt_lan = c.mgmt_lan().map(|i| i.id.clone());
+    let mgmt4: Vec<String> = c.management.wan_allow_from.iter().filter(|a| is_v4_spec(a)).cloned().collect();
+    let mgmt6: Vec<String> = c.management.wan_allow_from.iter().filter(|a| is_v6_spec(a)).cloned().collect();
+    let ports = mgmt_ports(c);
 
     l!("#!/usr/sbin/nft -f");
     l!("# {HEADER}");
-    l!("# WAN = {wan}, LAN = {lan}");
+    for i in &active {
+        l!("# {} ({}) = {}{}", i.label(), i.id, i.device, if i.is_wan() { ", WAN" } else { "" });
+    }
     l!("");
     l!("table inet vsfw");
     l!("delete table inet vsfw");
@@ -186,21 +245,28 @@ pub fn generate(c: &Config) -> String {
     l!("\tset bogons_v6 {{ type ipv6_addr; flags interval; elements = {{ {BOGONS_V6} }} }}");
     l!("\tset private_v4 {{ type ipv4_addr; flags interval; elements = {{ {PRIVATE_V4} }} }}");
     l!("\tset private_v6 {{ type ipv6_addr; flags interval; elements = {{ {PRIVATE_V6} }} }}");
-    for (name, ty, els) in [("mgmt_v4", "ipv4_addr", &mgmt4), ("mgmt_v6", "ipv6_addr", &mgmt6)] {
-        if els.is_empty() {
-            l!("\tset {name} {{ type {ty}; flags interval; }}");
+    l!("\t{}", set_line("mgmt_v4", "ipv4_addr", &mgmt4));
+    l!("\t{}", set_line("mgmt_v6", "ipv6_addr", &mgmt6));
+    if !c.aliases.is_empty() {
+        l!("");
+        l!("\t# Firewall > Aliases");
+    }
+    for a in &c.aliases {
+        if a.kind == "port" {
+            l!("\t{}", set_line(&port_set(&a.name), "inet_service", &c.expand_alias(&a.name).unwrap_or_default()));
         } else {
-            l!("\tset {name} {{ type {ty}; flags interval; elements = {{ {} }} }}", els.join(", "));
+            l!("\t{}", set_line(&alias_set(&a.name, Fam::V4), "ipv4_addr", &alias_entries(c, &a.name, Fam::V4)));
+            l!("\t{}", set_line(&alias_set(&a.name, Fam::V6), "ipv6_addr", &alias_entries(c, &a.name, Fam::V6)));
         }
     }
     l!("");
 
     // --- user rules, per interface
-    for iface in ["wan", "lan"] {
-        l!("\t# Firewall > Rules > {}", iface.to_uppercase());
-        l!("\tchain rules_{iface} {{");
-        for (i, r) in c.firewall.rules.iter().enumerate().filter(|(_, r)| r.interface == iface) {
-            for line in rule_lines(r, i, c) {
+    for i in &active {
+        l!("\t# Firewall > Rules > {}", i.label());
+        l!("\tchain rules_{} {{", i.id);
+        for (n, r) in c.rules.iter().enumerate().filter(|(_, r)| r.interface == i.id) {
+            for line in rule_lines(r, n, c) {
                 l!("\t\t{line}");
             }
         }
@@ -220,65 +286,78 @@ pub fn generate(c: &Config) -> String {
         l!("");
     }
 
-    // --- WAN protections
-    l!("\tchain wan_protect {{");
-    if w.block_private {
-        l!("\t\tip saddr @private_v4 counter drop comment \"Block private networks\"");
-        l!("\t\tip6 saddr @private_v6 counter drop comment \"Block private networks\"");
-    }
-    if w.block_bogons {
-        l!("\t\tip saddr @bogons_v4 counter drop comment \"Block bogon networks\"");
-        l!("\t\tip6 saddr @bogons_v6 counter drop comment \"Block bogon networks\"");
-    }
-    l!("\t}}");
-    l!("");
+    for i in &active {
+        let id = &i.id;
+        let protect = i.block_private || i.block_bogons;
+        if protect {
+            l!("\tchain protect_{id} {{");
+            if i.block_private {
+                l!("\t\tip saddr @private_v4 counter drop comment \"Block private networks\"");
+                l!("\t\tip6 saddr @private_v6 counter drop comment \"Block private networks\"");
+            }
+            if i.block_bogons {
+                l!("\t\tip saddr @bogons_v4 counter drop comment \"Block bogon networks\"");
+                l!("\t\tip6 saddr @bogons_v6 counter drop comment \"Block bogon networks\"");
+            }
+            l!("\t}}");
+            l!("");
+        }
 
-    // --- traffic to the firewall itself
-    l!("\tchain wan_input {{");
-    l!("\t\tudp sport 67 udp dport 68 accept comment \"DHCP client\"");
-    l!("\t\tip6 saddr fe80::/10 udp sport 547 udp dport 546 accept comment \"DHCPv6 client\"");
-    let ports = ports_list(c);
-    if !mgmt4.is_empty() {
-        l!("\t\tip saddr @mgmt_v4 tcp dport {ports} accept comment \"Management access from WAN\"");
-    }
-    if !mgmt6.is_empty() {
-        l!("\t\tip6 saddr @mgmt_v6 tcp dport {ports} accept comment \"Management access from WAN\"");
-    }
-    l!("\t\tjump wan_protect");
-    l!("\t\tjump rules_wan");
-    l!("\t}}");
-    l!("");
-    l!("\tchain lan_input {{");
-    l!("\t\ttcp dport {ports} accept comment \"Anti-lockout rule\"");
-    if c.dhcp4.enabled {
-        l!("\t\tudp dport 67 accept comment \"DHCP server\"");
-    }
-    if c.dhcp6.enabled {
-        l!("\t\tudp dport 547 accept comment \"DHCPv6 server\"");
-    }
-    l!("\t\tjump rules_lan");
-    l!("\t}}");
-    l!("");
+        // Traffic to the firewall itself.
+        l!("\tchain in_{id} {{");
+        if i.is_wan() {
+            if i.ipv4 == "dhcp" {
+                l!("\t\tudp sport 67 udp dport 68 accept comment \"DHCP client\"");
+            }
+            if i.ipv6 == "dhcp6" {
+                l!("\t\tip6 saddr fe80::/10 udp sport 547 udp dport 546 accept comment \"DHCPv6 client\"");
+            }
+            if !mgmt4.is_empty() {
+                l!("\t\tip saddr @mgmt_v4 tcp dport {ports} accept comment \"Management access from WAN\"");
+            }
+            if !mgmt6.is_empty() {
+                l!("\t\tip6 saddr @mgmt_v6 tcp dport {ports} accept comment \"Management access from WAN\"");
+            }
+        } else {
+            if mgmt_lan.as_deref() == Some(id) {
+                l!("\t\ttcp dport {ports} accept comment \"Anti-lockout rule\"");
+            }
+            if c.dhcp4_for(id).is_some_and(|d| d.enabled) {
+                l!("\t\tudp dport 67 accept comment \"DHCP server\"");
+            }
+            if c.has_ipv6_prefix(i) && c.dhcp6_for(id).is_some_and(|d| d.enabled) {
+                l!("\t\tudp dport 547 accept comment \"DHCPv6 server\"");
+            }
+        }
+        if protect {
+            l!("\t\tjump protect_{id}");
+        }
+        l!("\t\tjump rules_{id}");
+        l!("\t}}");
+        l!("");
 
-    // --- traffic through the firewall
-    l!("\tchain wan_forward {{");
-    l!("\t\tjump wan_protect");
-    for p in c.nat.port_forwards.iter().filter(|p| p.enabled && p.filter_rule) {
-        let port = if p.target_port.is_empty() { &p.dest_port } else { &p.target_port };
-        let proto = proto_match(&p.protocol, Fam::V4).unwrap_or("meta l4proto tcp");
-        let src = if p.source == "any" { String::new() } else { format!(" ip saddr {}", p.source) };
-        l!(
-            "\t\tmeta nfproto ipv4{src} ip daddr {} {proto} th dport {port} ct status dnat counter accept comment \"NAT {}\"",
-            p.target,
-            q(&p.description)
-        );
+        // Traffic through the firewall.
+        l!("\tchain fwd_{id} {{");
+        if protect {
+            l!("\t\tjump protect_{id}");
+        }
+        for p in c.nat.port_forwards.iter().filter(|p| p.enabled && p.filter_rule && p.interface == *id) {
+            let port = if p.target_port.is_empty() { &p.dest_port } else { &p.target_port };
+            let proto = proto_match(&p.protocol, Fam::V4).unwrap_or("meta l4proto tcp");
+            l!(
+                "\t\tmeta nfproto ipv4{} ip daddr {} {proto} th dport {port} ct status dnat counter accept comment \"NAT {}\"",
+                fwd_src(p, c),
+                p.target,
+                q(&p.description)
+            );
+        }
+        if c.upnp.enabled && c.upnp.ext_interface == *id {
+            l!("\t\tjump upnp_forward");
+        }
+        l!("\t\tjump rules_{id}");
+        l!("\t}}");
+        l!("");
     }
-    if c.upnp.enabled {
-        l!("\t\tjump upnp_forward");
-    }
-    l!("\t\tjump rules_wan");
-    l!("\t}}");
-    l!("");
 
     // --- base chains
     l!("\tchain input {{");
@@ -286,10 +365,13 @@ pub fn generate(c: &Config) -> String {
     l!("\t\tct state established,related accept");
     l!("\t\tct state invalid drop");
     l!("\t\tiifname \"lo\" accept");
-    l!("\t\ticmpv6 type {{ nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, nd-router-solicit, packet-too-big, destination-unreachable, time-exceeded, parameter-problem }} accept comment \"IPv6 essentials\"");
+    l!(
+        "\t\ticmpv6 type {{ nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, nd-router-solicit, packet-too-big, destination-unreachable, time-exceeded, parameter-problem }} accept comment \"IPv6 essentials\""
+    );
     l!("\t\ticmp type {{ destination-unreachable, time-exceeded, parameter-problem }} accept");
-    l!("\t\tiifname \"{wan}\" jump wan_input");
-    l!("\t\tiifname \"{lan}\" jump lan_input");
+    for i in &active {
+        l!("\t\tiifname \"{}\" jump in_{}", q(&i.device), i.id);
+    }
     l!("\t\tcounter comment \"Default deny\"");
     l!("\t}}");
     l!("");
@@ -298,9 +380,12 @@ pub fn generate(c: &Config) -> String {
     l!("\t\tct state established,related accept");
     l!("\t\tct state invalid drop");
     l!("\t\ticmpv6 type {{ packet-too-big, destination-unreachable, time-exceeded, parameter-problem }} accept comment \"IPv6 essentials\"");
-    l!("\t\toifname \"{wan}\" tcp flags syn tcp option maxseg size set rt mtu comment \"MSS clamping\"");
-    l!("\t\tiifname \"{wan}\" jump wan_forward");
-    l!("\t\tiifname \"{lan}\" jump rules_lan");
+    if !wan_devs.is_empty() {
+        l!("\t\toifname {} tcp flags syn tcp option maxseg size set rt mtu comment \"MSS clamping\"", dev_set(&wan_devs));
+    }
+    for i in &active {
+        l!("\t\tiifname \"{}\" jump fwd_{}", q(&i.device), i.id);
+    }
     l!("\t\tcounter comment \"Default deny\"");
     l!("\t}}");
     l!("");
@@ -314,38 +399,48 @@ pub fn generate(c: &Config) -> String {
     l!("\t\ttype nat hook prerouting priority dstnat; policy accept;");
     for p in &c.nat.port_forwards {
         let label = q(&p.description);
+        let Some(i) = c.iface(&p.interface).filter(|i| i.enabled) else {
+            l!("\t\t# interface off: {label}");
+            continue;
+        };
         if !p.enabled {
             l!("\t\t# disabled: {label}");
             continue;
         }
         let proto = proto_match(&p.protocol, Fam::V4).unwrap_or("meta l4proto tcp");
-        let src = if p.source == "any" { String::new() } else { format!(" ip saddr {}", p.source) };
         // Same ports (or none given): leave them alone. One target port: send everything there.
         // Validation rejects shifted ranges.
-        let to = match (port_range(&p.dest_port), port_range(&p.target_port)) {
-            (_, Some((a, b))) if a == b && p.target_port != p.dest_port => format!("{}:{}", p.target, a),
+        let to = match port_range(&p.target_port) {
+            Some((a, b)) if a == b && p.target_port != p.dest_port => format!("{}:{}", p.target, a),
             _ => p.target.clone(),
         };
         l!(
-            "\t\tiifname \"{wan}\" meta nfproto ipv4{src} fib daddr type local {proto} th dport {} dnat ip to {to} comment \"{label}\"",
+            "\t\tiifname \"{}\" meta nfproto ipv4{} fib daddr type local {proto} th dport {} dnat ip to {to} comment \"{label}\"",
+            q(&i.device),
+            fwd_src(p, c),
             p.dest_port
         );
     }
     if c.upnp.enabled {
-        l!("\t\tiifname \"{wan}\" jump upnp_prerouting");
+        if let Some(w) = c.iface(&c.upnp.ext_interface) {
+            l!("\t\tiifname \"{}\" jump upnp_prerouting", q(&w.device));
+        }
     }
     l!("\t}}");
     l!("");
     l!("\tchain postrouting {{");
     l!("\t\ttype nat hook postrouting priority srcnat; policy accept;");
     if c.upnp.enabled {
-        l!("\t\toifname \"{wan}\" jump upnp_postrouting");
-    }
-    match (c.nat.outbound.as_str(), c.lan_net4()) {
-        ("automatic", Some(net)) => {
-            l!("\t\toifname \"{wan}\" ip saddr {net} masquerade comment \"Automatic outbound NAT\"");
+        if let Some(w) = c.iface(&c.upnp.ext_interface) {
+            l!("\t\toifname \"{}\" jump upnp_postrouting", q(&w.device));
         }
-        _ => l!("\t\t# outbound NAT disabled"),
+    }
+    let lan_nets: Vec<String> = c.lans().filter_map(|i| i.net4()).collect();
+    if c.nat.outbound == "automatic" && !lan_nets.is_empty() && !wan_devs.is_empty() {
+        let nets = if lan_nets.len() == 1 { lan_nets[0].clone() } else { format!("{{ {} }}", lan_nets.join(", ")) };
+        l!("\t\toifname {} ip saddr {nets} masquerade comment \"Automatic outbound NAT\"", dev_set(&wan_devs));
+    } else {
+        l!("\t\t# outbound NAT disabled");
     }
     l!("\t}}");
     l!("}}");
@@ -361,22 +456,37 @@ mod tests {
     fn ruleset_shape() {
         let s = generate(&sample());
         assert!(s.contains("chain rules_lan"));
+        assert!(s.contains("chain rules_opt1"));
+        assert!(!s.contains("chain rules_opt2"), "disabled interface");
         assert!(s.contains("meta nfproto ipv4 ip saddr 10.20.30.0/24 counter accept comment \"Default allow LAN to any rule\""));
-        // IPv6 LAN net is matched by interface.
+        // A tracked IPv6 prefix is matched by interface.
         assert!(s.contains("meta nfproto ipv6 iifname \"ens19\" counter accept"));
+        assert!(s.contains("iifname \"ens19.10\" jump in_opt1"));
+        assert!(s.contains("ip saddr 10.40.0.0/24 ip daddr 10.20.30.0/24 counter drop comment \"Keep guests out of LAN\""));
+        assert!(s.contains("ip daddr 10.40.0.1 meta l4proto { tcp, udp } th dport 53"));
         assert!(s.contains("dnat ip to 10.20.30.40 comment \"HTTPS to web\""));
         assert!(s.contains("ip daddr 10.20.30.40 meta l4proto tcp th dport 443 ct status dnat counter accept"));
         assert!(s.contains("# disabled: SSH"));
-        assert!(s.contains("oifname \"ens18\" ip saddr 10.20.30.0/24 masquerade"));
-        assert!(s.contains("Block private networks"));
+        assert!(s.contains("oifname \"ens18\" ip saddr { 10.20.30.0/24, 10.40.0.0/24 } masquerade"));
+        assert!(s.contains("chain protect_wan"));
         assert!(s.contains("chain upnp_forward"));
+        // Only the main LAN gets the anti-lockout rule.
+        assert_eq!(s.matches("Anti-lockout rule").count(), 1);
+    }
+
+    #[test]
+    fn aliases_become_sets() {
+        let s = generate(&sample());
+        assert!(s.contains("set a_Web_Ports_p { type inet_service; flags interval; auto-merge; elements = { 443, 80, 8000-8080 } }"));
+        assert!(s.contains("set a_Trusted_4 { type ipv4_addr; flags interval; auto-merge; elements = { 10.20.30.0/25, 10.20.30.40, 10.20.30.41 } }"));
+        assert!(s.contains("ip saddr @a_Trusted_4 ip daddr @a_Web_Servers_4 meta l4proto tcp th dport @a_Web_Ports_p counter accept"));
     }
 
     #[test]
     fn family_mismatch_is_skipped() {
         let mut c = sample();
-        c.firewall.rules = vec![Rule { family: "inet6".into(), source: "10.0.0.0/8".into(), ..Default::default() }];
-        assert!(generate(&c).contains("# skipped (address family mismatch)"));
+        c.rules = vec![Rule { family: "inet6".into(), source: "10.0.0.0/8".into(), ..Default::default() }];
+        assert!(generate(&c).contains("# skipped (no addresses of this family)"));
     }
 
     #[test]
@@ -385,8 +495,8 @@ mod tests {
         c.management.wan_allow_from = vec!["192.168.50.0/24".into()];
         let s = generate(&c);
         let a = s.find("Management access from WAN").unwrap();
-        let b = s.find("chain wan_input").unwrap();
-        let j = s[b..].find("jump wan_protect").unwrap() + b;
+        let b = s.find("chain in_wan").unwrap();
+        let j = s[b..].find("jump protect_wan").unwrap() + b;
         assert!(a < j);
     }
 }

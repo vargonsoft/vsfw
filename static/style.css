@@ -255,3 +255,4 @@ pre.code { margin: 0; padding: 1rem 1.1rem; background: var(--code-bg); color: v
   .table th, .table td { padding: .45rem .5rem; }
   .apply-bar { flex-direction: column; align-items: stretch; }
 }
+.alias-chip { font-family: var(--mono, ui-monospace, monospace); font-size: .85em; padding: 1px 6px; border-radius: 4px; background: color-mix(in srgb, var(--info) 15%, transparent); color: var(--info); text-decoration: none; }

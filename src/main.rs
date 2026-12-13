@@ -21,12 +21,9 @@ enum Cmd {
     /// Convert a pfSense config.xml into a vsfw config (report on stderr).
     Import {
         xml: PathBuf,
-        /// Linux interface to use as WAN (e.g. ens18).
-        #[arg(long)]
-        wan: Option<String>,
-        /// Linux interface to use as LAN (e.g. ens19).
-        #[arg(long)]
-        lan: Option<String>,
+        /// Map a pfSense network card to a Linux device, e.g. --map vtnet0=ens19. Repeatable.
+        #[arg(long = "map", value_name = "PF=LINUX")]
+        maps: Vec<String>,
         /// Write the config here instead of stdout.
         #[arg(short, long)]
         out: Option<PathBuf>,
@@ -61,7 +58,7 @@ enum Cmd {
 
 fn main() -> Result<()> {
     match Cli::parse().cmd {
-        Cmd::Import { xml, wan, lan, out } => cmd_import(&xml, wan, lan, out),
+        Cmd::Import { xml, maps, out } => cmd_import(&xml, maps, out),
         Cmd::Generate { config, out } => cmd_generate(&config, &out),
         Cmd::Passwd { config, user } => cmd_passwd(&config, &user),
         Cmd::Serve { config, state, listen, dev_http } => {
@@ -74,9 +71,19 @@ fn main() -> Result<()> {
     }
 }
 
-fn cmd_import(xml: &Path, wan: Option<String>, lan: Option<String>, out: Option<PathBuf>) -> Result<()> {
+fn cmd_import(xml: &Path, maps: Vec<String>, out: Option<PathBuf>) -> Result<()> {
     let text = std::fs::read_to_string(xml).with_context(|| format!("reading {}", xml.display()))?;
-    let (cfg, notes) = pfsense::import(&text, &pfsense::ImportOptions { wan_ifname: wan, lan_ifname: lan })?;
+    let mut nic_map = vec![];
+    for m in maps {
+        let (a, b) = m.split_once('=').with_context(|| format!("--map {m}: expected PF=LINUX, e.g. vtnet0=ens19"))?;
+        nic_map.push((a.to_string(), b.to_string()));
+    }
+    if nic_map.is_empty() {
+        for n in pfsense::nics(&text)? {
+            eprintln!("note: pfSense card {} ({}) isn't mapped; use --map {}=<linux device>", n.name, n.used_by.join(", "), n.name);
+        }
+    }
+    let (cfg, notes) = pfsense::import(&text, &pfsense::ImportOptions { nic_map })?;
     for n in &notes {
         eprintln!("[{:?}] {}: {}", n.level, n.area, n.msg);
     }

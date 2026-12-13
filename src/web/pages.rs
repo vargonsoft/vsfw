@@ -6,7 +6,7 @@ use crate::model::*;
 use crate::sysinfo::{self, fmt_kb, fmt_uptime};
 use axum::extract::Path;
 use axum::Extension;
-use maud::{Markup, html};
+use maud::{Markup, PreEscaped, html};
 
 const SERVICES: &[&str] = &["systemd-networkd", "nftables", "vsfw-dnsmasq", "miniupnpd", "ddclient", "ssh"];
 
@@ -25,15 +25,7 @@ pub async fn dashboard(State(st): State<S>, Extension(s): Extension<Sess>) -> Re
     let mem_used = si.mem_total_kb.saturating_sub(si.mem_avail_kb);
     let mem_pct = if si.mem_total_kb > 0 { mem_used as f64 * 100.0 / si.mem_total_kb as f64 } else { 0.0 };
     let disk_pct = if si.disk_total_kb > 0 { si.disk_used_kb as f64 * 100.0 / si.disk_total_kb as f64 } else { 0.0 };
-    let role = |name: &str| {
-        if name == cfg.interfaces.wan.ifname {
-            Some(cfg.interfaces.wan.description.clone())
-        } else if name == cfg.interfaces.lan.ifname {
-            Some(cfg.interfaces.lan.description.clone())
-        } else {
-            None
-        }
-    };
+    let role = |name: &str| cfg.interfaces.iter().find(|i| i.enabled && i.device == name).map(|i| i.label());
 
     let body = html! {
         div.dash {
@@ -192,172 +184,318 @@ pub async fn general_save(State(st): State<S>, Extension(s): Extension<Sess>, Fo
 
 // ---------- Interfaces ----------
 
-fn iface_options(current: &str) -> Vec<(String, String)> {
-    let mut v: Vec<(String, String)> = sysinfo::interfaces()
-        .into_iter()
+/// Physical network devices on this system, plus the current one if it's missing.
+fn device_options(current: &str, ifs: &[sysinfo::IfInfo]) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = ifs
+        .iter()
+        .filter(|i| !i.name.contains('.'))
         .map(|i| (i.name.clone(), format!("{} ({})", i.name, i.mac)))
         .collect();
     if !current.is_empty() && !v.iter().any(|(n, _)| n == current) {
-        v.insert(0, (current.to_string(), format!("{current} (not present on this system)")));
+        v.insert(0, (current.to_string(), format!("{current} (not on this system)")));
     }
     v
 }
 
-fn opts(v: &[(String, String)]) -> Vec<(&str, &str)> {
-    v.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect()
-}
-
-fn wan_form(c: &Config, errs: &[String]) -> Markup {
-    let w = &c.interfaces.wan;
-    let ifs = iface_options(&w.ifname);
-    let mode4 = if w.ipv4 == "dhcp" { "dhcp" } else { "static" };
+fn role_badge(i: &Interface) -> Markup {
     html! {
-        (errors(errs))
-        form method="post" {
-            (panel("General Configuration", html! {
-                (text_field("Description", "description", &w.description, ""))
-                (select_field("Network port", "ifname", &w.ifname, &opts(&ifs), "The Linux network interface used for WAN."))
-                (select_field("IPv4 configuration", "ipv4_mode", mode4, &[("dhcp", "DHCP"), ("static", "Static IPv4")], ""))
-                (select_field("IPv6 configuration", "ipv6", &w.ipv6, &[("dhcp6", "DHCPv6"), ("none", "None")], ""))
-                (number_field("MTU", "mtu", w.mtu, "Leave 0 for the default."))
-            }))
-            (panel("Static IPv4", html! {
-                (text_field("IPv4 address", "ipv4_static", if mode4 == "static" { &w.ipv4 } else { "" }, "Address with prefix length, e.g. 203.0.113.10/24."))
-                (text_field("Gateway", "gateway4", &w.gateway4, ""))
-            }))
-            (panel("DHCP Client", html! {
-                (text_field("Hostname", "dhcp_hostname", &w.dhcp_hostname, "Sent to the ISP's DHCP server. Some ISPs require a specific value."))
-                (text_field("Reject leases from", "dhcp_reject_from", &w.dhcp_reject_from.join(", "),
-                    "Ignore offers from these DHCP servers, e.g. a modem that hands out a private address while it boots."))
-            }))
-            (panel("DHCPv6 Client", html! {
-                (number_field("Delegated prefix length", "pd_length", w.pd_length, "Prefix size to request from the ISP, e.g. 64 or 56. 0 = don't request one."))
-                (check_field("Prefix only", "ipv6_prefix_only", w.ipv6_prefix_only, "Request only a prefix, no address on the WAN itself", ""))
-            }))
-            (panel("Reserved Networks", html! {
-                (check_field("Block private networks", "block_private", w.block_private, "Block traffic from private and CGNAT addresses (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7)", ""))
-                (check_field("Block bogon networks", "block_bogons", w.block_bogons, "Block traffic from reserved and unassigned address ranges", ""))
-            }))
-            (save_bar(""))
-        }
+        @if i.is_wan() { span.badge.badge-warn { "WAN" } } @else { span.badge.badge-info { "LAN" } }
     }
 }
 
-fn lan_form(c: &Config, errs: &[String]) -> Markup {
-    let l = &c.interfaces.lan;
-    let ifs = iface_options(&l.ifname);
-    html! {
-        (errors(errs))
-        form method="post" {
-            (panel("General Configuration", html! {
-                (text_field("Description", "description", &l.description, ""))
-                (select_field("Network port", "ifname", &l.ifname, &opts(&ifs), "The Linux network interface used for LAN."))
-                (text_field("IPv4 address", "address", &l.address, "Address with prefix length, e.g. 192.168.1.1/24."))
-            }))
-            (panel("IPv6", html! {
-                (check_field("Track WAN", "ipv6_track_wan", l.ipv6_track_wan, "Use a /64 from the WAN's delegated prefix", ""))
-                (number_field("Prefix ID", "ipv6_prefix_id", l.ipv6_prefix_id, "Which /64 of the delegated prefix to use (0 = the first)."))
-            }))
-            (save_bar(""))
-        }
-    }
-}
-
-pub async fn interface(State(st): State<S>, Extension(s): Extension<Sess>, Path(iface): Path<String>) -> Response {
+pub async fn assignments(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
     let ctx = st.ctx(&s).await;
     let c = st.config().await;
-    match iface.as_str() {
-        "wan" => html(page(&ctx, &["Interfaces", &c.interfaces.wan.description], wan_form(&c, &[]))),
-        "lan" => html(page(&ctx, &["Interfaces", &c.interfaces.lan.description], lan_form(&c, &[]))),
-        _ => not_found(),
-    }
-}
-
-pub async fn interface_save(
-    State(st): State<S>,
-    Extension(s): Extension<Sess>,
-    Path(iface): Path<String>,
-    Form(f): Form<F>,
-) -> Response {
-    let r = st
-        .mutate(|c| {
-            let mut e = vec![];
-            let ifname = fget(&f, "ifname");
-            match iface.as_str() {
-                "wan" => {
-                    if ifname == c.interfaces.lan.ifname {
-                        e.push("WAN and LAN can't use the same network port.".into());
-                    }
-                    let ipv4 = if fget(&f, "ipv4_mode") == "dhcp" { "dhcp".to_string() } else { fget(&f, "ipv4_static") };
-                    if ipv4 != "dhcp" && !is_cidr4(&ipv4) {
-                        e.push("Static IPv4 address must look like 203.0.113.10/24.".into());
-                    }
-                    let gw = fget(&f, "gateway4");
-                    if ipv4 != "dhcp" && !is_ipv4(&gw) {
-                        e.push("A static WAN needs an IPv4 gateway.".into());
-                    }
-                    let reject = flist(&f, "dhcp_reject_from");
-                    for r in &reject {
-                        if !is_ipv4(r) {
-                            e.push(format!("'{r}' isn't an IPv4 address."));
+    let ifs = tokio::task::spawn_blocking(sysinfo::interfaces).await.unwrap_or_default();
+    let used: Vec<&str> = c.interfaces.iter().flat_map(|i| [i.device.as_str(), i.vlan_parent.as_str()]).collect();
+    let free: Vec<&sysinfo::IfInfo> = ifs.iter().filter(|i| !i.name.contains('.') && !used.contains(&i.name.as_str())).collect();
+    let devs = device_options("", &ifs);
+    let body = html! {
+        (panel_flush("Interface Assignments", html! {
+            table.table {
+                thead { tr {
+                    th { "Interface" } th { "Type" } th { "Network port" } th { "IPv4" } th { "IPv6" } th { "Status" } th.actions { "Actions" }
+                } }
+                tbody {
+                    @for i in &c.interfaces {
+                        tr class=[(!i.enabled).then_some("disabled")] {
+                            td { strong { (i.label()) } br; span.muted.mono { (i.id) } }
+                            td { (role_badge(i)) }
+                            td.mono {
+                                (i.device)
+                                @if i.is_vlan() { br; span.muted { "VLAN " (i.vlan_tag) " on " (i.vlan_parent) } }
+                            }
+                            td.mono { (i.ipv4) }
+                            td.mono { @if i.ipv6 == "track" { "track " (i.track_interface) } @else { (i.ipv6) } }
+                            td { @if i.enabled { span.badge.badge-ok { "enabled" } } @else { span.badge.badge-muted { "disabled" } } }
+                            td.actions {
+                                a.icon-btn href={ "/interfaces/" (i.id) } title="Edit" { (PreEscaped(ICON_EDIT)) }
+                                (post_btn(&format!("/interfaces/{}/delete", i.id), ICON_DELETE, "Delete", "danger",
+                                    Some(&format!("Delete interface {}?", i.label()))))
+                            }
                         }
                     }
-                    let pd = fnum(&f, "pd_length").unwrap_or(999);
-                    if pd > 64 {
-                        e.push("Delegated prefix length must be 0-64.".into());
-                    }
-                    let mtu = fnum(&f, "mtu").unwrap_or(1);
-                    if mtu != 0 && !(576..=9216).contains(&mtu) {
-                        e.push("MTU must be 0 (default) or 576-9216.".into());
-                    }
-                    if !e.is_empty() {
-                        return Err(e);
-                    }
-                    let w = &mut c.interfaces.wan;
-                    w.description = fget(&f, "description");
-                    w.ifname = ifname;
-                    w.ipv4 = ipv4;
-                    w.gateway4 = gw;
-                    w.ipv6 = if fget(&f, "ipv6") == "dhcp6" { "dhcp6".into() } else { "none".into() };
-                    w.mtu = mtu;
-                    w.dhcp_hostname = fget(&f, "dhcp_hostname");
-                    w.dhcp_reject_from = reject;
-                    w.pd_length = pd as u8;
-                    w.ipv6_prefix_only = fon(&f, "ipv6_prefix_only");
-                    w.block_private = fon(&f, "block_private");
-                    w.block_bogons = fon(&f, "block_bogons");
                 }
-                "lan" => {
-                    if ifname == c.interfaces.wan.ifname {
-                        e.push("WAN and LAN can't use the same network port.".into());
-                    }
-                    let addr = fget(&f, "address");
-                    if !is_cidr4(&addr) {
-                        e.push("IPv4 address must look like 192.168.1.1/24.".into());
-                    }
-                    if !e.is_empty() {
-                        return Err(e);
-                    }
-                    let l = &mut c.interfaces.lan;
-                    l.description = fget(&f, "description");
-                    l.ifname = ifname;
-                    l.address = addr;
-                    l.ipv6_track_wan = fon(&f, "ipv6_track_wan");
-                    l.ipv6_prefix_id = fnum(&f, "ipv6_prefix_id").unwrap_or(0);
-                }
-                _ => return Err(vec!["Unknown interface.".into()]),
             }
+        }))
+        form method="post" {
+            (panel("Add Interface", html! {
+                (text_field("Description", "description", "", "e.g. GUEST, IOT, WAN2."))
+                (select_field("Type", "role", "lan", &[("lan", "LAN: an internal network"), ("wan", "WAN: an internet connection")], ""))
+                (select_field("Network port", "device", free.first().map(|i| i.name.as_str()).unwrap_or(""), &as_opts(&devs), ""))
+                (number_field("VLAN tag", "vlan_tag", 0, "1-4094 to make a VLAN on that port; 0 for the port itself."))
+            }))
+            div.form-actions { button.btn.btn-success type="submit" { (PreEscaped(ICON_ADD)) " Add interface" } }
+        }
+        @if !free.is_empty() {
+            p.help { "Ports not used yet: " @for (n, i) in free.iter().enumerate() { @if n > 0 { ", " } span.mono { (i.name) } } "." }
+        }
+    };
+    html(page(&ctx, &["Interfaces", "Assignments"], body))
+}
+
+/// Device name for a port, or a VLAN on it.
+fn vlan_device(port: &str, tag: u16) -> String {
+    let name = format!("{port}.{tag}");
+    if name.len() <= 15 { name } else { format!("vlan{tag}") }
+}
+
+pub async fn iface_add(State(st): State<S>, Extension(s): Extension<Sess>, Form(f): Form<F>) -> Response {
+    let port = fget(&f, "device");
+    let tag = fnum(&f, "vlan_tag").unwrap_or(u32::MAX);
+    let role = if fget(&f, "role") == "wan" { "wan" } else { "lan" };
+    let mut new_id = String::new();
+    let r = st
+        .mutate(|c| {
+            if tag > 4094 {
+                return Err(vec!["VLAN tag must be 0-4094.".into()]);
+            }
+            let id = c.next_opt_id();
+            let mut i = Interface { id: id.clone(), description: fget(&f, "description"), role: role.into(), ..Interface::default() };
+            if i.description.is_empty() {
+                i.description = id.to_uppercase();
+            }
+            if tag > 0 {
+                i.vlan_parent = port.clone();
+                i.vlan_tag = tag as u16;
+                i.device = vlan_device(&port, tag as u16);
+            } else {
+                i.device = port.clone();
+            }
+            if i.is_wan() {
+                i.ipv4 = "dhcp".into();
+                i.block_private = true;
+                i.block_bogons = true;
+            }
+            let mut e = validate_interface(c, &i);
+            if c.active().any(|x| x.device == i.device) {
+                e.push(format!("{} is already assigned to another interface.", i.device));
+            }
+            if !e.is_empty() {
+                return Err(e);
+            }
+            new_id = id;
+            c.interfaces.push(i);
             Ok(())
         })
         .await;
-    let to = format!("/interfaces/{iface}");
+    match r {
+        Ok(()) => back(&st, &s, &format!("/interfaces/{new_id}"), "success", "Interface added. Set its addresses below, then add firewall rules for it: new interfaces block everything until you do."),
+        Err(e) => back(&st, &s, "/interfaces", "danger", e.join("\n")),
+    }
+}
+
+pub async fn iface_delete(State(st): State<S>, Extension(s): Extension<Sess>, Path(id): Path<String>) -> Response {
+    let r = st
+        .mutate(|c| {
+            let Some(i) = c.iface(&id) else { return Err(vec!["That interface no longer exists.".into()]) };
+            if i.is_wan() && c.wans().filter(|w| w.id != id).count() == 0 && i.enabled {
+                return Err(vec!["This is the only WAN interface; it can't be deleted.".into()]);
+            }
+            let refs = c.iface_references(&id);
+            if !refs.is_empty() {
+                return Err(vec![format!("{} is still used by {}. Change or delete those first.", i.label(), refs.join(", "))]);
+            }
+            c.interfaces.retain(|x| x.id != id);
+            Ok(())
+        })
+        .await;
+    match r {
+        Ok(()) => back(&st, &s, "/interfaces", "success", "Interface deleted."),
+        Err(e) => back(&st, &s, "/interfaces", "danger", e.join("\n")),
+    }
+}
+
+fn iface_form(c: &Config, i: &Interface, ifs: &[sysinfo::IfInfo], errs: &[String]) -> Markup {
+    let port = if i.is_vlan() { &i.vlan_parent } else { &i.device };
+    let devs = device_options(port, ifs);
+    let mode4 = match i.ipv4.as_str() {
+        "dhcp" => "dhcp",
+        "none" => "none",
+        _ => "static",
+    };
+    let mode6 = match i.ipv6.as_str() {
+        "dhcp6" | "track" | "none" => i.ipv6.as_str(),
+        _ => "static",
+    };
+    let v4_modes: &[(&str, &str)] =
+        if i.is_wan() { &[("dhcp", "DHCP"), ("static", "Static IPv4"), ("none", "None")] } else { &[("static", "Static IPv4"), ("none", "None")] };
+    let v6_modes: &[(&str, &str)] = if i.is_wan() {
+        &[("dhcp6", "DHCPv6"), ("static", "Static IPv6"), ("none", "None")]
+    } else {
+        &[("track", "Track a WAN interface (use part of its delegated prefix)"), ("static", "Static IPv6"), ("none", "None")]
+    };
+    let trackable = iface_choices(c, |w| w.is_wan() && w.ipv6 == "dhcp6");
+    html! {
+        (errors(errs))
+        form method="post" {
+            (panel("General Configuration", html! {
+                (check_field("Enable", "enabled", i.enabled, "Enable this interface", ""))
+                (text_field("Description", "description", &i.description, ""))
+                div.form-row { span.label { "Identifier" } div.field { span.mono { (i.id) } div.help { "Used in rules, e.g. " span.mono { (i.id) "-net" } " is this interface's subnet." } } }
+                (select_field("Type", "role", &i.role, &[("wan", "WAN: an internet connection"), ("lan", "LAN: an internal network")],
+                    "WAN interfaces get outbound NAT, reserved-network blocking and a default route. Changing the type changes the address choices below after you save."))
+                (select_field("Network port", "device", port, &as_opts(&devs), ""))
+                (number_field("VLAN tag", "vlan_tag", i.vlan_tag, "1-4094 to use a VLAN on that port; 0 for the port itself."))
+                (number_field("MTU", "mtu", i.mtu, "0 = the default."))
+            }))
+            (panel("IPv4", html! {
+                (select_field("IPv4 configuration", "ipv4_mode", mode4, v4_modes, ""))
+                (text_field("IPv4 address", "ipv4_static", if mode4 == "static" { &i.ipv4 } else { "" }, "With prefix length, e.g. 192.168.10.1/24."))
+                @if i.is_wan() {
+                    (text_field("Gateway", "gateway4", &i.gateway4, "For a static address: the upstream router."))
+                    (text_field("DHCP hostname", "dhcp_hostname", &i.dhcp_hostname, "Sent to the ISP's DHCP server. Some ISPs need a specific value."))
+                    (text_field("Reject leases from", "dhcp_reject_from", &i.dhcp_reject_from.join(", "),
+                        "Ignore offers from these DHCP servers, e.g. a modem that hands out a private address while it boots."))
+                }
+            }))
+            (panel("IPv6", html! {
+                (select_field("IPv6 configuration", "ipv6_mode", mode6, v6_modes, ""))
+                (text_field("IPv6 address", "ipv6_static", if mode6 == "static" { &i.ipv6 } else { "" }, "With prefix length, e.g. 2001:db8:1::1/64."))
+                @if i.is_wan() {
+                    (number_field("Delegated prefix length", "pd_length", i.pd_length, "Prefix size to request from the ISP, e.g. 56. 0 = don't request one."))
+                    (check_field("Prefix only", "ipv6_prefix_only", i.ipv6_prefix_only, "Request only a prefix, no address on this interface", ""))
+                } @else {
+                    @if trackable.is_empty() {
+                        div.form-row { span.label { "Track interface" } div.field { span.muted { "No WAN interface uses DHCPv6." } } }
+                    } @else {
+                        (select_field("Track interface", "track_interface", &i.track_interface, &as_opts(&trackable), ""))
+                    }
+                    (number_field("Prefix ID", "track_prefix_id", i.track_prefix_id, "Which /64 of the delegated prefix to use. Give each LAN interface its own."))
+                }
+            }))
+            (panel("Reserved Networks", html! {
+                (check_field("Block private networks", "block_private", i.block_private, "Block traffic from private and CGNAT addresses (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7)", "Usually on for WAN interfaces only."))
+                (check_field("Block bogon networks", "block_bogons", i.block_bogons, "Block traffic from reserved and unassigned address ranges", ""))
+            }))
+            (save_bar("/interfaces"))
+        }
+    }
+}
+
+pub async fn interface(State(st): State<S>, Extension(s): Extension<Sess>, Path(id): Path<String>) -> Response {
+    let ctx = st.ctx(&s).await;
+    let c = st.config().await;
+    let Some(i) = c.iface(&id) else { return not_found() };
+    let ifs = tokio::task::spawn_blocking(sysinfo::interfaces).await.unwrap_or_default();
+    html(page(&ctx, &["Interfaces", &i.label()], iface_form(&c, i, &ifs, &[])))
+}
+
+fn iface_from_form(f: &F, old: &Interface) -> Result<Interface, Vec<String>> {
+    let mut e = vec![];
+    let mut i = old.clone();
+    i.enabled = fon(f, "enabled");
+    i.description = fget(f, "description");
+    i.role = if fget(f, "role") == "wan" { "wan".into() } else { "lan".into() };
+    let port = fget(f, "device");
+    let tag = fnum(f, "vlan_tag").unwrap_or(u32::MAX);
+    if tag > 4094 {
+        e.push("VLAN tag must be 0-4094.".into());
+    } else if tag > 0 {
+        i.vlan_parent = port.clone();
+        i.vlan_tag = tag as u16;
+        i.device = vlan_device(&port, tag as u16);
+    } else {
+        i.vlan_parent.clear();
+        i.vlan_tag = 0;
+        i.device = port;
+    }
+    i.mtu = fnum(f, "mtu").unwrap_or(1);
+    // The form showed the choices for the old type; a type change falls back to sensible values.
+    i.ipv4 = match fget(f, "ipv4_mode").as_str() {
+        "static" => fget(f, "ipv4_static"),
+        "dhcp" if i.is_wan() => "dhcp".into(),
+        "none" => "none".into(),
+        _ if i.is_wan() => "dhcp".into(),
+        _ => "none".into(),
+    };
+    if old.is_wan() {
+        i.gateway4 = fget(f, "gateway4");
+        i.dhcp_hostname = fget(f, "dhcp_hostname");
+        i.dhcp_reject_from = flist(f, "dhcp_reject_from");
+        i.pd_length = fnum(f, "pd_length").unwrap_or(999).min(255) as u8;
+        i.ipv6_prefix_only = fon(f, "ipv6_prefix_only");
+    } else {
+        i.track_interface = fget(f, "track_interface");
+        i.track_prefix_id = fnum(f, "track_prefix_id").unwrap_or(0);
+    }
+    i.ipv6 = match (fget(f, "ipv6_mode").as_str(), i.is_wan()) {
+        ("static", _) => fget(f, "ipv6_static"),
+        ("dhcp6", true) => "dhcp6".into(),
+        ("track", false) if !i.track_interface.is_empty() => "track".into(),
+        _ => "none".into(),
+    };
+    i.block_private = fon(f, "block_private");
+    i.block_bogons = fon(f, "block_bogons");
+    if i.ipv4 != "dhcp" && i.ipv4 != "none" && !is_cidr4(&i.ipv4) {
+        e.push("IPv4 address must include the prefix length, e.g. 192.168.10.1/24.".into());
+    }
+    if e.is_empty() { Ok(i) } else { Err(e) }
+}
+
+pub async fn interface_save(State(st): State<S>, Extension(s): Extension<Sess>, Path(id): Path<String>, Form(f): Form<F>) -> Response {
+    let mut shown: Option<Interface> = None;
+    let r = st
+        .mutate(|c| {
+            let old = c.iface(&id).cloned().ok_or(vec!["That interface no longer exists.".to_string()])?;
+            let i = iface_from_form(&f, &old)?;
+            shown = Some(i.clone());
+            let mut e = if i.enabled { validate_interface(c, &i) } else { vec![] };
+            if i.enabled && c.active().any(|x| x.id != i.id && x.device == i.device) {
+                e.push(format!("{} is already assigned to another interface.", i.device));
+            }
+            if !i.is_wan() && old.is_wan() && !c.wans().any(|w| w.id != i.id) {
+                e.push("This is the only WAN interface; it can't become a LAN interface.".into());
+            }
+            if !i.enabled && old.enabled && old.is_wan() && !c.wans().any(|w| w.id != i.id) {
+                e.push("This is the only WAN interface; it can't be disabled.".into());
+            }
+            if i.is_wan() && !old.is_wan() {
+                let n = c.dhcp4.iter().filter(|d| d.interface == id && d.enabled).count();
+                if n > 0 {
+                    e.push("Turn off this interface's DHCP server before making it a WAN interface.".into());
+                }
+            }
+            if !i.is_wan() && old.is_wan() && c.nat.port_forwards.iter().any(|p| p.interface == id) {
+                e.push("Port forwards use this interface; move or delete them before making it a LAN interface.".into());
+            }
+            if !e.is_empty() {
+                return Err(e);
+            }
+            *c.iface_mut(&id).unwrap() = i;
+            Ok(())
+        })
+        .await;
+    let to = format!("/interfaces/{id}");
     match r {
         Ok(()) => back(&st, &s, &to, "success", "Saved."),
         Err(e) => {
             let ctx = st.ctx(&s).await;
             let c = st.config().await;
-            let form = if iface == "wan" { wan_form(&c, &e) } else { lan_form(&c, &e) };
-            html(page(&ctx, &["Interfaces", &iface.to_uppercase()], form))
+            let Some(old) = c.iface(&id) else { return not_found() };
+            let i = shown.unwrap_or_else(|| old.clone());
+            let ifs = tokio::task::spawn_blocking(sysinfo::interfaces).await.unwrap_or_default();
+            html(page(&ctx, &["Interfaces", &old.label()], iface_form(&c, &i, &ifs, &e)))
         }
     }
 }

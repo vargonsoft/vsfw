@@ -6,19 +6,18 @@ use crate::model::*;
 use std::fmt::Write;
 
 pub fn generate(c: &Config) -> String {
-    let lan = &c.interfaces.lan;
-    let ifn = &lan.ifname;
     let domain = &c.system.domain;
-    let d4 = &c.dhcp4;
-    let d6 = &c.dhcp6;
     let dns = &c.dns;
+    let lans: Vec<&Interface> = c.lans().collect();
     let mut o = String::new();
     macro_rules! l { ($($t:tt)*) => {{ let _ = writeln!(o, $($t)*); }} }
 
     l!("# {HEADER}");
     l!("");
-    l!("# ---- Where to listen");
-    l!("interface={ifn}");
+    l!("# ---- Where to listen: every LAN interface, and the firewall itself");
+    for i in &lans {
+        l!("interface={}", i.device);
+    }
     l!("interface=lo");
     l!("bind-dynamic");
     l!("");
@@ -79,43 +78,51 @@ pub fn generate(c: &Config) -> String {
     }
     l!("");
 
-    if d4.enabled {
+    let pools: Vec<(&Interface, &Dhcp4)> =
+        lans.iter().filter_map(|i| c.dhcp4_for(&i.id).filter(|d| d.enabled).map(|d| (*i, d))).collect();
+    if !pools.is_empty() {
         l!("# ---- DHCP (IPv4)");
         l!("dhcp-authoritative");
         l!("dhcp-leasefile=/var/lib/misc/vsfw-dnsmasq.leases");
-        let mask = parse_cidr4(&lan.address).map(|(_, len)| netmask4(len).to_string()).unwrap_or_default();
-        l!("dhcp-range={},{},{},{}", d4.range_start, d4.range_end, mask, lease(d4.lease_secs));
-        if !d4.dns_servers.is_empty() {
-            l!("dhcp-option=option:dns-server,{}", d4.dns_servers.join(","));
-        }
-        if !d4.domain.is_empty() && d4.domain != *domain {
-            l!("dhcp-option=option:domain-name,{}", d4.domain);
-        }
-        if !d4.domain_search.is_empty() {
-            l!("dhcp-option=option:domain-search,{}", d4.domain_search.join(","));
-        }
-        if !d4.pxe_server.is_empty() {
-            l!("");
-            l!("# Network boot (PXE): boot file by client architecture");
+        if pools.iter().any(|(_, d)| d.pxe_enabled && !d.pxe_server.is_empty()) {
+            l!("# Network boot (PXE): client architecture");
             l!("dhcp-match=set:bios,option:client-arch,0");
             l!("dhcp-match=set:efi32,option:client-arch,6");
             l!("dhcp-match=set:efi64,option:client-arch,7");
             l!("dhcp-match=set:efi64,option:client-arch,9");
             l!("dhcp-match=set:arm64,option:client-arch,11");
+        }
+    }
+    for (i, d4) in &pools {
+        let id = &i.id;
+        l!("");
+        l!("# {} ({})", i.label(), i.device);
+        let mask = parse_cidr4(&i.ipv4).map(|(_, len)| netmask4(len).to_string()).unwrap_or_default();
+        l!("dhcp-range=set:{id},{},{},{},{}", d4.range_start, d4.range_end, mask, lease(d4.lease_secs));
+        if !d4.dns_servers.is_empty() {
+            l!("dhcp-option=tag:{id},option:dns-server,{}", d4.dns_servers.join(","));
+        }
+        if !d4.domain.is_empty() && d4.domain != *domain {
+            l!("dhcp-option=tag:{id},option:domain-name,{}", d4.domain);
+        }
+        if !d4.domain_search.is_empty() {
+            l!("dhcp-option=tag:{id},option:domain-search,{}", d4.domain_search.join(","));
+        }
+        if d4.pxe_enabled && !d4.pxe_server.is_empty() {
             for (tag, file) in [("bios", &d4.pxe_bios), ("efi32", &d4.pxe_uefi32), ("efi64", &d4.pxe_uefi64), ("arm64", &d4.pxe_arm64)] {
                 if !file.is_empty() {
-                    l!("dhcp-boot=tag:{tag},{file},,{}", d4.pxe_server);
+                    l!("dhcp-boot=tag:{id},tag:{tag},{file},,{}", d4.pxe_server);
                 }
             }
         }
         if !d4.static_maps.is_empty() {
-            l!("");
             l!("# Static mappings");
         }
-        for (i, s) in d4.static_maps.iter().enumerate() {
+        for (n, s) in d4.static_maps.iter().enumerate() {
+            let tag = format!("{id}_h{n}");
             let mut parts = vec![s.mac.clone()];
             if !s.dns_servers.is_empty() {
-                parts.push(format!("set:host{i}"));
+                parts.push(format!("set:{tag}"));
             }
             if !s.ip.is_empty() {
                 parts.push(s.ip.clone());
@@ -131,48 +138,60 @@ pub fn generate(c: &Config) -> String {
             }
             l!("dhcp-host={}", parts.join(","));
             if !s.dns_servers.is_empty() {
-                l!("dhcp-option=tag:host{i},option:dns-server,{}", s.dns_servers.join(","));
+                l!("dhcp-option=tag:{tag},option:dns-server,{}", s.dns_servers.join(","));
             }
             // pfSense registered static mappings in DNS even while the device was offline.
             if dns.enabled && dns.register_dhcp && is_hostname(&s.hostname) && !s.ip.is_empty() && !domain.is_empty() {
                 l!("host-record={}.{domain},{},{}", s.hostname, s.hostname, s.ip);
             }
         }
+    }
+    if !pools.is_empty() {
         l!("");
     }
 
-    let track = lan.ipv6_track_wan && c.interfaces.wan.ipv6 == "dhcp6" && c.interfaces.wan.pd_length > 0;
     l!("# ---- IPv6: router advertisements and DHCPv6");
-    if !track {
-        l!("# LAN has no IPv6 prefix (not tracking the WAN), so none of this is used.");
-    } else if d6.ra_mode == "disabled" {
-        l!("# Router advertisements disabled.");
+    let v6: Vec<&Interface> = lans.iter().copied().filter(|i| c.has_ipv6_prefix(i)).collect();
+    if v6.is_empty() {
+        l!("# No LAN interface has an IPv6 prefix, so none of this is used.");
     } else {
         l!("enable-ra");
-        let ctor = format!("constructor:{ifn}");
+    }
+    let off = Dhcp6::default();
+    for i in v6 {
+        let d6 = c.dhcp6_for(&i.id).unwrap_or(&off);
+        let id6 = format!("{}6", i.id);
+        l!("");
+        l!("# {} ({})", i.label(), i.device);
+        if d6.ra_mode == "disabled" {
+            l!("# Router advertisements disabled.");
+            continue;
+        }
+        // The prefix is taken from the interface's own address, so it follows a tracked prefix.
+        let ctor = format!(",constructor:{}", i.device);
         let lt = lease(d6.lease_secs);
         let mode = if d6.enabled { d6.ra_mode.as_str() } else { "slaac" };
         match mode {
             "assisted" => {
                 l!("# Assisted: SLAAC and DHCPv6 addresses");
-                l!("dhcp-range={},{},{ctor},slaac,64,{lt}", d6.range_start, d6.range_end);
+                l!("dhcp-range=set:{id6},{},{}{ctor},slaac,64,{lt}", d6.range_start, d6.range_end);
             }
             "managed" => {
                 l!("# Managed: DHCPv6 addresses only");
-                l!("dhcp-range={},{},{ctor},64,{lt}", d6.range_start, d6.range_end);
+                l!("dhcp-range=set:{id6},{},{}{ctor},64,{lt}", d6.range_start, d6.range_end);
             }
             "stateless" => {
                 l!("# Stateless: SLAAC, DHCPv6 for DNS information only");
-                l!("dhcp-range=::,{ctor},ra-stateless,64,{lt}");
+                l!("dhcp-range=set:{id6},::{ctor},ra-stateless,64,{lt}");
             }
             _ => {
                 l!("# SLAAC only");
-                l!("dhcp-range=::,{ctor},ra-only,64,{lt}");
+                l!("dhcp-range=set:{id6},::{ctor},ra-only,64,{lt}");
             }
         }
         if d6.enabled && !d6.dns_servers.is_empty() {
             let v: Vec<String> = d6.dns_servers.iter().map(|s| format!("[{s}]")).collect();
-            l!("dhcp-option=option6:dns-server,{}", v.join(","));
+            l!("dhcp-option=tag:{id6},option6:dns-server,{}", v.join(","));
         }
         if d6.enabled && matches!(mode, "assisted" | "managed") {
             for s in &d6.static_maps {
@@ -224,24 +243,37 @@ mod tests {
     #[test]
     fn dhcp_and_dns() {
         let s = generate(&sample());
-        assert!(s.contains("interface=ens19"));
+        assert!(s.contains("interface=ens19\ninterface=ens19.10\ninterface=lo"));
         assert!(s.contains("server=9.9.9.9"));
         assert!(s.contains("rebind-domain-ok=/plex.direct/"));
-        assert!(s.contains("dhcp-range=10.20.30.100,10.20.30.200,255.255.255.0,86400"));
+        assert!(s.contains("dhcp-range=set:lan,10.20.30.100,10.20.30.200,255.255.255.0,86400"));
+        assert!(s.contains("dhcp-range=set:opt1,10.40.0.100,10.40.0.200,255.255.255.0,7200"));
+        assert!(s.contains("dhcp-option=tag:lan,option:dns-server,10.20.30.1,10.20.30.53"));
         assert!(s.contains("# Storage\ndhcp-host=aa:bb:cc:00:00:01,10.20.30.10,nas\n"));
-        assert!(s.contains("dhcp-host=aa:bb:cc:00:00:02,set:host1,10.20.30.53,dns,3600"));
-        assert!(s.contains("dhcp-option=tag:host1,option:dns-server,1.1.1.1"));
-        assert!(s.contains("dhcp-boot=tag:efi64,boot.efi,,10.20.30.5"));
+        assert!(s.contains("dhcp-host=aa:bb:cc:00:00:02,set:lan_h1,10.20.30.53,dns,3600"));
+        assert!(s.contains("dhcp-option=tag:lan_h1,option:dns-server,1.1.1.1"));
+        assert!(s.contains("dhcp-boot=tag:lan,tag:efi64,boot.efi,,10.20.30.5"));
         assert!(s.contains("host-record=firewall.example.test,firewall,10.20.30.1"));
     }
 
     #[test]
-    fn ipv6_assisted() {
+    fn ipv6_per_interface() {
         let s = generate(&sample());
         assert!(s.contains("enable-ra"));
-        assert!(s.contains("dhcp-range=::1000,::2000,constructor:ens19,slaac,64,"));
+        assert!(s.contains("dhcp-range=set:lan6,::1000,::2000,constructor:ens19,slaac,64,"));
         assert!(s.contains("dhcp-host=id:00:02:00:00:ab:11:00:11:22:33:44:55:66:77,[::53],dns"));
-        assert!(s.contains("dhcp-option=option6:dns-server,[fe80::53]"));
+        assert!(s.contains("dhcp-option=tag:lan6,option6:dns-server,[fe80::53]"));
+        // The guest VLAN tracks too, with no DHCPv6 server: SLAAC.
+        assert!(s.contains("dhcp-range=set:opt16,::,constructor:ens19.10,ra-only,64,"));
+    }
+
+    #[test]
+    fn pxe_off_means_no_boot_options() {
+        let mut c = sample();
+        c.dhcp4[0].pxe_enabled = false;
+        let s = generate(&c);
+        assert!(!s.contains("dhcp-boot"));
+        assert!(!s.contains("client-arch"));
     }
 
     #[test]
@@ -250,6 +282,6 @@ mod tests {
         c.dns.enabled = false;
         let s = generate(&c);
         assert!(s.contains("port=0"));
-        assert!(s.contains("dhcp-range=10.20.30.100"));
+        assert!(s.contains("dhcp-range=set:lan,10.20.30.100"));
     }
 }

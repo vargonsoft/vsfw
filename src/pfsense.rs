@@ -29,8 +29,26 @@ pub struct Note {
 
 #[derive(Debug, Clone, Default)]
 pub struct ImportOptions {
-    pub wan_ifname: Option<String>,
-    pub lan_ifname: Option<String>,
+    /// pfSense network card → Linux device, e.g. ("vtnet0", "ens19").
+    /// VLANs follow their parent card.
+    pub nic_map: Vec<(String, String)>,
+}
+
+impl ImportOptions {
+    fn device(&self, pf: &str) -> Option<&str> {
+        self.nic_map.iter().find(|(a, _)| a == pf).map(|(_, b)| b.as_str())
+    }
+}
+
+/// A network card the pfSense config uses, so the user can say which Linux
+/// device takes its place.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct PfNic {
+    pub name: String,
+    /// Interfaces on it, e.g. "WAN", "GUEST (VLAN 10)".
+    pub used_by: Vec<String>,
+    /// Their pfSense ids, e.g. "wan", "opt1".
+    pub ids: Vec<String>,
 }
 
 struct Notes(Vec<Note>);
@@ -127,11 +145,18 @@ pub fn import(xml: &str, opts: &ImportOptions) -> Result<(Config, Vec<Note>)> {
     }
     let mut n = Notes(vec![]);
     let mut c = Config::default();
+    // Start empty: everything below comes from the pfSense config.
+    c.interfaces.clear();
+    c.rules.clear();
+    c.dhcp4.clear();
+    c.dhcp6.clear();
+    c.dns.enabled = false;
 
     n.info("General", format!("pfSense configuration version {}.", text(root, "version")));
 
     import_system(root, &mut c, &mut n);
     import_interfaces(root, &mut c, &mut n, opts);
+    import_aliases(root, &mut c, &mut n);
     let assoc = import_filter(root, &mut c, &mut n);
     import_nat(root, &mut c, &mut n, &assoc);
     import_dhcp4(root, &mut c, &mut n);
@@ -205,149 +230,334 @@ fn import_system(root: Node, c: &mut Config, n: &mut Notes) {
     }
 }
 
-fn import_interfaces(root: Node, c: &mut Config, n: &mut Notes, opts: &ImportOptions) {
-    let Some(ifs) = child(root, "interfaces") else { return };
+/// Kinds of pfSense interfaces that aren't a network card or VLAN.
+const VIRTUAL_PREFIXES: [&str; 13] =
+    ["ppp", "pppoe", "pptp", "l2tp", "ovpn", "ipsec", "gif", "gre", "lagg", "bridge", "wg", "tun", "enc"];
+
+fn is_virtual(pf_if: &str) -> bool {
+    VIRTUAL_PREFIXES.iter().any(|p| pf_if.starts_with(p))
+}
+
+/// (parent card, tag) if this pfSense interface name is a VLAN.
+fn vlan_of(root: Node, pf_if: &str) -> Option<(String, u16)> {
+    if let Some(v) = path(root, "vlans").and_then(|vs| kids(vs, "vlan").into_iter().find(|v| text(*v, "vlanif") == pf_if)) {
+        return Some((text(v, "if"), text(v, "tag").parse().ok()?));
+    }
+    let (parent, tag) = pf_if.rsplit_once('.')?;
+    Some((parent.to_string(), tag.parse().ok()?))
+}
+
+/// The network cards a pfSense config uses, with the interfaces on each.
+pub fn nics(xml: &str) -> Result<Vec<PfNic>> {
+    let doc = Document::parse_with_options(xml, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() })?;
+    let root = doc.root_element();
+    if !root.has_tag_name("pfsense") {
+        bail!("This isn't a pfSense configuration.");
+    }
+    let mut out: Vec<PfNic> = vec![];
+    let Some(ifs) = child(root, "interfaces") else { return Ok(out) };
     for i in ifs.children().filter(|x| x.is_element()) {
-        let tag = i.tag_name().name();
-        if tag != "wan" && tag != "lan" {
-            n.skip("Interfaces", format!("Interface '{}' ({}) isn't supported yet; only WAN and LAN are.", tag, text(i, "descr")));
+        let pf_if = text(i, "if");
+        if pf_if.is_empty() || is_virtual(&pf_if) {
+            continue;
+        }
+        let id = i.tag_name().name();
+        let mut label = or(text(i, "descr"), &id.to_uppercase());
+        let card = match vlan_of(root, &pf_if) {
+            Some((parent, tag)) => {
+                label = format!("{label} (VLAN {tag})");
+                parent
+            }
+            None => pf_if,
+        };
+        match out.iter_mut().find(|x| x.name == card) {
+            Some(x) => {
+                x.used_by.push(label);
+                x.ids.push(id.to_string());
+            }
+            None => out.push(PfNic { name: card, used_by: vec![label], ids: vec![id.to_string()] }),
         }
     }
+    Ok(out)
+}
 
-    if let Some(w) = child(ifs, "wan") {
-        let pf_if = text(w, "if");
-        let wan = &mut c.interfaces.wan;
-        wan.description = or(text(w, "descr"), "WAN");
-        wan.ifname = match &opts.wan_ifname {
-            Some(x) => x.clone(),
+fn import_interfaces(root: Node, c: &mut Config, n: &mut Notes, opts: &ImportOptions) {
+    let Some(ifs) = child(root, "interfaces") else { return };
+    let mut unmapped: Vec<String> = vec![];
+    for x in ifs.children().filter(|x| x.is_element()) {
+        let id = x.tag_name().name().to_string();
+        let pf_if = text(x, "if");
+        let label = or(text(x, "descr"), &id.to_uppercase());
+        if !is_iface_id(&id) {
+            n.skip("Interfaces", format!("Interface '{id}' ({label}) has a name vsfw can't use; not imported."));
+            continue;
+        }
+        if is_virtual(&pf_if) {
+            let what = if pf_if.starts_with("ovpn") {
+                "OpenVPN".to_string()
+            } else if pf_if.starts_with("ppp") || pf_if.starts_with("pptp") || pf_if.starts_with("l2tp") {
+                "PPPoE/PPP".to_string()
+            } else {
+                format!("'{pf_if}'")
+            };
+            n.skip("Interfaces", format!("{label} ({id}) is a {what} interface, which isn't supported yet; not imported."));
+            continue;
+        }
+        let ipaddr = text(x, "ipaddr");
+        if matches!(ipaddr.as_str(), "pppoe" | "pptp" | "l2tp" | "ppp") {
+            n.skip("Interfaces", format!("{label} ({id}) uses {ipaddr}, which isn't supported yet; not imported."));
+            continue;
+        }
+
+        let mut i = Interface { id: id.clone(), description: label.clone(), enabled: has(x, "enable"), ..Interface::default() };
+        let gateway = text(x, "gateway");
+        i.role = if id == "wan" || ipaddr == "dhcp" || !gateway.is_empty() { "wan" } else { "lan" }.into();
+
+        // Device: map the pfSense card to a Linux device; VLANs ride on their parent.
+        let map = |card: &str, unmapped: &mut Vec<String>| match opts.device(card) {
+            Some(d) => d.to_string(),
             None => {
-                n.warn("Interfaces", format!("WAN was '{pf_if}' on pfSense. Linux names it differently; pick the WAN interface before applying."));
-                pf_if.clone()
+                if !unmapped.iter().any(|u| u == card) {
+                    unmapped.push(card.to_string());
+                }
+                card.to_string()
             }
         };
-        let ip = text(w, "ipaddr");
-        match ip.as_str() {
-            "dhcp" => wan.ipv4 = "dhcp".into(),
-            "" => {}
-            x if is_ipv4(x) => {
-                wan.ipv4 = format!("{}/{}", x, text(w, "subnet"));
-                let gwname = text(w, "gateway");
-                wan.gateway4 = gateway_addr(root, &gwname).unwrap_or_default();
+        match vlan_of(root, &pf_if) {
+            Some((parent, tag)) => {
+                let pdev = map(&parent, &mut unmapped);
+                i.vlan_parent = pdev.clone();
+                i.vlan_tag = tag;
+                let name = format!("{pdev}.{tag}");
+                i.device = if name.len() <= 15 { name } else { format!("vlan{tag}") };
             }
-            other => n.skip("Interfaces", format!("WAN type '{other}' (e.g. PPPoE) isn't supported yet.")),
+            None => i.device = map(&pf_if, &mut unmapped),
         }
-        wan.dhcp_hostname = text(w, "dhcphostname");
-        wan.dhcp_reject_from = split_list(&text(w, "dhcprejectfrom"));
-        if !wan.dhcp_reject_from.is_empty() {
-            n.info("Interfaces", format!("WAN ignores DHCP offers from {}.", wan.dhcp_reject_from.join(", ")));
+
+        match ipaddr.as_str() {
+            "dhcp" => i.ipv4 = "dhcp".into(),
+            "" | "none" => i.ipv4 = "none".into(),
+            a if is_ipv4(a) => {
+                i.ipv4 = format!("{a}/{}", text(x, "subnet"));
+                if !gateway.is_empty() {
+                    match gateway_addr(root, &gateway) {
+                        Some(g) => i.gateway4 = g,
+                        None => n.warn("Interfaces", format!("{label}: gateway '{gateway}' has no IPv4 address; set it on the interface page.")),
+                    }
+                }
+            }
+            other => n.warn("Interfaces", format!("{label}: IPv4 type '{other}' isn't supported; IPv4 is off.")),
         }
-        let mods = text(w, "adv_dhcp_option_modifiers");
+        i.dhcp_hostname = text(x, "dhcphostname");
+        i.dhcp_reject_from = split_list(&text(x, "dhcprejectfrom"));
+        if !i.dhcp_reject_from.is_empty() {
+            n.info("Interfaces", format!("{label} ignores DHCP offers from {}.", i.dhcp_reject_from.join(", ")));
+        }
+        let mods = text(x, "adv_dhcp_option_modifiers");
         if !mods.is_empty() {
-            n.skip(
-                "Interfaces",
-                format!("Advanced DHCP client tweak '{mods}' is for FreeBSD's dhclient; systemd-networkd doesn't need it."),
-            );
+            n.skip("Interfaces", format!("{label}: DHCP client tweak '{mods}' is for FreeBSD's dhclient; systemd-networkd doesn't need it."));
         }
-        match text(w, "ipaddrv6").as_str() {
-            "dhcp6" => {
-                wan.ipv6 = "dhcp6".into();
-                let len = text(w, "dhcp6-ia-pd-len");
-                wan.pd_length = match len.as_str() {
+
+        let v6 = text(x, "ipaddrv6");
+        match v6.as_str() {
+            "dhcp6" if i.is_wan() => {
+                i.ipv6 = "dhcp6".into();
+                i.pd_length = match text(x, "dhcp6-ia-pd-len").as_str() {
                     "none" => 0,
                     s => 64u8.saturating_sub(s.parse().unwrap_or(0)),
                 };
-                if has(w, "dhcp6prefixonly") {
-                    wan.ipv6_prefix_only = true;
-                    n.info("Interfaces", "WAN requests only a delegated prefix, no WAN address.");
+                if has(x, "dhcp6prefixonly") {
+                    i.ipv6_prefix_only = true;
+                    n.info("Interfaces", format!("{label} requests only a delegated IPv6 prefix, no address of its own."));
                 }
             }
-            "" | "none" => wan.ipv6 = "none".into(),
-            other => {
-                wan.ipv6 = "none".into();
-                n.skip("Interfaces", format!("WAN IPv6 type '{other}' isn't supported yet; IPv6 on WAN is off."));
+            "track6" if !i.is_wan() => {
+                i.ipv6 = "track".into();
+                i.track_interface = text(x, "track6-interface");
+                i.track_prefix_id = text(x, "track6-prefix-id").parse().unwrap_or(0);
             }
+            "" | "none" => {}
+            a if is_ipv6(a) => i.ipv6 = format!("{a}/{}", or(text(x, "subnetv6"), "64")),
+            other => n.skip("Interfaces", format!("{label}: IPv6 type '{other}' isn't supported yet; IPv6 is off.")),
         }
-        wan.block_private = has(w, "blockpriv");
-        wan.block_bogons = has(w, "blockbogons");
-        wan.mtu = text(w, "mtu").parse().unwrap_or(0);
-        if !text(w, "spoofmac").is_empty() {
-            n.skip("Interfaces", "WAN MAC address spoofing isn't imported.");
+        i.block_private = has(x, "blockpriv");
+        i.block_bogons = has(x, "blockbogons");
+        i.mtu = text(x, "mtu").parse().unwrap_or(0);
+        if !text(x, "spoofmac").is_empty() {
+            n.skip("Interfaces", format!("{label}: MAC address spoofing isn't imported."));
         }
+
+        let mut desc = format!("{label} ({id}) imported as {}", if i.is_wan() { "WAN" } else { "LAN" });
+        if i.is_vlan() {
+            desc += &format!(", VLAN {} on {}", i.vlan_tag, i.vlan_parent);
+        }
+        desc += &format!(", device {}", i.device);
+        if i.ipv4 != "none" {
+            desc += &format!(", IPv4 {}", i.ipv4);
+        }
+        if !i.enabled {
+            desc += ". It's disabled, as it was on pfSense";
+        }
+        n.info("Interfaces", desc + ".");
+        c.interfaces.push(i);
     }
 
-    if let Some(l) = child(ifs, "lan") {
-        let pf_if = text(l, "if");
-        let lan = &mut c.interfaces.lan;
-        lan.description = or(text(l, "descr"), "LAN");
-        lan.ifname = match &opts.lan_ifname {
-            Some(x) => x.clone(),
-            None => {
-                n.warn("Interfaces", format!("LAN was '{pf_if}' on pfSense. Pick the LAN interface before applying."));
-                pf_if.clone()
-            }
-        };
-        let ip = text(l, "ipaddr");
-        if is_ipv4(&ip) {
-            lan.address = format!("{}/{}", ip, text(l, "subnet"));
-        } else {
-            n.warn("Interfaces", format!("LAN IPv4 type '{ip}' isn't supported; set a static LAN address."));
+    // Tracking must point at an imported WAN that uses DHCPv6.
+    let wans6: Vec<String> = c.interfaces.iter().filter(|w| w.is_wan() && w.ipv6 == "dhcp6").map(|w| w.id.clone()).collect();
+    for i in c.interfaces.iter_mut().filter(|i| i.ipv6 == "track") {
+        if !wans6.contains(&i.track_interface) {
+            n.warn("Interfaces", format!("{} tracked '{}', which has no DHCPv6 here; IPv6 is off on it.", i.label(), i.track_interface));
+            i.ipv6 = "none".into();
         }
-        match text(l, "ipaddrv6").as_str() {
-            "track6" => {
-                lan.ipv6_track_wan = true;
-                lan.ipv6_prefix_id = text(l, "track6-prefix-id").parse().unwrap_or(0);
-            }
-            "" | "none" => lan.ipv6_track_wan = false,
-            other => {
-                lan.ipv6_track_wan = false;
-                n.skip("Interfaces", format!("LAN IPv6 type '{other}' isn't supported yet."));
-            }
-        }
+    }
+    for card in unmapped {
+        n.warn("Interfaces", format!("Network card '{card}' isn't mapped to a Linux device; choose one on the interface pages before applying."));
+    }
+    let wans: Vec<String> = c.interfaces.iter().filter(|i| i.enabled && i.is_wan()).map(|i| i.label()).collect();
+    if wans.len() > 1 {
+        n.warn(
+            "Interfaces",
+            format!(
+                "{} WAN interfaces ({}). {} carries the default route and the others are backups by route priority only; gateway monitoring, failover groups and load balancing aren't supported yet.",
+                wans.len(),
+                wans.join(", "),
+                wans[0]
+            ),
+        );
+    }
+    if wans.is_empty() {
+        n.warn("Interfaces", "No enabled WAN interface was found.");
     }
 }
 
 fn gateway_addr(root: Node, name: &str) -> Option<String> {
     let gws = child(root, "gateways")?;
-    kids(gws, "gateway_item")
-        .into_iter()
-        .find(|g| text(*g, "name") == name)
-        .map(|g| text(g, "gateway"))
-        .filter(|g| is_ipv4(g))
+    kids(gws, "gateway_item").into_iter().find(|g| text(*g, "name") == name).map(|g| text(g, "gateway")).filter(|g| is_ipv4(g))
 }
 
-/// Convert a pfSense <source>/<destination> into (address spec, port).
-fn conv_endpoint(e: Option<Node>) -> Result<(String, String), String> {
+fn import_aliases(root: Node, c: &mut Config, n: &mut Notes) {
+    let Some(al) = child(root, "aliases") else { return };
+    for x in kids(al, "alias") {
+        let name = text(x, "name");
+        let ty = text(x, "type");
+        let kind = match ty.as_str() {
+            "host" | "network" | "port" => ty.clone(),
+            t if t.starts_with("url") => {
+                n.skip("Aliases", format!("Alias {name} downloads its list from a URL, which isn't supported yet; not imported."));
+                continue;
+            }
+            other => {
+                n.skip("Aliases", format!("Alias {name} has type '{other}', which isn't supported; not imported."));
+                continue;
+            }
+        };
+        if !is_alias_name(&name) {
+            n.skip("Aliases", format!("Alias '{name}' has a name vsfw can't use; not imported."));
+            continue;
+        }
+        let mut entries = vec![];
+        for e in text(x, "address").split_whitespace() {
+            let e = if kind == "port" { e.replace(':', "-") } else { e.to_string() };
+            let ok = if kind == "port" { is_port_spec(&e) && !e.is_empty() } else { is_ip_or_net(&e) };
+            // Names of other aliases are checked once they're all read.
+            if ok || is_alias_name(&e) {
+                entries.push(e);
+            } else {
+                n.warn("Aliases", format!("Alias {name}: entry '{e}' (a hostname or address range) isn't supported yet; left out."));
+            }
+        }
+        c.aliases.push(Alias { name, kind, entries, description: text(x, "descr") });
+    }
+    // Drop references to aliases that don't exist or are the wrong kind, then
+    // aliases left empty, until nothing changes.
+    loop {
+        let snapshot = c.clone();
+        let mut changed = false;
+        for a in &mut c.aliases {
+            let before = a.entries.len();
+            let kind = a.kind.clone();
+            let name = a.name.clone();
+            a.entries.retain(|e| {
+                let plain = if kind == "port" { is_port_spec(e) } else { is_ip_or_net(e) };
+                if plain {
+                    return true;
+                }
+                let keep = snapshot.alias(e).is_some_and(|o| (o.kind == "port") == (kind == "port"));
+                if !keep {
+                    n.warn("Aliases", format!("Alias {name}: entry '{e}' isn't an address or an imported alias; left out."));
+                }
+                keep
+            });
+            changed |= a.entries.len() != before;
+        }
+        let before = c.aliases.len();
+        c.aliases.retain(|a| {
+            if a.entries.is_empty() {
+                n.skip("Aliases", format!("Alias {} has nothing left that vsfw supports; not imported.", a.name));
+            }
+            !a.entries.is_empty()
+        });
+        changed |= c.aliases.len() != before;
+        if !changed {
+            break;
+        }
+    }
+    for a in c.aliases.clone() {
+        if let Err(e) = c.expand_alias(&a.name) {
+            n.skip("Aliases", format!("Alias {} {e}; not imported.", a.name));
+            c.aliases.retain(|x| x.name != a.name);
+        }
+    }
+    if !c.aliases.is_empty() {
+        n.info("Aliases", format!("{} aliases imported.", c.aliases.len()));
+    }
+}
+
+/// Convert a pfSense <source>/<destination> into (address spec, port spec).
+fn conv_endpoint(e: Option<Node>, c: &Config) -> Result<(String, String), String> {
     let Some(e) = e else { return Ok(("any".into(), String::new())) };
     if has(e, "not") {
         return Err("uses a negated ('not') address".into());
     }
-    let port = text(e, "port").replace(':', "-");
-    if !port.is_empty() && !is_port_spec(&port) {
-        return Err(format!("uses port alias '{port}'"));
-    }
+    let port = conv_port(&text(e, "port"), c)?;
     if has(e, "any") {
         return Ok(("any".into(), port));
     }
     let net = text(e, "network");
     if !net.is_empty() {
-        let spec = match net.as_str() {
-            "lan" => "lan-net",
-            "wan" => "wan-net",
-            "lanip" => "lan-address",
-            "wanip" => "wan-address",
-            "(self)" => "self",
-            other => return Err(format!("uses network '{other}', which isn't supported")),
-        };
-        return Ok((spec.into(), port));
+        if net == "(self)" {
+            return Ok(("self".into(), port));
+        }
+        if c.iface(&net).is_some() {
+            return Ok((format!("{net}-net"), port));
+        }
+        if let Some(id) = net.strip_suffix("ip").filter(|id| c.iface(id).is_some()) {
+            return Ok((format!("{id}-address"), port));
+        }
+        return Err(format!("uses the network of '{net}', which isn't imported"));
     }
     let addr = text(e, "address");
+    if addr.is_empty() {
+        return Ok(("any".into(), port));
+    }
     if is_ip_or_net(&addr) {
         return Ok((addr, port));
     }
-    if !addr.is_empty() {
-        return Err(format!("uses alias '{addr}'"));
+    match c.alias(&addr) {
+        Some(a) if a.kind != "port" => Ok((addr, port)),
+        _ => Err(format!("uses alias '{addr}', which wasn't imported")),
     }
-    Ok(("any".into(), port))
+}
+
+fn conv_port(raw: &str, c: &Config) -> Result<String, String> {
+    let p = raw.replace(':', "-");
+    if is_port_spec(&p) {
+        return Ok(p);
+    }
+    match c.alias(raw) {
+        Some(a) if a.kind == "port" => Ok(raw.to_string()),
+        _ => Err(format!("uses port alias '{raw}', which wasn't imported")),
+    }
 }
 
 /// Returns the ids of filter rules that belong to port forwards.
@@ -367,7 +577,7 @@ fn import_filter(root: Node, c: &mut Config, n: &mut Notes) -> HashSet<String> {
             continue;
         }
         let iface = text(r, "interface");
-        if iface != "wan" && iface != "lan" {
+        if c.iface(&iface).is_none() {
             n.skip("Firewall", format!("Rule {label} is on interface '{iface}', which isn't imported."));
             continue;
         }
@@ -398,8 +608,8 @@ fn import_filter(root: Node, c: &mut Config, n: &mut Notes) -> HashSet<String> {
         if proto == "icmp" && !text(r, "icmptype").is_empty() {
             n.warn("Firewall", format!("Rule {label}: ICMP type filter dropped; it now matches all ICMP."));
         }
-        let src = conv_endpoint(child(r, "source"));
-        let dst = conv_endpoint(child(r, "destination"));
+        let src = conv_endpoint(child(r, "source"), c);
+        let dst = conv_endpoint(child(r, "destination"), c);
         let ((s, sp), (d, dp)) = match (src, dst) {
             (Ok(a), Ok(b)) => (a, b),
             (Err(e), _) | (_, Err(e)) => {
@@ -413,7 +623,7 @@ fn import_filter(root: Node, c: &mut Config, n: &mut Notes) -> HashSet<String> {
                 n.warn("Firewall", format!("Rule {label}: {what} '{v}' ignored."));
             }
         }
-        c.firewall.rules.push(Rule {
+        c.rules.push(Rule {
             enabled: !has(r, "disabled"),
             action,
             interface: iface,
@@ -427,7 +637,7 @@ fn import_filter(root: Node, c: &mut Config, n: &mut Notes) -> HashSet<String> {
             description: descr,
         });
     }
-    n.info("Firewall", format!("{} firewall rules imported.", c.firewall.rules.len()));
+    n.info("Firewall", format!("{} firewall rules imported.", c.rules.len()));
     assoc
 }
 
@@ -446,9 +656,16 @@ fn import_nat(root: Node, c: &mut Config, n: &mut Notes, assoc: &HashSet<String>
         let descr = text(r, "descr");
         let label = if descr.is_empty() { "(no description)".to_string() } else { format!("'{descr}'") };
         let iface = text(r, "interface");
-        if iface != "wan" {
-            n.skip("NAT", format!("Port forward {label} on '{iface}' isn't supported; only WAN."));
-            continue;
+        match c.iface(&iface) {
+            Some(i) if i.is_wan() => {}
+            Some(i) => {
+                n.skip("NAT", format!("Port forward {label} is on {}, a LAN interface; only WAN port forwards are supported.", i.label()));
+                continue;
+            }
+            None => {
+                n.skip("NAT", format!("Port forward {label} is on '{iface}', which isn't imported."));
+                continue;
+            }
         }
         let proto = text(r, "protocol");
         if !["tcp", "udp", "tcp/udp"].contains(&proto.as_str()) {
@@ -457,12 +674,12 @@ fn import_nat(root: Node, c: &mut Config, n: &mut Notes, assoc: &HashSet<String>
         }
         let dst = child(r, "destination");
         let dnet = dst.map(|d| text(d, "network")).unwrap_or_default();
-        if dnet != "wanip" && !dst.map(|d| has(d, "any")).unwrap_or(false) {
-            n.warn("NAT", format!("Port forward {label}: destination '{dnet}' treated as the WAN address."));
+        if dnet != format!("{iface}ip") && !dst.map(|d| has(d, "any")).unwrap_or(false) {
+            n.warn("NAT", format!("Port forward {label}: destination '{dnet}' treated as the interface address."));
         }
         let dest_port = dst.map(|d| text(d, "port").replace(':', "-")).unwrap_or_default();
-        let src = match conv_endpoint(child(r, "source")) {
-            Ok((s, _)) if s == "any" || is_v4_spec(&s) => s,
+        let src = match conv_endpoint(child(r, "source"), c) {
+            Ok((s, _)) if s == "any" || is_v4_spec(&s) || c.alias(&s).is_some() => s,
             Ok((s, _)) => {
                 n.skip("NAT", format!("Port forward {label}: source '{s}' isn't supported."));
                 continue;
@@ -473,6 +690,10 @@ fn import_nat(root: Node, c: &mut Config, n: &mut Notes, assoc: &HashSet<String>
             }
         };
         let target = text(r, "target");
+        if !is_ipv4(&target) {
+            n.skip("NAT", format!("Port forward {label}: redirect target '{target}' isn't an IPv4 address (aliases aren't supported there yet)."));
+            continue;
+        }
         let local = text(r, "local-port");
         let target_port = match (port_range(&dest_port), local.parse::<u16>()) {
             (Some((a, b)), Ok(lp)) if a != b => format!("{}-{}", lp, lp + (b - a)),
@@ -486,7 +707,7 @@ fn import_nat(root: Node, c: &mut Config, n: &mut Notes, assoc: &HashSet<String>
         }
         c.nat.port_forwards.push(PortForward {
             enabled: !has(r, "disabled"),
-            interface: "wan".into(),
+            interface: iface,
             protocol: proto,
             source: src,
             dest_port,
@@ -501,105 +722,143 @@ fn import_nat(root: Node, c: &mut Config, n: &mut Notes, assoc: &HashSet<String>
 }
 
 fn import_dhcp4(root: Node, c: &mut Config, n: &mut Notes) {
-    if let Some(all) = child(root, "dhcpd") {
-        for i in all.children().filter(|x| x.is_element()) {
-            let t = i.tag_name().name();
-            if t != "lan" && t != "dhcpddata" {
-                n.skip("DHCP", format!("DHCP server on '{t}' isn't imported; only LAN."));
+    let Some(all) = child(root, "dhcpd") else { return };
+    for d in all.children().filter(|x| x.is_element()) {
+        let id = d.tag_name().name().to_string();
+        let enabled = has(d, "enable");
+        let Some(iface) = c.iface(&id) else {
+            if enabled {
+                n.skip("DHCP", format!("DHCP server on '{id}' isn't imported: that interface wasn't imported."));
+            }
+            continue;
+        };
+        let name = iface.label();
+        if iface.is_wan() {
+            if enabled {
+                n.skip("DHCP", format!("DHCP server on {name} isn't imported: it's a WAN interface here."));
+            }
+            continue;
+        }
+        let mut h = Dhcp4 { interface: id.clone(), enabled, ..Dhcp4::default() };
+        h.range_start = text(d, "range/from");
+        h.range_end = text(d, "range/to");
+        h.lease_secs = text(d, "defaultleasetime").parse().unwrap_or(7200);
+        h.domain = text(d, "domain");
+        h.domain_search = split_list(&text(d, "domainsearchlist"));
+        h.dns_servers = texts(d, "dnsserver");
+        // pfSense keeps the PXE fields when network boot is off; <netboot> is the switch.
+        h.pxe_enabled = has(d, "netboot");
+        h.pxe_server = text(d, "nextserver");
+        h.pxe_bios = text(d, "filename");
+        h.pxe_uefi32 = text(d, "filename32");
+        h.pxe_uefi64 = text(d, "filename64");
+        h.pxe_arm64 = text(d, "filename64arm");
+        for s in kids(d, "staticmap") {
+            h.static_maps.push(StaticMap4 {
+                mac: text(s, "mac").to_ascii_lowercase(),
+                ip: text(s, "ipaddr"),
+                hostname: text(s, "hostname"),
+                description: text(s, "descr"),
+                dns_servers: texts(s, "dnsserver"),
+                lease_secs: text(s, "defaultleasetime").parse().unwrap_or(0),
+            });
+        }
+        if !enabled && h.static_maps.is_empty() {
+            continue; // pfSense keeps settings for servers that were never used
+        }
+        if !h.pxe_server.is_empty() {
+            let state = if h.pxe_enabled { "on" } else { "off, as on pfSense" };
+            n.info("DHCP", format!("{name}: network boot (PXE) settings imported ({state}), server {}.", h.pxe_server));
+        }
+        if !text(d, "gateway").is_empty() {
+            n.warn("DHCP", format!("{name}: a custom DHCP gateway isn't supported; clients get the interface address as gateway."));
+        }
+        if !text(d, "filename32arm").is_empty() || !text(d, "uefihttpboot").is_empty() {
+            n.skip("DHCP", format!("{name}: 32-bit ARM and UEFI HTTP boot files aren't imported."));
+        }
+        for (k, what) in [
+            ("failover_peerip", "DHCP failover"),
+            ("mac_allow", "MAC allow list"),
+            ("mac_deny", "MAC deny list"),
+            ("ddnsdomain", "DHCP dynamic DNS updates"),
+            ("ldap", "LDAP option"),
+            ("tftp", "TFTP server option"),
+        ] {
+            if !text(d, k).is_empty() {
+                n.skip("DHCP", format!("{name}: {what} isn't supported; not imported."));
             }
         }
-    }
-    let Some(d) = path(root, "dhcpd/lan") else {
-        c.dhcp4.enabled = false;
-        return;
-    };
-    let h = &mut c.dhcp4;
-    h.enabled = has(d, "enable");
-    h.range_start = text(d, "range/from");
-    h.range_end = text(d, "range/to");
-    h.lease_secs = text(d, "defaultleasetime").parse().unwrap_or(7200);
-    h.domain = text(d, "domain");
-    h.domain_search = split_list(&text(d, "domainsearchlist"));
-    h.dns_servers = texts(d, "dnsserver");
-    h.pxe_server = text(d, "nextserver");
-    h.pxe_bios = text(d, "filename");
-    h.pxe_uefi32 = text(d, "filename32");
-    h.pxe_uefi64 = text(d, "filename64");
-    h.pxe_arm64 = text(d, "filename64arm");
-    if !h.pxe_server.is_empty() {
-        n.info("DHCP", format!("Network boot (PXE) settings imported: server {}.", h.pxe_server));
-    }
-    if !text(d, "gateway").is_empty() {
-        n.warn("DHCP", "A custom DHCP gateway isn't supported; clients get the LAN address as gateway.");
-    }
-    if !text(d, "filename32arm").is_empty() || has(d, "uefihttpboot") && !text(d, "uefihttpboot").is_empty() {
-        n.skip("DHCP", "32-bit ARM and UEFI HTTP boot files aren't imported.");
-    }
-    for (k, what) in [("failover_peerip", "DHCP failover"), ("mac_allow", "MAC allow list"), ("mac_deny", "MAC deny list"), ("ddnsdomain", "DHCP dynamic DNS updates"), ("ldap", "LDAP option"), ("tftp", "TFTP server option")] {
-        if !text(d, k).is_empty() {
-            n.skip("DHCP", format!("{what} isn't supported; not imported."));
+        if path(d, "numberoptions").map(|x| !kids(x, "item").is_empty()).unwrap_or(false) {
+            n.skip("DHCP", format!("{name}: custom numbered DHCP options aren't imported yet."));
         }
-    }
-    if path(d, "numberoptions").map(|x| !kids(x, "item").is_empty()).unwrap_or(false) {
-        n.skip("DHCP", "Custom numbered DHCP options aren't imported yet.");
-    }
-    for s in kids(d, "staticmap") {
-        h.static_maps.push(StaticMap4 {
-            mac: text(s, "mac").to_ascii_lowercase(),
-            ip: text(s, "ipaddr"),
-            hostname: text(s, "hostname"),
-            description: text(s, "descr"),
-            dns_servers: texts(s, "dnsserver"),
-            lease_secs: text(s, "defaultleasetime").parse().unwrap_or(0),
-        });
-    }
-    let custom = h.static_maps.iter().filter(|s| !s.dns_servers.is_empty() || s.lease_secs > 0).count();
-    n.info("DHCP", format!("{} static mappings imported ({} with their own DNS servers or lease time).", h.static_maps.len(), custom));
-    let no_ip = h.static_maps.iter().filter(|s| s.ip.is_empty()).count();
-    if no_ip > 0 {
-        n.warn("DHCP", format!("{no_ip} static mappings have no fixed IP; they'll get a pool address."));
+        let custom = h.static_maps.iter().filter(|s| !s.dns_servers.is_empty() || s.lease_secs > 0).count();
+        n.info(
+            "DHCP",
+            format!(
+                "{name}: DHCP server {}, {} static mappings ({} with their own DNS servers or lease time).",
+                if enabled { "on" } else { "off" },
+                h.static_maps.len(),
+                custom
+            ),
+        );
+        let no_ip = h.static_maps.iter().filter(|s| s.ip.is_empty()).count();
+        if no_ip > 0 {
+            n.warn("DHCP", format!("{name}: {no_ip} static mappings have no fixed IP; they'll get a pool address."));
+        }
+        c.dhcp4.push(h);
     }
 }
 
 fn import_dhcp6(root: Node, c: &mut Config, n: &mut Notes) {
-    let Some(d) = path(root, "dhcpdv6/lan") else {
-        c.dhcp6.enabled = false;
-        return;
-    };
-    let h = &mut c.dhcp6;
-    h.enabled = has(d, "enable");
-    h.ra_mode = match text(d, "ramode").as_str() {
-        "assist" => "assisted",
-        "managed" => "managed",
-        "stateless" => "stateless",
-        "unmanaged" | "" => "slaac",
-        "disabled" => "disabled",
-        other => {
-            n.warn("DHCPv6", format!("Router advertisement mode '{other}' became 'slaac'."));
-            "slaac"
+    let Some(all) = child(root, "dhcpdv6") else { return };
+    for d in all.children().filter(|x| x.is_element()) {
+        let id = d.tag_name().name().to_string();
+        let Some(iface) = c.iface(&id).filter(|i| !i.is_wan()) else {
+            if has(d, "enable") {
+                n.skip("DHCPv6", format!("DHCPv6 server on '{id}' isn't imported: that LAN interface wasn't imported."));
+            }
+            continue;
+        };
+        let name = iface.label();
+        let mut h = Dhcp6 { interface: id.clone(), enabled: has(d, "enable"), ..Dhcp6::default() };
+        h.ra_mode = match text(d, "ramode").as_str() {
+            "assist" => "assisted",
+            "managed" => "managed",
+            "stateless" => "stateless",
+            "unmanaged" | "" => "slaac",
+            "disabled" => "disabled",
+            other => {
+                n.warn("DHCPv6", format!("{name}: router advertisement mode '{other}' became SLAAC."));
+                "slaac"
+            }
         }
+        .into();
+        h.range_start = text(d, "range/from");
+        h.range_end = text(d, "range/to");
+        h.lease_secs = text(d, "defaultleasetime").parse().unwrap_or(7200);
+        h.dns_servers = texts(d, "dnsserver");
+        for s in kids(d, "staticmap") {
+            h.static_maps.push(StaticMap6 {
+                duid: text(s, "duid").to_ascii_lowercase(),
+                ip: text(s, "ipaddrv6"),
+                hostname: text(s, "hostname"),
+                description: text(s, "descr"),
+            });
+        }
+        if !text(d, "prefixrange/from").is_empty() {
+            n.skip("DHCPv6", format!("{name}: prefix delegation to downstream routers isn't supported yet."));
+        }
+        n.info(
+            "DHCPv6",
+            format!(
+                "{name}: DHCPv6 {}, router advertisements {}, {} static mappings.",
+                if h.enabled { "on" } else { "off" },
+                h.ra_mode,
+                h.static_maps.len()
+            ),
+        );
+        c.dhcp6.push(h);
     }
-    .into();
-    h.range_start = text(d, "range/from");
-    h.range_end = text(d, "range/to");
-    h.lease_secs = text(d, "defaultleasetime").parse().unwrap_or(7200);
-    h.dns_servers = texts(d, "dnsserver");
-    for s in kids(d, "staticmap") {
-        h.static_maps.push(StaticMap6 {
-            duid: text(s, "duid").to_ascii_lowercase(),
-            ip: text(s, "ipaddrv6"),
-            hostname: text(s, "hostname"),
-            description: text(s, "descr"),
-        });
-    }
-    if !text(d, "prefixrange/from").is_empty() {
-        n.skip("DHCPv6", "Prefix delegation to downstream routers isn't supported yet.");
-    }
-    n.info(
-        "DHCPv6",
-        format!("DHCPv6 {}, router advertisements '{}', {} static mappings imported.",
-            if h.enabled { "on" } else { "off" }, h.ra_mode, h.static_maps.len()),
-    );
 }
 
 fn import_dns(root: Node, c: &mut Config, n: &mut Notes) {
@@ -670,7 +929,10 @@ fn import_dns(root: Node, c: &mut Config, n: &mut Notes) {
     if !port.is_empty() && port != "53" {
         n.warn("DNS", format!("DNS port {port} ignored; the forwarder listens on 53."));
     }
-    n.info("DNS", format!("{} host overrides imported. The forwarder listens on LAN and localhost.", dns.host_overrides.len()));
+    if !text(d, "interface").is_empty() {
+        n.info("DNS", "pfSense limited the forwarder to some interfaces; vsfw's listens on every LAN interface and localhost.");
+    }
+    n.info("DNS", format!("{} host overrides imported. The forwarder listens on every LAN interface and localhost.", dns.host_overrides.len()));
 }
 
 fn import_ddns(root: Node, c: &mut Config, n: &mut Notes) {
@@ -682,9 +944,11 @@ fn import_ddns(root: Node, c: &mut Config, n: &mut Notes) {
         if provider != "namecheap" {
             n.warn("Dynamic DNS", format!("{host}.{domain} uses '{provider}', which isn't supported yet; imported but disabled."));
         }
-        let iface = text(e, "interface");
-        if iface != "wan" && !iface.is_empty() {
-            n.warn("Dynamic DNS", format!("{host}.{domain} used interface '{iface}'; it now uses WAN."));
+        let mut iface = text(e, "interface");
+        if !c.iface(&iface).is_some_and(|i| i.is_wan()) {
+            let first = c.wans().next().map(|w| w.id.clone()).unwrap_or_else(|| "wan".into());
+            n.warn("Dynamic DNS", format!("{host}.{domain} used interface '{iface}', which isn't a WAN here; it now uses '{first}'."));
+            iface = first;
         }
         c.ddns.push(Ddns {
             enabled: has(e, "enable") && provider == "namecheap",
@@ -692,6 +956,7 @@ fn import_ddns(root: Node, c: &mut Config, n: &mut Notes) {
             host,
             domain,
             password: maybe_b64(&text(e, "password")),
+            interface: iface,
             ip_source: "interface".into(),
             description: text(e, "descr"),
         });
@@ -727,8 +992,26 @@ fn import_packages(root: Node, c: &mut Config, n: &mut Notes) {
         c.upnp.upnp = on("enable_upnp");
         c.upnp.natpmp = on("enable_natpmp");
         c.upnp.secure_mode = true;
+        let ext = text(u, "ext_iface");
+        let first_wan = c.wans().next().map(|w| w.id.clone());
+        if c.iface(&ext).is_some_and(|i| i.is_wan()) {
+            c.upnp.ext_interface = ext;
+        } else if let Some(w) = first_wan {
+            c.upnp.ext_interface = w;
+        }
+        let inside: Vec<String> = split_list(&text(u, "iface_array")).into_iter().filter(|id| c.iface(id).is_some_and(|i| !i.is_wan())).collect();
+        if !inside.is_empty() {
+            c.upnp.interfaces = inside;
+        }
         if c.upnp.enabled {
-            n.info("UPnP", "UPnP & NAT-PMP imported: on, WAN outside, LAN inside, clients may only map ports to themselves.");
+            n.info(
+                "UPnP",
+                format!(
+                    "UPnP & NAT-PMP imported: on, outside {}, inside {}; clients may only map ports to themselves.",
+                    c.upnp.ext_interface,
+                    c.upnp.interfaces.join(", ")
+                ),
+            );
         }
         if (1..=8).any(|i| !text(u, &format!("permuser{i}")).is_empty()) {
             n.warn("UPnP", "Custom UPnP permission rules weren't imported.");
@@ -767,9 +1050,10 @@ fn import_unsupported(root: Node, n: &mut Notes) {
     let count = |p: &str, item: &str| path(root, p).map(|x| kids(x, item).len()).unwrap_or(0);
     let checks = [
         ("staticroutes", "route", "static routes"),
-        ("vlans", "vlan", "VLANs"),
         ("virtualip", "vip", "virtual IPs"),
-        ("aliases", "alias", "aliases"),
+        ("gateways", "gateway_group", "gateway groups (failover/load balancing)"),
+        ("bridges", "bridged", "bridges"),
+        ("laggs", "lagg", "link aggregations (LAGG)"),
         ("openvpn", "openvpn-server", "OpenVPN servers"),
         ("openvpn", "openvpn-client", "OpenVPN clients"),
         ("ipsec", "phase1", "IPsec tunnels"),
@@ -793,52 +1077,111 @@ fn or(s: String, d: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const SAMPLE: &str = include_str!("../tests/fixtures/pfsense-sample.xml");
 
+    pub(crate) fn opts() -> ImportOptions {
+        ImportOptions { nic_map: vec![("vtnet1".into(), "ens18".into()), ("vtnet0".into(), "ens19".into())] }
+    }
+
     fn run() -> (Config, Vec<Note>) {
-        import(SAMPLE, &ImportOptions { wan_ifname: Some("ens18".into()), lan_ifname: Some("ens19".into()) }).unwrap()
+        import(SAMPLE, &opts()).unwrap()
     }
 
     #[test]
     fn interfaces() {
-        let (c, _) = run();
-        assert_eq!(c.interfaces.wan.ifname, "ens18");
-        assert_eq!(c.interfaces.wan.ipv4, "dhcp");
-        assert_eq!(c.interfaces.wan.dhcp_reject_from, vec!["10.0.0.1"]);
-        assert_eq!(c.interfaces.wan.pd_length, 64);
-        assert!(c.interfaces.wan.block_private && c.interfaces.wan.block_bogons);
-        assert_eq!(c.interfaces.lan.address, "10.20.30.1/24");
-        assert!(c.interfaces.lan.ipv6_track_wan);
+        let (c, notes) = run();
+        let ids: Vec<_> = c.interfaces.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["wan", "lan", "opt1", "opt2"]); // opt3 is OpenVPN: skipped
+        let wan = c.iface("wan").unwrap();
+        assert_eq!((wan.device.as_str(), wan.role.as_str(), wan.ipv4.as_str()), ("ens18", "wan", "dhcp"));
+        assert_eq!(wan.dhcp_reject_from, vec!["10.0.0.1"]);
+        assert_eq!(wan.pd_length, 64);
+        assert!(wan.block_private && wan.block_bogons);
+        let lan = c.iface("lan").unwrap();
+        assert_eq!((lan.ipv4.as_str(), lan.ipv6.as_str(), lan.track_interface.as_str()), ("10.20.30.1/24", "track", "wan"));
+        let guest = c.iface("opt1").unwrap();
+        assert_eq!((guest.device.as_str(), guest.vlan_parent.as_str(), guest.vlan_tag), ("ens19.10", "ens19", 10));
+        assert_eq!((guest.role.as_str(), guest.track_prefix_id), ("lan", 1));
+        let spare = c.iface("opt2").unwrap();
+        assert!(!spare.enabled);
+        // vtnet2 wasn't mapped to a Linux device.
+        assert!(notes.iter().any(|n| n.msg.contains("'vtnet2' isn't mapped")));
+        assert!(notes.iter().any(|n| n.msg.contains("OpenVPN")));
+    }
+
+    #[test]
+    fn lists_network_cards() {
+        let nics = nics(SAMPLE).unwrap();
+        let names: Vec<_> = nics.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["vtnet1", "vtnet0", "vtnet2"]);
+        assert_eq!(nics[1].used_by, vec!["LAN", "GUEST (VLAN 10)"]);
+    }
+
+    #[test]
+    fn aliases() {
+        let (c, notes) = run();
+        let names: Vec<_> = c.aliases.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["Web_Servers", "Web_Ports", "Trusted"]);
+        assert_eq!(c.alias("Web_Ports").unwrap().entries, vec!["80", "443", "8000-8080"]);
+        // The hostname entry is left out; the nested alias stays.
+        assert_eq!(c.alias("Trusted").unwrap().entries, vec!["10.20.30.0/25", "Web_Servers"]);
+        assert!(notes.iter().any(|n| n.msg.contains("nas.example.test")));
+        assert!(notes.iter().any(|n| n.msg.contains("BlockList") && n.level == Level::Skip));
     }
 
     #[test]
     fn rules_and_forwards() {
-        let (c, _) = run();
-        // The two associated port-forward rules are folded into the forwards.
-        assert_eq!(c.firewall.rules.len(), 2);
-        assert_eq!(c.firewall.rules[0].source, "lan-net");
-        assert_eq!(c.firewall.rules[1].family, "inet6");
+        let (c, notes) = run();
+        // Associated port-forward rules fold into the forwards; the BlockList and
+        // VPN rules are skipped.
+        let d: Vec<_> = c.rules.iter().map(|r| r.description.as_str()).collect();
+        assert_eq!(
+            d,
+            [
+                "Default allow LAN to any rule",
+                "Default allow LAN IPv6 to any rule",
+                "Keep guests out of LAN",
+                "Guest DNS",
+                "Guests to internet",
+                "Web from trusted"
+            ]
+        );
+        assert_eq!(c.rules[0].source, "lan-net");
+        assert_eq!((c.rules[2].source.as_str(), c.rules[2].destination.as_str()), ("opt1-net", "lan-net"));
+        assert_eq!(c.rules[3].destination, "opt1-address");
+        let web = &c.rules[5];
+        assert_eq!((web.source.as_str(), web.destination.as_str(), web.destination_port.as_str()), ("Trusted", "Web_Servers", "Web_Ports"));
+        assert!(notes.iter().any(|n| n.msg.contains("'Block list'") && n.msg.contains("BlockList")));
         assert_eq!(c.nat.port_forwards.len(), 2);
-        let web = &c.nat.port_forwards[0];
-        assert!(web.enabled && web.filter_rule);
-        assert_eq!((web.dest_port.as_str(), web.target.as_str(), web.target_port.as_str()), ("443", "10.20.30.40", "443"));
+        let fwd = &c.nat.port_forwards[0];
+        assert!(fwd.enabled && fwd.filter_rule);
+        assert_eq!((fwd.dest_port.as_str(), fwd.target.as_str(), fwd.target_port.as_str()), ("443", "10.20.30.40", "443"));
         assert!(!c.nat.port_forwards[1].enabled);
+        assert_eq!(validate(&c), Vec::<String>::new());
     }
 
     #[test]
     fn dhcp_and_dns() {
         let (c, _) = run();
-        assert_eq!(c.dhcp4.static_maps.len(), 2);
-        assert_eq!(c.dhcp4.static_maps[1].dns_servers, vec!["1.1.1.1"]);
-        assert_eq!(c.dhcp4.pxe_uefi64, "boot.efi");
-        assert_eq!(c.dhcp6.ra_mode, "assisted");
-        assert_eq!(c.dhcp6.static_maps[0].ip, "::53");
+        // opt2's server was never enabled and has no mappings: not imported.
+        let ids: Vec<_> = c.dhcp4.iter().map(|d| d.interface.as_str()).collect();
+        assert_eq!(ids, ["lan", "opt1"]);
+        let lan = c.dhcp4_for("lan").unwrap();
+        assert_eq!(lan.static_maps.len(), 2);
+        assert_eq!(lan.static_maps[1].dns_servers, vec!["1.1.1.1"]);
+        assert_eq!(lan.pxe_uefi64, "boot.efi");
+        assert!(lan.pxe_enabled);
+        assert_eq!(c.dhcp4_for("opt1").unwrap().range_start, "10.40.0.100");
+        let v6 = c.dhcp6_for("lan").unwrap();
+        assert_eq!(v6.ra_mode, "assisted");
+        assert_eq!(v6.static_maps[0].ip, "::53");
         assert_eq!(c.dns.rebind_ok_domains, vec!["plex.direct"]);
         assert!(c.dns.custom_options.is_empty(), "{:?}", c.dns.custom_options);
         assert_eq!(c.system.dns_servers, vec!["9.9.9.9"]);
+        assert_eq!(c.upnp.interfaces, vec!["lan", "opt1"]);
     }
 
     #[test]

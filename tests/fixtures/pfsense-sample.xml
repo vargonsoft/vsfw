@@ -45,7 +45,59 @@
 			<track6-interface>wan</track6-interface>
 			<track6-prefix-id>0</track6-prefix-id>
 		</lan>
+		<opt1>
+			<enable></enable>
+			<if>vtnet0.10</if>
+			<descr><![CDATA[GUEST]]></descr>
+			<ipaddr>10.40.0.1</ipaddr>
+			<subnet>24</subnet>
+			<ipaddrv6>track6</ipaddrv6>
+			<track6-interface>wan</track6-interface>
+			<track6-prefix-id>1</track6-prefix-id>
+		</opt1>
+		<opt2>
+			<if>vtnet2</if>
+			<descr><![CDATA[SPARE]]></descr>
+			<ipaddr>10.50.0.1</ipaddr>
+			<subnet>24</subnet>
+		</opt2>
+		<opt3>
+			<enable></enable>
+			<if>ovpns1</if>
+			<descr><![CDATA[VPN]]></descr>
+		</opt3>
 	</interfaces>
+	<vlans>
+		<vlan>
+			<if>vtnet0</if>
+			<tag>10</tag>
+			<vlanif>vtnet0.10</vlanif>
+			<descr><![CDATA[Guest VLAN]]></descr>
+		</vlan>
+	</vlans>
+	<aliases>
+		<alias>
+			<name>Web_Servers</name>
+			<type>host</type>
+			<address>10.20.30.40 10.20.30.41</address>
+			<descr><![CDATA[Web servers]]></descr>
+		</alias>
+		<alias>
+			<name>Web_Ports</name>
+			<type>port</type>
+			<address>80 443 8000:8080</address>
+		</alias>
+		<alias>
+			<name>Trusted</name>
+			<type>network</type>
+			<address>10.20.30.0/25 Web_Servers nas.example.test</address>
+		</alias>
+		<alias>
+			<name>BlockList</name>
+			<type>urltable</type>
+			<url>https://example.test/list.txt</url>
+		</alias>
+	</aliases>
 	<staticroutes></staticroutes>
 	<dhcpd>
 		<lan>
@@ -56,6 +108,7 @@
 			<domainsearchlist>example.test</domainsearchlist>
 			<dnsserver>10.20.30.1</dnsserver>
 			<dnsserver>10.20.30.53</dnsserver>
+			<netboot></netboot>
 			<nextserver>10.20.30.5</nextserver>
 			<filename>boot.kpxe</filename>
 			<filename64>boot.efi</filename64>
@@ -74,6 +127,13 @@
 				<defaultleasetime>3600</defaultleasetime>
 			</staticmap>
 		</lan>
+		<opt1>
+			<enable></enable>
+			<range><from>10.40.0.100</from><to>10.40.0.200</to></range>
+		</opt1>
+		<opt2>
+			<range><from>10.50.0.100</from><to>10.50.0.200</to></range>
+		</opt2>
 	</dhcpd>
 	<dhcpdv6>
 		<lan>
@@ -150,6 +210,51 @@
 			<source><network>lan</network></source>
 			<destination><any></any></destination>
 		</rule>
+		<rule>
+			<type>block</type>
+			<ipprotocol>inet46</ipprotocol>
+			<descr><![CDATA[Keep guests out of LAN]]></descr>
+			<interface>opt1</interface>
+			<source><network>opt1</network></source>
+			<destination><network>lan</network></destination>
+		</rule>
+		<rule>
+			<type>pass</type>
+			<protocol>tcp/udp</protocol>
+			<descr><![CDATA[Guest DNS]]></descr>
+			<interface>opt1</interface>
+			<source><network>opt1</network></source>
+			<destination><network>opt1ip</network><port>53</port></destination>
+		</rule>
+		<rule>
+			<type>pass</type>
+			<descr><![CDATA[Guests to internet]]></descr>
+			<interface>opt1</interface>
+			<source><network>opt1</network></source>
+			<destination><any></any></destination>
+		</rule>
+		<rule>
+			<type>pass</type>
+			<protocol>tcp</protocol>
+			<descr><![CDATA[Web from trusted]]></descr>
+			<interface>wan</interface>
+			<source><address>Trusted</address></source>
+			<destination><address>Web_Servers</address><port>Web_Ports</port></destination>
+		</rule>
+		<rule>
+			<type>block</type>
+			<descr><![CDATA[Block list]]></descr>
+			<interface>wan</interface>
+			<source><address>BlockList</address></source>
+			<destination><any></any></destination>
+		</rule>
+		<rule>
+			<type>pass</type>
+			<descr><![CDATA[VPN clients]]></descr>
+			<interface>opt3</interface>
+			<source><any></any></source>
+			<destination><any></any></destination>
+		</rule>
 	</filter>
 	<dnsmasq>
 		<enable></enable>
@@ -198,7 +303,7 @@
 				<enable_upnp>on</enable_upnp>
 				<enable_natpmp>on</enable_natpmp>
 				<ext_iface>wan</ext_iface>
-				<iface_array>lan</iface_array>
+				<iface_array>lan,opt1</iface_array>
 			</config>
 		</miniupnpd>
 	</installedpackages>
