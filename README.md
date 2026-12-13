@@ -10,10 +10,10 @@ It can import a pfSense `config.xml` and reports anything it can't carry over.
 
 ## Status
 
-- Working: importer, generators, web UI, staging of generated files; any
-  number of WAN/LAN interfaces, VLANs, and host/network/port aliases.
-- Not yet: loading staged files into the running system (with automatic
-  rollback), multi-WAN failover, PPPoE, VPNs, URL aliases.
+- Working: importer, generators, web UI; any number of WAN/LAN interfaces,
+  VLANs, and host/network/port aliases; live apply with automatic rollback;
+  firewall, service and login logs.
+- Not yet: see [TODO.md](TODO.md).
 
 ## Commands
 
