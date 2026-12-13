@@ -76,7 +76,7 @@ pub async fn rules(State(st): State<S>, Extension(s): Extension<Sess>, Path(ifac
                         tr.auto { td { (action_icon("pass", true)) } td { "IPv4/6 TCP" } td { "*" } td { "*" } td { "LAN address" }
                             td { "22, " (c.management.webui_port) } td { "Anti-lockout rule" } td.actions {} }
                     }
-                    @if list.is_empty() { (empty_row(8, "No rules. Everything not allowed above is blocked.")) }
+                    @if list.is_empty() { (empty_row(8, "No rules of your own yet. Anything not allowed above is blocked.")) }
                     @for (pos, (i, r)) in list.iter().enumerate() {
                         tr class=[(!r.enabled).then_some("disabled")] {
                             td { (action_icon(&r.action, r.enabled)) @if r.log { span.log-tag title="Logged" { "log" } } }
@@ -89,8 +89,8 @@ pub async fn rules(State(st): State<S>, Extension(s): Extension<Sess>, Path(ifac
                             td.actions {
                                 a.icon-btn href={ (base) "/edit/" (i) } title="Edit" { (PreEscaped(ICON_EDIT)) }
                                 (post_btn(&format!("{base}/{i}/toggle"), ICON_TOGGLE, if r.enabled { "Disable" } else { "Enable" }, "", None))
-                                @if pos > 0 { (post_btn(&format!("{base}/{i}/up"), ICON_UP, "Move up", "", None)) }
-                                @if pos + 1 < list.len() { (post_btn(&format!("{base}/{i}/down"), ICON_DOWN, "Move down", "", None)) }
+                                @if pos > 0 { (post_btn(&format!("{base}/{i}/up"), ICON_UP, "Move up", "", None)) } @else { span.icon-btn {} }
+                                @if pos + 1 < list.len() { (post_btn(&format!("{base}/{i}/down"), ICON_DOWN, "Move down", "", None)) } @else { span.icon-btn {} }
                                 (post_btn(&format!("{base}/{i}/delete"), ICON_DELETE, "Delete", "danger", Some("Delete this rule?")))
                             }
                         }
