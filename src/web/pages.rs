@@ -9,7 +9,39 @@ use axum::extract::{Path, Query};
 use axum::Extension;
 use maud::{Markup, PreEscaped, html};
 
-const SERVICES: &[&str] = &["systemd-networkd", "nftables", "vsfw-dnsmasq", "miniupnpd", "ddclient", "ssh"];
+/// Dashboard services: unit and what it does. vsfw-* units exist only when the
+/// configuration uses them (Apply installs or removes their unit files).
+const SERVICES: &[(&str, &str)] = &[
+    ("systemd-networkd", "Interfaces"),
+    ("nftables", "Firewall"),
+    ("vsfw-dnsmasq", "DNS and DHCP"),
+    ("vsfw-dnswatch", "Upstream DNS tracking"),
+    ("vsfw-gwmon", "Gateway monitoring"),
+    ("vsfw-chrony", "Time (NTP)"),
+    ("vsfw-ddclient", "Dynamic DNS"),
+    ("vsfw-miniupnpd", "UPnP and NAT-PMP"),
+    ("ssh", "SSH"),
+];
+
+const UNIT_NAMES: &[&str] = &["systemd-networkd", "nftables", "vsfw-dnsmasq", "vsfw-dnswatch", "vsfw-gwmon", "vsfw-chrony", "vsfw-ddclient", "vsfw-miniupnpd", "ssh"];
+
+/// running | off (not used by the configuration) | not installed | stopped | failed
+fn service_state(unit: &str, active: &str) -> &'static str {
+    match active {
+        "active" | "activating" | "reloading" => return "running",
+        "failed" => return "failed",
+        _ => {}
+    }
+    if let Some((_, program)) = crate::apply::UNITS.iter().find(|(u, _)| *u == unit) {
+        if !std::path::Path::new(&format!("/etc/systemd/system/{unit}.service")).exists() {
+            return "off";
+        }
+        if !std::path::Path::new(program).exists() {
+            return "not installed";
+        }
+    }
+    "stopped"
+}
 
 fn bar(pct: f64) -> Markup {
     let cls = if pct > 90.0 { "bar danger" } else if pct > 75.0 { "bar warn" } else { "bar" };
@@ -22,7 +54,7 @@ fn bar(pct: f64) -> Markup {
 pub async fn dashboard(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
     let ctx = st.ctx(&s).await;
     let cfg = st.config().await;
-    let si = tokio::task::spawn_blocking(|| sysinfo::gather(SERVICES)).await.unwrap_or_default();
+    let si = tokio::task::spawn_blocking(|| sysinfo::gather(UNIT_NAMES)).await.unwrap_or_default();
     let mem_used = si.mem_total_kb.saturating_sub(si.mem_avail_kb);
     let mem_pct = if si.mem_total_kb > 0 { mem_used as f64 * 100.0 / si.mem_total_kb as f64 } else { 0.0 };
     let disk_pct = if si.disk_total_kb > 0 { si.disk_used_kb as f64 * 100.0 / si.disk_total_kb as f64 } else { 0.0 };
@@ -74,15 +106,17 @@ pub async fn dashboard(State(st): State<S>, Extension(s): Extension<Sess>) -> Re
                 (panel_flush("Services", html! {
                     table.table {
                         tbody {
-                            @for (name, state) in &si.services {
+                            @for (unit, active) in &si.services {
+                                @let what = SERVICES.iter().find(|(u, _)| u == unit).map(|(_, w)| *w).unwrap_or(unit.as_str());
                                 tr {
-                                    td { (name) }
+                                    td { (what) br; span.muted.small { (unit) } }
                                     td {
-                                        @match state.as_str() {
-                                            "active" => span.badge.badge-ok { "running" },
-                                            "inactive" => span.badge.badge-muted { "stopped" },
-                                            "failed" => span.badge.badge-bad { "failed" },
-                                            other => span.badge.badge-muted { (other) },
+                                        @match service_state(unit, active) {
+                                            "running" => span.badge.badge-ok { "Running" },
+                                            "off" => span.badge.badge-muted title="Not used by the configuration." { "Off" },
+                                            "not installed" => span.badge.badge-warn title="The program is not installed." { "Not installed" },
+                                            "failed" => span.badge.badge-bad { "Failed" },
+                                            _ => span.badge.badge-bad { "Stopped" },
                                         }
                                     }
                                 }

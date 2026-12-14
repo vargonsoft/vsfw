@@ -24,7 +24,7 @@ const IFACES: &str = "/etc/network/interfaces";
 const NETWORKD_DIR: &str = "/etc/systemd/network";
 const TIMER_UNIT: &str = "vsfw-rollback";
 /// Services vsfw may run, with the program each one needs.
-const UNITS: &[(&str, &str)] = &[
+pub const UNITS: &[(&str, &str)] = &[
     ("vsfw-dnswatch", crate::VSFW_BIN),
     ("vsfw-gwmon", crate::VSFW_BIN),
     ("vsfw-chrony", "/usr/sbin/chronyd"),
