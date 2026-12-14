@@ -620,6 +620,10 @@ pub async fn dns_save(State(st): State<S>, Extension(s): Extension<Sess>, Form(f
                 return Err(vec![format!("'{bad}' is not a valid domain name.")]);
             }
             let custom: Vec<String> = fget(&f, "custom_options").lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+            // dnsmasq options can run programs as root (dhcp-script).
+            if !s.admin && custom != c.dns.custom_options {
+                return Err(vec!["Only administrators can change the custom options.".into()]);
+            }
             let tls: Vec<DotServer> = flist(&f, "tls_servers")
                 .iter()
                 .map(|l| {

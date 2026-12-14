@@ -1,6 +1,6 @@
 //! Page layout and form helpers: the pfSense-style chrome around every page.
 
-use crate::model::{Addr, Config, Interface, parse_addr};
+use crate::model::{Addr, Config, Interface, User, parse_addr};
 use maud::{DOCTYPE, Markup, PreEscaped, html};
 
 #[derive(Clone)]
@@ -20,6 +20,8 @@ pub struct Ctx {
     pub flash: Option<Flash>,
     /// (id, label, enabled) of every interface, for the menu.
     pub ifaces: Vec<(String, String, bool)>,
+    /// The logged-in user, for the menu's privileges.
+    pub user_rec: Option<User>,
 }
 
 fn menu(ctx: &Ctx) -> Vec<(&'static str, Vec<(String, String)>)> {
@@ -82,7 +84,9 @@ pub fn page(ctx: &Ctx, crumbs: &[&str], body: Markup) -> Markup {
                     }
                     button.menu-toggle type="button" aria-label="Menu" { "☰" }
                     ul.menu {
-                        @for (name, items) in menu(ctx) {
+                        @for (name, items) in menu(ctx).into_iter()
+                            .map(|(n, l)| (n, l.into_iter().filter(|(_, h)| ctx.user_rec.as_ref().is_some_and(|u| super::allowed(u, h, false))).collect::<Vec<_>>()))
+                            .filter(|(_, l)| !l.is_empty()) {
                             li.dropdown {
                                 button.dropdown-label type="button" { (name) span.caret {} }
                                 ul.dropdown-menu {

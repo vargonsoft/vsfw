@@ -18,7 +18,7 @@ mod routing;
 mod status;
 mod ui;
 
-use crate::model::Config;
+use crate::model::{Config, USER_SECTIONS, User};
 use crate::pfsense::Note;
 use anyhow::{Context, Result};
 use axum::{
@@ -99,6 +99,37 @@ tokio::task_local! {
 pub struct Sess {
     pub token: String,
     pub user: String,
+    pub admin: bool,
+}
+
+/// What a page needs from the user.
+#[derive(Debug, PartialEq)]
+pub enum Need {
+    /// Every user: the dashboard, the own account, logging out.
+    Anyone,
+    /// Applying, confirming and rolling back: anyone who can change something.
+    Apply,
+    Admin,
+    Section(&'static str),
+}
+
+pub fn need(path: &str) -> Need {
+    let seg: Vec<&str> = path.trim_start_matches('/').splitn(3, '/').collect();
+    match (seg[0], seg.get(1).copied().unwrap_or("")) {
+        ("", _) | ("logout", _) | ("system", "account") => Need::Anyone,
+        ("apply", _) => Need::Apply,
+        ("system", "users" | "backup") | ("status", "import") => Need::Admin,
+        (s, _) => USER_SECTIONS.iter().find(|(k, _, _)| *k == s).map(|(k, _, _)| Need::Section(k)).unwrap_or(Need::Admin),
+    }
+}
+
+pub fn allowed(u: &User, path: &str, write: bool) -> bool {
+    match need(path) {
+        Need::Anyone => true,
+        Need::Apply => !write || u.can_edit_any(),
+        Need::Admin => u.is_admin(),
+        Need::Section(s) => u.can(s, write),
+    }
 }
 
 impl AppState {
@@ -194,6 +225,7 @@ impl AppState {
             pending: crate::apply::pending(&self.apply_dir).map(|p| p.deadline.saturating_sub(crate::apply::now())),
             flash,
             ifaces: cfg.interfaces.iter().map(|i| (i.id.clone(), i.label(), i.enabled)).collect(),
+            user_rec: cfg.users.iter().find(|u| u.name == s.user).cloned(),
         }
     }
 
@@ -387,8 +419,24 @@ async fn auth(State(st): State<S>, mut req: Request, next: Next) -> Response {
             return None;
         }
         s.expires = Some(Instant::now() + ttl);
-        Some(Sess { token: t, user: s.user.clone() })
+        Some(Sess { token: t, user: s.user.clone(), admin: false })
     });
+    // The user's privileges are read on every request, so changes apply at once.
+    let user = match &found {
+        Some(s) => st.cfg.read().await.users.iter().find(|u| u.name == s.user).cloned(),
+        None => None,
+    };
+    let found = match (found, user) {
+        (Some(mut s), Some(u)) => {
+            s.admin = u.is_admin();
+            if !allowed(&u, req.uri().path(), req.method() != Method::GET) {
+                let msg = if req.method() == Method::GET { "Your account has no access to that page." } else { "Your account cannot make that change." };
+                return back(&st, &s, "/", "danger", msg);
+            }
+            Some(s)
+        }
+        _ => None,
+    };
     match found {
         Some(s) => {
             let actor = Actor { user: s.user.clone(), change: req.uri().path().to_string() };
@@ -787,5 +835,41 @@ mod tests {
         assert!(same_origin(&h, &u1, "https"));
         h.insert(header::ORIGIN, "https://evil.example".parse().unwrap());
         assert!(!same_origin(&h, &u2, "https") && !same_origin(&h, &u1, "https"));
+    }
+}
+
+#[cfg(test)]
+mod privilege_tests {
+    use super::*;
+    use crate::model::validate_user_access;
+
+    #[test]
+    fn needs() {
+        assert_eq!(need("/"), Need::Anyone);
+        assert_eq!(need("/system/account/password"), Need::Anyone);
+        assert_eq!(need("/apply/confirm"), Need::Apply);
+        assert_eq!(need("/system/users/bob"), Need::Admin);
+        assert_eq!(need("/system/backup/restore"), Need::Admin);
+        assert_eq!(need("/status/import"), Need::Admin);
+        assert_eq!(need("/status/logs"), Need::Section("status"));
+        assert_eq!(need("/firewall/nat/outbound"), Need::Section("firewall"));
+        assert_eq!(need("/system/general"), Need::Section("system"));
+        assert_eq!(need("/whatever"), Need::Admin);
+        let mut u = User { name: "op".into(), role: "limited".into(), ..Default::default() };
+        u.access.insert("firewall".into(), "edit".into());
+        u.access.insert("status".into(), "view".into());
+        assert!(allowed(&u, "/firewall/rules/lan", true));
+        assert!(allowed(&u, "/status/logs", false) && !allowed(&u, "/status/services/restart", true));
+        assert!(!allowed(&u, "/services/dns", false) && !allowed(&u, "/system/users", false));
+        assert!(allowed(&u, "/apply", true) && allowed(&u, "/", false) && allowed(&u, "/system/account", true));
+        u.access.remove("firewall");
+        assert!(!allowed(&u, "/apply", true));
+        let admin = User { name: "a".into(), ..Default::default() };
+        assert!(allowed(&admin, "/system/users", true));
+        let mut c = Config::default();
+        c.users = vec![u.clone()];
+        assert!(crate::model::validate(&c).iter().any(|e| e.contains("must be an administrator")));
+        u.ssh_keys = vec!["ssh-ed25519 AAAA x".into()];
+        assert!(validate_user_access(&u).iter().any(|e| e.contains("SSH keys")));
     }
 }

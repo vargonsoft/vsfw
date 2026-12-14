@@ -6,7 +6,7 @@ use super::ui::*;
 use super::*;
 use axum::Extension;
 use axum::extract::Path as UrlPath;
-use crate::model::{User, check_ssh_key, valid_user_name};
+use crate::model::{USER_SECTIONS, User, check_ssh_key, valid_user_name, validate_user_access};
 use maud::{Markup, PreEscaped, html};
 
 const HERE: &str = "/system/users";
@@ -59,6 +59,27 @@ fn key_label(k: &str) -> String {
     }
 }
 
+fn access_label(u: &User) -> String {
+    if u.is_admin() {
+        return "Administrator".into();
+    }
+    let parts: Vec<String> = USER_SECTIONS
+        .iter()
+        .filter_map(|(k, label, _)| u.access.get(*k).map(|v| format!("{label} ({})", if v == "edit" { "change" } else { "view" })))
+        .collect();
+    if parts.is_empty() { "Limited: none".into() } else { format!("Limited: {}", parts.join(", ")) }
+}
+
+fn form_access(f: &F) -> (String, std::collections::BTreeMap<String, String>) {
+    let role = fget(f, "role");
+    let access = if role == "limited" {
+        USER_SECTIONS.iter().map(|(k, _, _)| (k.to_string(), fget(f, &format!("access_{k}")))).filter(|(_, v)| !v.is_empty()).collect()
+    } else {
+        Default::default()
+    };
+    (role, access)
+}
+
 pub async fn list(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
     let ctx = st.ctx(&s).await;
     let c = st.config().await;
@@ -68,16 +89,17 @@ pub async fn list(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
 fn list_body(c: &Config, s: &Sess, errs: &[String]) -> Markup {
     html! {
         (errors(errs))
-        p.lead { "The administrators of the web interface. Every user has full access. Each user sets a password and two-factor login on their own Account page (the name at the top right)." }
+        p.lead { "The users of the web interface. Administrators have full access; limited users see and change only the sections they are given. Each user sets a password and two-factor login on their own Account page (the name at the top right)." }
         div.toolbar { a.btn.btn-primary href="/system/users/new" { "Add user" } }
         (panel_flush("Users", html! {
             table.table {
-                thead { tr { th { "Name" } th { "Description" } th { "Two-factor login" } th { "SSH keys" } th {} } }
+                thead { tr { th { "Name" } th { "Description" } th { "Access" } th { "Two-factor login" } th { "SSH keys" } th {} } }
                 tbody {
                     @for u in &c.users {
                         tr {
                             td { a href={ "/system/users/" (u.name) } { (u.name) } @if u.name == s.user { " " span.badge.badge-muted { "you" } } }
                             td { (u.description) }
+                            td { (access_label(u)) }
                             td { @if u.totp_secret.is_empty() { span.muted { "Off" } } @else { span.badge.badge-ok { "On" } } }
                             td { @if u.ssh_keys.is_empty() { span.muted { "None" } } @else { span title=(u.ssh_keys.iter().map(|k| key_label(k)).collect::<Vec<_>>().join("\n")) { (u.ssh_keys.len()) } } }
                             td.actions {
@@ -88,7 +110,7 @@ fn list_body(c: &Config, s: &Sess, errs: &[String]) -> Markup {
                             }
                         }
                     }
-                    @if c.users.is_empty() { (empty_row(5, "No users.")) }
+                    @if c.users.is_empty() { (empty_row(6, "No users.")) }
                 }
             }
         }))
@@ -161,6 +183,14 @@ fn user_form(u: &User, new: bool, keys_text: &str, errs: &[String]) -> Markup {
                     }
                 }
             }))
+            (panel("Privileges", html! {
+                (select_field("Role", "role", &u.role, &[("", "Administrator: full access"), ("limited", "Limited: the sections below")], ""))
+                @for (k, label, what) in USER_SECTIONS {
+                    (select_field(label, &format!("access_{k}"), u.access.get(*k).map(String::as_str).unwrap_or(""),
+                        &[("", "No access"), ("view", "View"), ("edit", "View and change")], what))
+                }
+                (help("Limited users never reach Users, Backup & History or the pfSense import, and cannot have SSH keys. Anyone who can change a section can also apply changes, which applies every pending change."))
+            }))
             (panel("SSH Keys", html! {
                 (textarea_field("Public keys", "ssh_keys", keys_text, 5,
                     "One per line, as in authorized_keys: type, key, comment (for example ssh-ed25519 AAAA… alice@laptop). Each key logs in as root. Options before the type are not supported."))
@@ -183,7 +213,9 @@ pub async fn save_new(State(st): State<S>, Extension(s): Extension<Sess>, Form(f
     if !valid_user_name(&name) {
         errs.insert(0, "The name must be 1-32 letters, digits, '.', '_', '-' or '@', not starting with '-' or '.'.".into());
     }
-    let mut u = User { name: name.clone(), description: fget(&f, "description"), ssh_keys: keys, ..Default::default() };
+    let (role, access) = form_access(&f);
+    let mut u = User { name: name.clone(), description: fget(&f, "description"), ssh_keys: keys, role, access, ..Default::default() };
+    errs.extend(validate_user_access(&u));
     if errs.is_empty() {
         match hash(pass).await {
             Ok(h) => u.bcrypt_hash = h,
@@ -234,12 +266,19 @@ pub async fn save_edit(State(st): State<S>, Extension(s): Extension<Sess>, UrlPa
     }
     let description = fget(&f, "description");
     let remove_totp = fon(&f, "remove_totp");
+    let (role, access) = form_access(&f);
     let changed_pass = new_hash.is_some();
     let r = if errs.is_empty() {
         st.mutate(|c| {
             let Some(u) = c.users.iter_mut().find(|u| u.name == name) else { return Err(vec!["No such user.".into()]) };
             u.description = description;
             u.ssh_keys = keys;
+            u.role = role;
+            u.access = access;
+            let e = validate_user_access(u);
+            if !e.is_empty() {
+                return Err(e);
+            }
             if let Some(h) = new_hash {
                 u.bcrypt_hash = h;
             }

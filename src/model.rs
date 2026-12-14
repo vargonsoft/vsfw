@@ -488,6 +488,60 @@ pub struct User {
     /// SSH public keys (authorized_keys lines) that may log in as root.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ssh_keys: Vec<String>,
+    /// "" (administrator: everything) or "limited" (the sections in `access`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub role: String,
+    /// limited: section (USER_SECTIONS) → "view" or "edit"; absent sections are hidden.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub access: std::collections::BTreeMap<String, String>,
+}
+
+/// The parts of the web interface a limited user can be given, with what each covers.
+/// Users, backups (restoring changes users) and the pfSense import are for administrators only.
+pub const USER_SECTIONS: &[(&str, &str, &str)] = &[
+    ("status", "Status", "Services, traffic graphs, leases, routes, logs, generated files. Edit: restart services."),
+    ("interfaces", "Interfaces", "Interface assignments and settings."),
+    ("firewall", "Firewall", "Rules, NAT, aliases, schedules and the traffic shaper."),
+    ("services", "Services", "DHCP, DNS (except custom options), Dynamic DNS, UPnP and NTP."),
+    ("system", "System", "General setup, routing, logging, notifications, certificate and updates."),
+    ("diagnostics", "Diagnostics", "View: ARP/NDP and state tables. Edit: ping, traceroute, lookups, port tests, packet capture, removing states."),
+];
+
+impl User {
+    pub fn is_admin(&self) -> bool {
+        self.role != "limited"
+    }
+
+    /// May this user see (edit = false) or change (edit = true) a section?
+    pub fn can(&self, section: &str, edit: bool) -> bool {
+        self.is_admin()
+            || match self.access.get(section).map(String::as_str) {
+                Some("edit") => true,
+                Some("view") => !edit,
+                _ => false,
+            }
+    }
+
+    /// Can change at least one section (and so apply changes).
+    pub fn can_edit_any(&self) -> bool {
+        self.is_admin() || self.access.values().any(|v| v == "edit")
+    }
+}
+
+pub fn validate_user_access(u: &User) -> Vec<String> {
+    let mut e = vec![];
+    if !["", "limited"].contains(&u.role.as_str()) {
+        e.push(format!("User {}: unknown role '{}'.", u.name, u.role));
+    }
+    for (k, v) in &u.access {
+        if !USER_SECTIONS.iter().any(|(s, _, _)| s == k) || !["view", "edit"].contains(&v.as_str()) {
+            e.push(format!("User {}: unknown access '{k} = {v}'.", u.name));
+        }
+    }
+    if !u.is_admin() && !u.ssh_keys.is_empty() {
+        e.push(format!("User {}: SSH keys log in as root, so only administrators can have them.", u.name));
+    }
+    e
 }
 
 pub fn valid_user_name(n: &str) -> bool {
@@ -2298,6 +2352,12 @@ pub fn config_hash(c: &Config) -> String {
 
 pub fn validate(c: &Config) -> Vec<String> {
     let mut e = vec![];
+    for u in &c.users {
+        e.extend(validate_user_access(u));
+    }
+    if !c.users.is_empty() && !c.users.iter().any(User::is_admin) {
+        e.push("At least one user must be an administrator.".into());
+    }
     for r in c.routes.iter().filter(|r| r.enabled) {
         for m in validate_route(c, r) {
             e.push(format!("Static route {}: {m}", r.network));
