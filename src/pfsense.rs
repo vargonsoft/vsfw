@@ -569,6 +569,22 @@ fn import_gateways(root: Node, c: &mut Config, n: &mut Notes) {
         }
     }
 
+    // System > Routing > Gateways: Default gateway IPv4 / IPv6 (a gateway name, a group, or automatic).
+    if let Some(gws) = child(root, "gateways") {
+        for (tag, fam) in [("defaultgw4", 4), ("defaultgw6", 6)] {
+            let name = text(gws, tag);
+            if name.is_empty() || name == "-" {
+                continue;
+            }
+            match items.iter().find(|g| text(**g, "name") == name).map(|g| text(*g, "interface")) {
+                Some(id) if c.iface(&id).is_some_and(|i| i.is_wan()) => {
+                    if fam == 4 { c.default_wan4 = id } else { c.default_wan6 = id }
+                }
+                _ => n.skip("Gateways", format!("Default IPv{fam} gateway '{name}' is a gateway group or not a WAN gateway; the first WAN is the default.")),
+            }
+        }
+    }
+
     let Some(sr) = child(root, "staticroutes") else { return };
     for r in kids(sr, "route") {
         let network = text(r, "network");
@@ -578,10 +594,10 @@ fn import_gateways(root: Node, c: &mut Config, n: &mut Notes) {
             n.skip("Static routes", format!("Route to {network}: gateway '{gwname}' is not defined; not imported."));
             continue;
         };
-        let addr = text(*g, "gateway");
+        let mut addr = text(*g, "gateway");
         if addr == "dynamic" {
-            n.skip("Static routes", format!("Route to {network} uses the DHCP-assigned gateway {gwname}, which static routes cannot name yet; not imported."));
-            continue;
+            // WAN_DHCP / WAN_DHCP6: the gateway the WAN learns automatically.
+            addr = "dhcp".into();
         }
         let route = StaticRoute {
             enabled: !has(r, "disabled"),
@@ -1451,10 +1467,13 @@ pub(crate) mod tests {
         let wan = c.iface("wan").unwrap();
         assert!(wan.monitor);
         assert_eq!(wan.monitor_ip4, "192.0.2.53");
-        assert_eq!(c.routes.len(), 1);
+        assert_eq!(c.routes.len(), 2);
         let r = &c.routes[0];
         assert_eq!((r.network.as_str(), r.gateway.as_str(), r.interface.as_str(), r.description.as_str()), ("10.50.0.0/16", "10.20.30.2", "lan", "Lab network"));
-        assert!(notes.iter().any(|n| n.msg.contains("198.51.100.0/24") && n.msg.contains("DHCP-assigned")));
+        let r = &c.routes[1];
+        assert_eq!((r.network.as_str(), r.gateway.as_str(), r.interface.as_str()), ("198.51.100.0/24", "dhcp", "wan"));
+        assert_eq!(c.default_wan4, "wan");
+        assert!(!notes.iter().any(|n| n.msg.contains("198.51.100.0/24")));
     }
 
     #[test]

@@ -113,6 +113,7 @@
 			<ipprotocol>inet</ipprotocol>
 			<monitor_disable></monitor_disable>
 		</gateway_item>
+		<defaultgw4>WAN_DHCP</defaultgw4>
 	</gateways>
 	<staticroutes>
 		<route>

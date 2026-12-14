@@ -127,6 +127,11 @@ fn thresholds_form(c: &Config, errs: &[String]) -> Markup {
     html! {
         (errors(errs))
         form method="post" action="/system/routing" {
+            (panel("Default Gateway", html! {
+                @let wans: Vec<(String, String)> = std::iter::once((String::new(), "First WAN in the interface list".to_string())).chain(c.wans().map(|w| (w.id.clone(), w.label()))).collect();
+                (select_field("IPv4", "default_wan4", &c.default_wan4, &as_opts(&wans), "The WAN whose gateway carries the internet traffic. The other WANs' gateways are backups: their default routes stay installed with a lower priority, in interface order."))
+                (select_field("IPv6", "default_wan6", &c.default_wan6, &as_opts(&wans), ""))
+            }))
             (panel("Monitoring Thresholds", html! {
                 p.muted.small { "Each monitored gateway is pinged once per second. Latency and loss are averaged over the last 60 seconds." }
                 (number_field("Degraded latency (ms)", "latency_high", g.latency_high, "Average latency at which a gateway is shown as degraded."))
@@ -162,9 +167,16 @@ pub async fn gateways(State(st): State<S>, Extension(s): Extension<Sess>) -> Res
 pub async fn thresholds_save(State(st): State<S>, Extension(s): Extension<Sess>, Form(f): Form<F>) -> Response {
     let n = |k: &str| fget(&f, k).parse::<u32>().unwrap_or(0);
     let g = GatewayMonitor { latency_high: n("latency_high"), latency_down: n("latency_down"), loss_high: n("loss_high"), loss_down: n("loss_down") };
+    let (d4, d6) = (fget(&f, "default_wan4"), fget(&f, "default_wan6"));
     let r = st
         .mutate(|c| {
+            for (fam, id) in [("IPv4", &d4), ("IPv6", &d6)] {
+                if !id.is_empty() && c.iface(id).is_none_or(|i| !i.is_wan() || !i.enabled) {
+                    return Err(vec![format!("Default {fam} gateway: choose an enabled WAN interface.")]);
+                }
+            }
             c.gateway_monitor = g.clone();
+            (c.default_wan4, c.default_wan6) = (d4.clone(), d6.clone());
             Ok(())
         })
         .await;
@@ -273,7 +285,7 @@ fn route_form(c: &Config, r: &StaticRoute, errs: &[String]) -> Markup {
                 (text_field("Network", "network", &r.network, "Destination network in CIDR notation. Example: 10.50.0.0/16 or 2001:db8:50::/48."))
                 (select_field("Interface", "interface", &r.interface, &as_opts(&ifaces), "Interface the traffic leaves through."))
                 (text_field("Gateway", "gateway", &r.gateway,
-                    "Router that forwards the traffic, on the selected interface's network. When blank, the network is reached directly on the interface."))
+                    "Router that forwards the traffic, on the selected interface's network. When blank, the network is reached directly on the interface. dhcp: the gateway a WAN learns automatically (DHCP for IPv4 networks, router advertisements for IPv6 networks)."))
                 (text_field("Description", "description", &r.description, ""))
             }))
             (save_bar("/system/routing/routes"))

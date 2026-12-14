@@ -13,10 +13,15 @@ pub struct NetFile {
 
 const DIR: &str = "/etc/systemd/network";
 
-/// Route priority for a WAN's default routes: the first WAN wins, the others
-/// are backups (lower numbers are preferred).
-fn wan_metric(c: &Config, id: &str) -> u32 {
-    let idx = c.wans().position(|w| w.id == id).unwrap_or(0) as u32;
+/// Route priority for a WAN's default routes: the chosen default WAN (or the
+/// first WAN) wins, the others are backups in order (lower numbers are preferred).
+fn wan_metric(c: &Config, id: &str, default: &str) -> u32 {
+    let mut order: Vec<&str> = c.wans().map(|w| w.id.as_str()).collect();
+    if let Some(p) = order.iter().position(|w| *w == default) {
+        let d = order.remove(p);
+        order.insert(0, d);
+    }
+    let idx = order.iter().position(|w| *w == id).unwrap_or(0) as u32;
     1024 + 100 * idx
 }
 
@@ -73,7 +78,8 @@ fn network(c: &Config, i: &Interface) -> String {
     let dhcp6 = i.ipv6 == "dhcp6";
     let track = i.ipv6 == "track" && c.has_ipv6_prefix(i);
     let static6 = is_cidr6(&i.ipv6);
-    let metric = wan_metric(c, &i.id);
+    let metric = wan_metric(c, &i.id, &c.default_wan4);
+    let metric6 = wan_metric(c, &i.id, &c.default_wan6);
 
     l!("# {HEADER}");
     l!("# {} ({}), {}", i.label(), i.id, if i.is_wan() { "WAN" } else { "LAN" });
@@ -138,7 +144,7 @@ fn network(c: &Config, i: &Interface) -> String {
     if i.is_wan() && static6 && !i.gateway6.is_empty() {
         l!("[Route]");
         l!("Gateway={}", i.gateway6);
-        l!("Metric={metric}");
+        l!("Metric={metric6}");
         l!("");
     }
     for r in c.routes.iter().filter(|r| r.enabled && r.interface == i.id) {
@@ -149,6 +155,9 @@ fn network(c: &Config, i: &Interface) -> String {
         l!("Destination={}", r.network);
         if r.gateway.is_empty() {
             l!("Scope=link");
+        } else if r.gateway == "dhcp" {
+            // The gateway networkd learns: from DHCPv4, or from router advertisements.
+            l!("Gateway={}", if is_cidr6(&r.network) { "_ipv6ra" } else { "_dhcp4" });
         } else {
             l!("Gateway={}", r.gateway);
         }
@@ -187,7 +196,7 @@ fn network(c: &Config, i: &Interface) -> String {
         l!("");
         l!("[IPv6AcceptRA]");
         l!("UseDNS=yes");
-        l!("RouteMetric={metric}");
+        l!("RouteMetric={metric6}");
         if i.pd_length > 0 {
             l!("# Ask for a prefix even if the ISP's router advertisement doesn't say to.");
             l!("DHCPv6Client=always");
@@ -260,6 +269,12 @@ mod tests {
         let f = files(&c);
         assert!(file(&f, "20-vsfw-wan.network").contains("RouteMetric=1024"));
         assert!(file(&f, "20-vsfw-opt4.network").contains("RouteMetric=1124"));
+        // A chosen default WAN comes first; the others keep their order.
+        let mut c2 = c.clone();
+        c2.default_wan4 = "opt4".into();
+        let f2 = files(&c2);
+        assert!(file(&f2, "20-vsfw-opt4.network").contains("[DHCPv4]") == file(&f, "20-vsfw-opt4.network").contains("[DHCPv4]"));
+        assert!(file(&f2, "20-vsfw-wan.network").contains("RouteMetric=1124"));
     }
 
     #[test]
@@ -273,6 +288,13 @@ mod tests {
         let s = network(&c, &lan);
         assert!(s.contains("[Route]\nDestination=10.20.0.0/16\nGateway=10.0.0.2\n"));
         assert!(s.contains("[Route]\nDestination=10.30.0.0/16\nScope=link\n"));
+        let mut d = c.clone();
+        d.routes = vec![StaticRoute { network: "198.51.100.0/24".into(), gateway: "dhcp".into(), interface: "lan".into(), ..Default::default() }];
+        assert!(!validate_route(&d, &d.routes[0]).is_empty(), "dhcp needs a DHCP WAN");
+        let wan = d.wans().next().unwrap().id.clone();
+        d.routes[0].interface = wan;
+        assert!(validate_route(&d, &d.routes[0]).is_empty(), "{:?}", validate_route(&d, &d.routes[0]));
+        assert!(files(&d).iter().any(|f| f.content.contains("Destination=198.51.100.0/24\nGateway=_dhcp4\n")));
         assert!(!s.contains("10.40.0.0"));
         assert!(validate_route(&c, &c.routes[0]).is_empty());
         let bad = StaticRoute { network: "10.20.0.0/16".into(), gateway: "2001:db8::1".into(), interface: "nope".into(), ..Default::default() };

@@ -40,6 +40,10 @@ pub struct Config {
     pub logging: Logging,
     pub routes: Vec<StaticRoute>,
     pub gateway_monitor: GatewayMonitor,
+    /// The WAN whose gateway is the default route, per IP version (interface
+    /// id); empty: the first WAN. The other WANs' default routes are backups.
+    pub default_wan4: String,
+    pub default_wan6: String,
     pub ntp: Ntp,
 }
 
@@ -83,7 +87,8 @@ pub struct StaticRoute {
     pub enabled: bool,
     /// Destination network in CIDR notation (IPv4 or IPv6).
     pub network: String,
-    /// Next hop; blank = the network is directly reachable on the interface.
+    /// Next hop; blank = the network is directly reachable on the interface;
+    /// "dhcp" = the gateway learned on that WAN by DHCP (IPv4) or router advertisements (IPv6).
     pub gateway: String,
     /// Interface id the route leaves through.
     pub interface: String,
@@ -196,6 +201,8 @@ impl Default for Config {
             logging: Logging::default(),
             routes: vec![],
             gateway_monitor: GatewayMonitor::default(),
+            default_wan4: String::new(),
+            default_wan6: String::new(),
             ntp: Ntp::default(),
             system: System::default(),
             management: Management::default(),
@@ -1346,7 +1353,16 @@ pub fn validate_route(c: &Config, r: &StaticRoute) -> Vec<String> {
     if !v4 && !v6 {
         e.push(format!("Network '{}' must be in CIDR notation. Example: 10.20.0.0/16.", r.network));
     }
-    if !r.gateway.is_empty() {
+    if r.gateway == "dhcp" {
+        match c.iface(&r.interface) {
+            Some(i) if v4 && i.is_wan() && i.ipv4 == "dhcp" => {}
+            Some(i) if v6 && i.is_wan() && i.ipv6 == "dhcp6" => {}
+            _ => e.push(format!(
+                "Gateway 'dhcp' needs a WAN interface that gets its {} gateway automatically (DHCP for IPv4, DHCPv6 for IPv6).",
+                if v6 { "IPv6" } else { "IPv4" }
+            )),
+        }
+    } else if !r.gateway.is_empty() {
         if (v4 && !is_ipv4(&r.gateway)) || (v6 && !is_ipv6(&r.gateway)) || (!v4 && !v6 && !is_ipv4(&r.gateway) && !is_ipv6(&r.gateway)) {
             e.push(format!("Gateway '{}' must be an address of the same family as the network.", r.gateway));
         }
@@ -1492,6 +1508,11 @@ pub fn validate(c: &Config) -> Vec<String> {
     }
     if !(5..=1440).contains(&c.management.session_minutes) {
         e.push("Session timeout must be in the range 5-1440 minutes.".into());
+    }
+    for (fam, id) in [("IPv4", &c.default_wan4), ("IPv6", &c.default_wan6)] {
+        if !id.is_empty() && c.iface(id).is_none_or(|i| !i.is_wan()) {
+            e.push(format!("Default {fam} gateway: '{id}' is not a WAN interface."));
+        }
     }
     for d in &c.dhcp6 {
         for m in validate_ra(d) {
