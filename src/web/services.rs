@@ -213,12 +213,24 @@ fn static4_form(m: &StaticMap4, errs: &[String], cancel: &str) -> Markup {
     }
 }
 
-pub async fn static4_edit(State(st): State<S>, Extension(s): Extension<Sess>, Path((id, idx)): Path<(String, String)>) -> Response {
+pub async fn static4_edit(
+    State(st): State<S>,
+    Extension(s): Extension<Sess>,
+    Path((id, idx)): Path<(String, String)>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
     let ctx = st.ctx(&s).await;
     let c = st.config().await;
     let Some(i) = c.iface(&id) else { return not_found() };
     match lookup(&dhcp4_of(&c, i).static_maps, &idx) {
-        Some(m) => html(page(&ctx, &["Services", "DHCP Server", &i.label(), "Static Mapping"], static4_form(&m, &[], &format!("/services/dhcp/{id}")))),
+        Some(mut m) => {
+            // New mapping from Status > DHCP Leases: start from the lease.
+            if idx == "new" {
+                let g = |k: &str| q.get(k).map(|v| v.trim().to_string()).unwrap_or_default();
+                (m.mac, m.ip, m.hostname) = (g("mac"), g("ip"), g("hostname"));
+            }
+            html(page(&ctx, &["Services", "DHCP Server", &i.label(), "Static Mapping"], static4_form(&m, &[], &format!("/services/dhcp/{id}"))))
+        }
         None => not_found(),
     }
 }

@@ -3,6 +3,7 @@
 mod firewall;
 mod pages;
 mod services;
+mod leases;
 mod logs;
 mod ntp;
 mod routing;
@@ -337,6 +338,7 @@ fn router(st: S) -> Router {
         .route("/system/routing/routes/edit/{idx}", get(routing::route_edit).post(routing::route_save))
         .route("/system/routing/routes/{idx}/{op}", post(routing::route_op))
         .route("/status/routes", get(routing::status_routes))
+        .route("/status/leases", get(leases::view))
         .route("/interfaces", get(pages::assignments).post(pages::iface_add))
         .route("/interfaces/{iface}", get(pages::interface).post(pages::interface_save))
         .route("/interfaces/{iface}/delete", post(pages::iface_delete))
