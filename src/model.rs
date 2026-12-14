@@ -47,6 +47,40 @@ pub struct Config {
     pub ntp: Ntp,
     /// Smart queue management (CAKE) per WAN.
     pub sqm: Vec<Sqm>,
+    pub updates: Updates,
+}
+
+/// Automatic Debian updates (the vsfw-updates timer).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Updates {
+    /// off | security | all
+    pub auto: String,
+    /// Daily, local time "HH:MM".
+    pub time: String,
+    /// Restart afterwards when a new kernel (or a package) needs it.
+    pub reboot: bool,
+}
+
+impl Default for Updates {
+    fn default() -> Self {
+        Updates { auto: "off".into(), time: "04:00".into(), reboot: false }
+    }
+}
+
+pub fn valid_hhmm(s: &str) -> bool {
+    matches!(s.split_once(':'), Some((h, m)) if h.len() == 2 && m.len() == 2 && h.parse::<u8>().is_ok_and(|h| h < 24) && m.parse::<u8>().is_ok_and(|m| m < 60))
+}
+
+pub fn validate_updates(u: &Updates) -> Vec<String> {
+    let mut e = vec![];
+    if !["off", "security", "all"].contains(&u.auto.as_str()) {
+        e.push(format!("Updates: unknown mode '{}'.", u.auto));
+    }
+    if !valid_hhmm(&u.time) {
+        e.push(format!("Updates: '{}' is not a time (HH:MM).", u.time));
+    }
+    e
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -241,6 +275,7 @@ impl Default for Config {
             default_wan4: String::new(),
             default_wan6: String::new(),
             sqm: vec![],
+            updates: Updates::default(),
             ntp: Ntp::default(),
             system: System::default(),
             management: Management::default(),
@@ -1803,6 +1838,7 @@ pub fn validate(c: &Config) -> Vec<String> {
             }
         }
     }
+    e.extend(validate_updates(&c.updates));
     e.extend(validate_certificate(c));
     for q in &c.sqm {
         e.extend(validate_sqm(c, q));

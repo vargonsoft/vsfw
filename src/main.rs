@@ -8,6 +8,7 @@ mod renumber;
 mod syslog;
 mod totp;
 mod traffic;
+mod updates;
 mod dnsq;
 mod console;
 mod dnswatch;
@@ -123,6 +124,16 @@ enum Cmd {
         #[arg(long)]
         stop: bool,
     },
+    /// Debian updates: check, install [--security] [--reboot], start (in the background), reboot. Needs root.
+    Updates {
+        action: String,
+        #[arg(long)]
+        security: bool,
+        #[arg(long)]
+        reboot: bool,
+        #[arg(long, default_value = "/var/lib/vsfw/apply")]
+        apply_dir: PathBuf,
+    },
     /// Monitor the WAN gateways (the vsfw-gwmon service).
     Gwmon {
         #[arg(long, default_value = gwmon::POLICY)]
@@ -184,6 +195,16 @@ fn main() -> Result<()> {
         }
         Cmd::Rollback { dir } => apply::rollback(&dir),
         Cmd::Gwmon { policy } => gwmon::run(&policy),
+        Cmd::Updates { action, security, reboot, apply_dir } => match action.as_str() {
+            "check" => updates::check(),
+            "install" => updates::install(security, reboot, &apply_dir),
+            "start" => updates::start_now(),
+            "reboot" => {
+                std::process::Command::new("systemctl").arg("reboot").status()?;
+                Ok(())
+            }
+            _ => anyhow::bail!("unknown action '{action}' (check, install, start or reboot)"),
+        },
         Cmd::Sqm { policy, stop } => {
             if stop { sqm::stop() } else { sqm::start(&policy) }
         }

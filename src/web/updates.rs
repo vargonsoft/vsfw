@@ -1,0 +1,119 @@
+//! System > Updates: pending Debian updates, installing them, and automatic updates.
+
+use super::ui::*;
+use super::*;
+use crate::model::*;
+use axum::Extension;
+use maud::{Markup, html};
+
+struct Info {
+    pkgs: Vec<crate::updates::Pkg>,
+    checked: u64,
+    reboot: Option<String>,
+    running: bool,
+}
+
+fn info() -> Info {
+    Info { pkgs: crate::updates::pending(), checked: crate::updates::last_check(), reboot: crate::updates::reboot_needed(), running: crate::updates::running_now() }
+}
+
+fn form(c: &Config, i: &Info, errs: &[String]) -> Markup {
+    let u = &c.updates;
+    let sec = i.pkgs.iter().filter(|p| p.security).count();
+    html! {
+        (errors(errs))
+        @if i.running { div.alert.alert-info { "Updates are being installed. " a href="/status/logs/updates" { "Follow the log" } "; reload this page when it is done." } }
+        @if let Some(why) = &i.reboot {
+            div.alert.alert-warning {
+                "A restart is needed: " (why) ". "
+                (post_btn("/system/updates/reboot", "Restart now", "Restart the firewall", "danger", Some("Restart the firewall now? The network is down until it is back up (usually under a minute).")))
+            }
+        }
+        (panel_flush("Pending Updates", html! {
+            p.panel-note {
+                @if i.checked == 0 { "The package lists have not been downloaded yet." }
+                @else { "Package lists from " time data-ts=(i.checked) { (i.checked) } ". " }
+                @if !i.pkgs.is_empty() { (i.pkgs.len()) " update(s), " (sec) " of them security updates." }
+            }
+            table.table {
+                thead { tr { th { "Package" } th { "Installed" } th { "New" } th { "From" } } }
+                tbody {
+                    @if i.pkgs.is_empty() { (empty_row(4, "The system is up to date.")) }
+                    @for p in &i.pkgs {
+                        tr {
+                            td { (p.name) @if p.name == "vsfw" { " " span.badge.badge-info { "vsfw" } } }
+                            td.mono { (p.old) } td.mono { (p.new) }
+                            td { (p.suite) @if p.security { " " span.badge.badge-warn { "security" } } }
+                        }
+                    }
+                }
+            }
+        }))
+        div.form-actions {
+            (post_btn("/system/updates/check", "Check now", "Download the package lists again", "", None))
+            @if !i.pkgs.is_empty() && !i.running {
+                (post_btn("/system/updates/install", "Install all now", "Install every pending update", "primary", Some("Install all pending updates now? Services restart as their packages are updated.")))
+            }
+        }
+        form method="post" {
+            (panel("Automatic Updates", html! {
+                (select_field("Install", "auto", &u.auto, &[("off", "Off: only when started here"), ("security", "Security updates daily"), ("all", "All updates daily")],
+                    "Updates are not installed while a configuration change waits for confirmation."))
+                (text_field("Time", "time", &u.time, "Local time, HH:MM; the start varies by up to 10 minutes. Missed runs (firewall off) run at the next start."))
+                (check_field("Restart", "reboot", u.reboot, "Restart afterwards when a new kernel needs it", "Otherwise the restart is shown here and waits for you."))
+            }))
+            (save_bar(""))
+        }
+    }
+}
+
+async fn show(st: &S, s: &Sess, errs: &[String]) -> Response {
+    let ctx = st.ctx(s).await;
+    let c = st.config().await;
+    let errs = errs.to_vec();
+    let body = tokio::task::spawn_blocking(move || form(&c, &info(), &errs)).await.unwrap_or_default();
+    html(page(&ctx, &["System", "Updates"], body))
+}
+
+pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
+    show(&st, &s, &[]).await
+}
+
+pub async fn save(State(st): State<S>, Extension(s): Extension<Sess>, Form(f): Form<F>) -> Response {
+    let u = Updates { auto: fget(&f, "auto"), time: fget(&f, "time"), reboot: fon(&f, "reboot") };
+    let r = st
+        .mutate(|c| {
+            let e = validate_updates(&u);
+            if !e.is_empty() {
+                return Err(e);
+            }
+            c.updates = u.clone();
+            Ok(())
+        })
+        .await;
+    match r {
+        Ok(()) => back(&st, &s, "/system/updates", "success", "Saved. Apply the change to set the timer."),
+        Err(e) => show(&st, &s, &e).await,
+    }
+}
+
+pub async fn check(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
+    match st.privileged(&["updates", "check"]).await {
+        Ok(_) => back(&st, &s, "/system/updates", "success", "Package lists downloaded."),
+        Err(e) => back(&st, &s, "/system/updates", "danger", format!("Checking failed: {}", e.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(""))),
+    }
+}
+
+pub async fn install(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
+    match st.privileged(&["updates", "start"]).await {
+        Ok(_) => back(&st, &s, "/system/updates", "success", "Installing updates in the background."),
+        Err(e) => back(&st, &s, "/system/updates", "danger", e.trim().to_string()),
+    }
+}
+
+pub async fn reboot(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
+    match st.privileged(&["updates", "reboot"]).await {
+        Ok(_) => back(&st, &s, "/system/updates", "success", "Restarting."),
+        Err(e) => back(&st, &s, "/system/updates", "danger", e.trim().to_string()),
+    }
+}

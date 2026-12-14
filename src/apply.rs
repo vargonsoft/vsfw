@@ -451,6 +451,13 @@ fn units(log: &mut Log) {
             log.quiet("systemctl", &["disable", "--now", unit]);
         }
     }
+    // Automatic updates: the timer only (starting the service would install updates now).
+    if exists("/etc/systemd/system/vsfw-updates.timer") {
+        log.run("systemctl", &["enable", "vsfw-updates.timer"]);
+        log.run("systemctl", &["restart", "vsfw-updates.timer"]);
+    } else {
+        log.quiet("systemctl", &["disable", "--now", "vsfw-updates.timer"]);
+    }
     // With its unit file gone, systemd forgets the unit's ExecStop at daemon-reload,
     // so the traffic shaper is removed here.
     if !exists("/etc/systemd/system/vsfw-sqm.service") {

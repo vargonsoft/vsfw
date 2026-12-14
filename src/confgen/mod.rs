@@ -254,6 +254,38 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
             secret: false,
         });
     }
+    if c.updates.auto != "off" {
+        let mut flags = String::new();
+        if c.updates.auto == "security" {
+            flags.push_str(" --security");
+        }
+        if c.updates.reboot {
+            flags.push_str(" --reboot");
+        }
+        files.push(GenFile {
+            path: "/etc/systemd/system/vsfw-updates.service".into(),
+            mode: 0o644,
+            content: format!(
+                "# {}\n[Unit]\nDescription=vsfw automatic updates\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=oneshot\nExecStart={} updates install{flags}\n",
+                crate::confgen::HEADER,
+                crate::VSFW_BIN
+            ),
+            purpose: "Installs Debian updates (started by vsfw-updates.timer)".into(),
+            secret: false,
+        });
+        files.push(GenFile {
+            path: "/etc/systemd/system/vsfw-updates.timer".into(),
+            mode: 0o644,
+            content: format!(
+                "# {}\n[Unit]\nDescription=vsfw automatic updates, daily at {}\n\n[Timer]\nOnCalendar=*-*-* {}:00\nRandomizedDelaySec=10min\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n",
+                crate::confgen::HEADER,
+                c.updates.time,
+                c.updates.time
+            ),
+            purpose: "Daily time of the automatic updates".into(),
+            secret: false,
+        });
+    }
     if c.upnp.enabled {
         files.push(GenFile {
             path: format!("{GEN_DIR}/miniupnpd.conf"),

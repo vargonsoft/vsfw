@@ -4,6 +4,7 @@ mod firewall;
 mod pages;
 mod services;
 mod cert;
+mod updates;
 mod shaper;
 mod backup;
 mod diag;
@@ -538,6 +539,10 @@ fn router(st: S) -> Router {
         .route("/status/routes", get(routing::status_routes))
         .route("/status/leases", get(leases::view))
         .route("/login/code", get(login_code_get).post(login_code_post))
+        .route("/system/updates", get(updates::view).post(updates::save))
+        .route("/system/updates/check", post(updates::check))
+        .route("/system/updates/install", post(updates::install))
+        .route("/system/updates/reboot", post(updates::reboot))
         .route("/system/certificate", get(cert::view).post(cert::save))
         .route("/system/certificate/upload", post(cert::upload))
         .route("/system/certificate/acme", post(cert::acme_now))
