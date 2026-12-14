@@ -19,7 +19,9 @@ It can import a pfSense `config.xml` and reports anything it can't carry over.
   or 5424); traffic graphs (last hour, day and 30 days); Status > Services
   (start, stop, restart); Diagnostics: ARP and NDP tables, ping, traceroute,
   DNS lookup, TCP port test, packet capture (pcap download) and the connection
-  states (view, reset).
+  states (view, reset); several administrators with optional two-factor login
+  (TOTP) and SSH keys; NTS for time servers; static routes through a DHCP
+  gateway and a chosen default WAN.
 - Not yet: see [TODO.md](TODO.md).
 
 ## Install
@@ -47,6 +49,24 @@ Nothing on the network changes until Apply is selected. dnsmasq, chrony
 and nftables are installed as dependencies; install `miniupnpd` for UPnP.
 vsfw runs these under its own `vsfw-*` units and disables the
 distribution's.
+
+On the first Apply, vsfw takes the devices it configures over from the
+other network managers: their stanzas in `/etc/network/interfaces` are
+commented out, NetworkManager gets an unmanaged-devices drop-in, a
+standalone `dhcpcd.service` is stopped and disabled, and generated
+`.network` files for the same devices (netplan's `10-netplan-*`) are masked
+in `/etc/systemd/network`. A rollback puts all of it back.
+
+### Releases and the apt repository
+
+```sh
+sh packaging/release.sh --image --sign <gpg key>   # target/release/<version>/ and target/apt/
+```
+
+builds the package, the disk image, `SHA256SUMS` and an apt repository
+(`target/apt`, kept between releases so it holds every version). Publish
+that directory with any web server; firewalls then install and upgrade with
+apt (the `.sources` stanza is in the script's header).
 
 ## Disk image
 

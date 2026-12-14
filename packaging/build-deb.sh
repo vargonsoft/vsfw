@@ -2,7 +2,8 @@
 # Build vsfw_<version>_<arch>.deb in target/. Run on Debian 13 with Rust installed.
 set -eu
 cd "$(dirname "$0")/.."
-VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+# VSFW_VERSION overrides the package version (e.g. for a test build).
+VERSION=${VSFW_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
 ARCH=$(dpkg --print-architecture)
 cargo build --release --locked
 ROOT=target/deb/vsfw_${VERSION}_${ARCH}
