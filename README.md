@@ -8,20 +8,31 @@ files that implement it: nftables (firewall and NAT), systemd-networkd
 router advertisements), chrony (NTP) and miniupnpd (UPnP/NAT-PMP). Dynamic
 DNS is built in (46 services, including Namecheap, Cloudflare, Route 53,
 Azure DNS, Duck DNS, No-IP, the dyndns2 protocol and a custom URL), as are
-RFC 2136 updates signed with a TSIG key to an own DNS server.
+RFC 2136 updates signed with a TSIG key to an own DNS server. DNS over TLS
+is built in as well; an optional resolver mode uses unbound.
 It can import a pfSense `config.xml` and reports anything it can't carry over.
 
 ## Status
 
 - Working: importer, generators, web UI; any number of WAN/LAN interfaces,
-  VLANs, and host/network/port aliases; live apply with automatic rollback;
-  firewall, service and login logs, and remote syslog (UDP or TCP, RFC 3164
-  or 5424); traffic graphs (last hour, day and 30 days); Status > Services
-  (start, stop, restart); Diagnostics: ARP and NDP tables, ping, traceroute,
-  DNS lookup, TCP port test, packet capture (pcap download) and the connection
-  states (view, reset); several administrators with optional two-factor login
-  (TOTP) and SSH keys; NTS for time servers; static routes through a DHCP
-  gateway and a chosen default WAN.
+  VLANs; host, network, port, URL table and GeoIP aliases; live apply with
+  automatic rollback.
+- Firewall: rules with schedules, separators, floating rules and connection
+  limits; port forwards, 1:1 NAT and automatic, hybrid or manual outbound
+  NAT; CAKE traffic shaping (SQM).
+- DNS: host and domain overrides; upstream over plain DNS, DNS over TLS, or
+  unbound resolving with DNSSEC.
+- System: users who are administrators or limited to chosen sections, with
+  optional two-factor login (TOTP) and SSH keys; web certificate uploaded or
+  from ACME; Debian updates (check, install, automatic); email and webhook
+  notifications; NTS for time servers; static routes through a DHCP gateway
+  and a chosen default WAN.
+- Status and logs: firewall, service and login logs, and remote syslog (UDP,
+  TCP or TLS, RFC 3164 or 5424, chosen source address); traffic graphs (last
+  hour, day and 30 days); Status > Services (start, stop, restart).
+- Diagnostics: ARP and NDP tables, ping, traceroute, DNS lookup, TCP port
+  test, packet capture (pcap download) and the connection states (view,
+  reset).
 - Not yet: see [TODO.md](TODO.md).
 
 ## Install
@@ -46,7 +57,8 @@ sudo systemctl restart vsfw
 ```
 
 Nothing on the network changes until Apply is selected. dnsmasq, chrony
-and nftables are installed as dependencies; install `miniupnpd` for UPnP.
+and nftables are installed as dependencies; install `miniupnpd` for UPnP,
+and `unbound` with `dns-root-data` for the resolver mode.
 vsfw runs these under its own `vsfw-*` units and disables the
 distribution's.
 

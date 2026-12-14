@@ -37,28 +37,11 @@ run against a real ISP.
 
 ## Useful soon
 
-- **Web UI certificate.** ACME (Let's Encrypt) or an uploaded certificate in
-  place of the self-signed one.
-- **Updates.** Show pending Debian updates (and a newer vsfw from the
-  repository); unattended-upgrades setting.
-- **DNS.**
-  - Domain overrides (pfSense DNS Forwarder > Domain Overrides: a domain
-    sent to another server); host overrides are done.
-  - DNS over TLS to upstream servers (would need unbound or stubby).
-  - Optional DNS Resolver mode (unbound) as in pfSense's default.
-- **Smart queueing (SQM).** CAKE or fq_codel on WAN with a bandwidth setting:
-  the usual fix for bufferbloat, and simple on Linux (pfSense: limiters).
-- **Firewall extras.** Rule schedules, rule separators/groups, floating rules,
-  1:1 NAT, manual outbound NAT rules (static port for game consoles),
-  per-rule state limits.
-- **Aliases.** URL table aliases (block lists fetched on a timer), GeoIP
-  country aliases.
-- **Notifications.** Email or webhook alerts on gateway down, apply rollback,
-  failed logins, Dynamic DNS failure.
-- **Remote syslog extras.** TLS (RFC 5425) and a chosen source address
-  (pfSense's source address setting is not imported).
-- **Users extras.** WebAuthn/passkeys; per-user privileges (pfSense's
-  privilege lists; every vsfw user is an administrator).
+- **Users extras.** WebAuthn/passkeys.
+- **Untested against the real thing.** ACME certificates (only failure
+  paths tested; a run against Pebble or Let's Encrypt staging is still to
+  do); the unbound resolver mode (unit tests only; unbound is not installed
+  on the dev VM).
 
 ## Later or maybe never
 
