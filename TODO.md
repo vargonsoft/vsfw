@@ -11,9 +11,6 @@ run against a real ISP.
   dhcpcd or NetworkManager; on a stock Debian install the first Apply has two
   network managers configuring the same ports. Also: an apt repository or
   release builds, and upgrade testing between versions.
-- **Console recovery.** A text menu on the console, like pfSense's: assign
-  interfaces, reset the admin password, restore a previous config, roll back
-  the last apply, reboot.
 - **Routing leftovers.** Static routes through a DHCP-assigned gateway
   (pfSense's "WAN_DHCP" routes are skipped on import); choosing the default
   gateway among several WANs.

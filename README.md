@@ -41,6 +41,16 @@ and nftables are installed as dependencies; install `ddclient` and
 `miniupnpd` for Dynamic DNS and UPnP. vsfw runs these under its own
 `vsfw-*` units and disables the distribution's.
 
+## Console
+
+`sudo vsfw console` opens a recovery menu for when the web interface is out
+of reach: assign network ports, set an interface address (with a new DHCP
+range when the subnet changes), reset a user's password, restore an earlier
+configuration from the history, apply (with the same confirm-or-roll-back
+window as the web interface), restart the web interface, reboot.
+`sudo systemctl enable --now vsfw-console` shows it on tty1 in place of the
+login prompt, like pfSense; the menu asks for no password.
+
 ## Commands
 
 ```sh

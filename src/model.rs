@@ -650,6 +650,11 @@ impl Config {
             f.write_all(text.as_bytes())?;
             f.sync_all()?;
         }
+        // Written by root (console, CLI): keep the file owned by the web interface's user,
+        // which must be able to read and replace it.
+        if let Some((uid, gid)) = config_owner(path) {
+            let _ = std::os::unix::fs::chown(&tmp, Some(uid), Some(gid));
+        }
         std::fs::rename(&tmp, path)?;
         Ok(())
     }
@@ -1205,6 +1210,17 @@ pub fn validate_route(c: &Config, r: &StaticRoute) -> Vec<String> {
         e.push(format!("Interface '{}' does not exist.", r.interface));
     }
     e
+}
+
+/// Owner for a new or replaced config file: the current file's, or else the vsfw user's.
+fn config_owner(path: &Path) -> Option<(u32, u32)> {
+    use std::os::unix::fs::MetadataExt;
+    if let Ok(m) = std::fs::metadata(path) {
+        return Some((m.uid(), m.gid()));
+    }
+    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+    let f: Vec<&str> = passwd.lines().find(|l| l.starts_with("vsfw:"))?.split(':').collect();
+    Some((f.get(2)?.parse().ok()?, f.get(3)?.parse().ok()?))
 }
 
 /// Identifies a configuration's content; recorded when a change is confirmed.

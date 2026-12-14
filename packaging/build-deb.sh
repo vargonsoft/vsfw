@@ -9,6 +9,7 @@ ROOT=target/deb/vsfw_${VERSION}_${ARCH}
 rm -rf "$ROOT"
 install -D -m 0755 target/release/vsfw "$ROOT/usr/sbin/vsfw"
 install -D -m 0644 packaging/vsfw.service "$ROOT/usr/lib/systemd/system/vsfw.service"
+install -D -m 0644 packaging/vsfw-console.service "$ROOT/usr/lib/systemd/system/vsfw-console.service"
 install -D -m 0440 packaging/sudoers "$ROOT/etc/sudoers.d/vsfw"
 install -D -m 0644 README.md "$ROOT/usr/share/doc/vsfw/README.md"
 install -D -m 0644 TODO.md "$ROOT/usr/share/doc/vsfw/TODO.md"

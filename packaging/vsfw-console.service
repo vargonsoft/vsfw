@@ -1,0 +1,23 @@
+# The vsfw console menu on tty1 in place of the login prompt (like pfSense).
+# Not enabled by default: the menu asks for no password, so anyone at the
+# keyboard can reset passwords. Other consoles (Alt+F2...) keep a login prompt.
+#   sudo systemctl enable --now vsfw-console
+[Unit]
+Description=vsfw console menu on tty1
+After=systemd-user-sessions.service plymouth-quit-wait.service
+Conflicts=getty@tty1.service
+Before=getty@tty1.service
+
+[Service]
+ExecStart=/usr/sbin/vsfw console
+StandardInput=tty
+StandardOutput=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

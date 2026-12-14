@@ -1,0 +1,376 @@
+//! Console menu (`vsfw console`, as root): recovery when the web interface is
+//! out of reach. Assign network ports, set an address, reset a password,
+//! restore an earlier configuration, apply, reboot.
+
+use crate::model::*;
+use anyhow::{Result, bail};
+use std::io::{BufRead, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+const CONFIRM_SECS: u64 = 120;
+
+unsafe extern "C" {
+    fn geteuid() -> u32;
+}
+
+struct Con<'a> {
+    config: &'a Path,
+    state: &'a Path,
+    apply_dir: &'a Path,
+}
+
+/// Read a line; None at end of input.
+fn ask(q: &str) -> Option<String> {
+    print!("{q}");
+    let _ = std::io::stdout().flush();
+    let mut s = String::new();
+    match std::io::stdin().lock().read_line(&mut s) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(s.trim().to_string()),
+    }
+}
+
+fn yes(q: &str) -> bool {
+    matches!(ask(&format!("{q} [y/N] ")).as_deref(), Some("y" | "Y" | "yes"))
+}
+
+fn secret(q: &str) -> Option<String> {
+    let echo = |on: bool| {
+        let _ = Command::new("stty").arg(if on { "echo" } else { "-echo" }).stdin(Stdio::inherit()).stderr(Stdio::null()).status();
+    };
+    echo(false);
+    let r = ask(q);
+    echo(true);
+    println!();
+    r
+}
+
+fn pause() {
+    let _ = ask("\nPress Enter to continue.");
+}
+
+fn run(prog: &str, args: &[&str]) -> String {
+    Command::new(prog).args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+}
+
+/// Network ports on this system: (name, MAC address, link state). Physical ports first.
+fn system_nics() -> Vec<(String, String, String)> {
+    let mut v: Vec<(bool, String, String, String)> = std::fs::read_dir("/sys/class/net")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n == "lo" {
+                return None;
+            }
+            let p = e.path();
+            let rd = |f: &str| std::fs::read_to_string(p.join(f)).unwrap_or_default().trim().to_string();
+            Some((!p.join("device").exists(), n, rd("address"), rd("operstate")))
+        })
+        .collect();
+    v.sort();
+    v.into_iter().map(|(_, n, m, s)| (n, m, s)).collect()
+}
+
+impl Con<'_> {
+    fn load(&self) -> Result<Config> {
+        if self.config.exists() { Config::load(self.config) } else { Ok(Config::default()) }
+    }
+
+    /// Check, save, record in the history and reload the web interface.
+    fn save(&self, c: &Config, what: &str) -> bool {
+        let errs = validate(c);
+        if !errs.is_empty() {
+            println!("\nNot saved. The configuration has errors:");
+            for e in errs {
+                println!("  - {e}");
+            }
+            return false;
+        }
+        if let Err(e) = c.save(self.config) {
+            println!("\nNot saved: {e:#}");
+            return false;
+        }
+        if let Err(e) = crate::history::record(self.state, &c.to_toml().unwrap_or_default(), "console", what) {
+            println!("Saving the configuration history failed: {e:#}");
+        }
+        // The web interface keeps the configuration in memory.
+        let _ = Command::new("systemctl").args(["try-restart", "vsfw.service"]).status();
+        println!("\nSaved. Select \"Apply the configuration\" to activate it.");
+        true
+    }
+
+    fn status(&self) {
+        let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+        println!("\n vsfw {} on {}", env!("CARGO_PKG_VERSION"), host.trim());
+        println!(" {}", "-".repeat(70));
+        let Ok(c) = self.load() else {
+            println!(" The configuration at {} cannot be read.", self.config.display());
+            return;
+        };
+        for i in c.interfaces.iter().filter(|i| i.enabled) {
+            let live = run("ip", &["-br", "addr", "show", "dev", &i.device]);
+            let mut f = live.split_whitespace();
+            let state = f.nth(1).unwrap_or("missing");
+            let addrs: Vec<&str> = f.filter(|a| !a.starts_with("fe80")).collect();
+            println!(
+                " {:<10} {:<10} {:<8} {:<20} {}",
+                i.label(),
+                i.device,
+                state,
+                i.ipv4,
+                if addrs.is_empty() { "-".to_string() } else { addrs.join(" ") }
+            );
+        }
+        let port = c.management.webui_port;
+        for i in c.lans() {
+            if let Some((ip, _)) = parse_cidr4(&i.ipv4) {
+                println!(" Web interface: https://{ip}{}/", if port == 443 { String::new() } else { format!(":{port}") });
+            }
+        }
+        if let Some(p) = crate::apply::pending(self.apply_dir) {
+            let left = p.deadline.saturating_sub(crate::apply::now());
+            println!(" A change is waiting for confirmation; it is rolled back in {left} s.");
+        } else if crate::model::config_hash(&c) != crate::apply::applied_hash(self.apply_dir) {
+            println!(" The configuration has changes that are not applied.");
+        }
+    }
+
+    fn assign(&self) -> Result<()> {
+        let mut c = self.load()?;
+        let nics = system_nics();
+        println!("\nNetwork ports on this system:");
+        for (n, mac, st) in &nics {
+            println!("  {n:<16} {mac:<18} {st}");
+        }
+        println!("\nEnter a port for each interface (Enter keeps the current one).");
+        for i in c.interfaces.iter_mut().filter(|i| i.vlan_parent.is_empty()) {
+            let Some(a) = ask(&format!("{} [{}]: ", i.label(), i.device)) else { return Ok(()) };
+            if a.is_empty() {
+                continue;
+            }
+            if !nics.iter().any(|(n, _, _)| *n == a) && !yes(&format!("{a} is not a port on this system. Use it anyway?")) {
+                continue;
+            }
+            i.device = a;
+        }
+        let mut seen = std::collections::HashSet::new();
+        for i in c.interfaces.iter().filter(|i| i.enabled && i.vlan_parent.is_empty()) {
+            if !seen.insert(i.device.clone()) {
+                bail!("{} is assigned to more than one interface; nothing saved.", i.device);
+            }
+        }
+        if yes("Save?") {
+            self.save(&c, "console: assign interfaces");
+        }
+        Ok(())
+    }
+
+    fn pick_iface(&self, c: &Config) -> Option<String> {
+        println!();
+        for (n, i) in c.interfaces.iter().enumerate() {
+            println!("  {}) {} ({}, {})", n + 1, i.label(), i.device, i.ipv4);
+        }
+        let a = ask("Interface: ")?;
+        let n: usize = a.parse().ok()?;
+        c.interfaces.get(n.checked_sub(1)?).map(|i| i.id.clone())
+    }
+
+    fn set_ip(&self) -> Result<()> {
+        let mut c = self.load()?;
+        let Some(id) = self.pick_iface(&c) else { return Ok(()) };
+        let wan = c.iface(&id).is_some_and(|i| i.is_wan());
+        let hint = if wan { "dhcp, none, or an address with prefix length such as 203.0.113.2/24" } else { "an address with prefix length such as 192.168.1.1/24, or none" };
+        let Some(addr) = ask(&format!("IPv4 address ({hint}): ")) else { return Ok(()) };
+        let ok = addr == "none" || (wan && addr == "dhcp") || parse_cidr4(&addr).is_some();
+        if !ok {
+            println!("Not a valid value.");
+            return Ok(());
+        }
+        let mut gw = String::new();
+        if wan && parse_cidr4(&addr).is_some() {
+            gw = ask("Gateway (Enter for none): ").unwrap_or_default();
+        }
+        {
+            let i = c.interfaces.iter_mut().find(|i| i.id == id).unwrap();
+            i.ipv4 = addr.clone();
+            if wan {
+                i.gateway4 = gw;
+            }
+        }
+        // A DHCP server whose range is outside the new subnet: ask for a new range.
+        if let Some(d) = c.dhcp4.iter_mut().find(|d| d.interface == id && d.enabled) {
+            let inside = |ip: &str| match (ip.parse::<std::net::Ipv4Addr>(), parse_cidr4(&addr)) {
+                (Ok(a), Some((net, len))) => {
+                    let m = u32::from(netmask4(len));
+                    u32::from(a) & m == u32::from(net) & m
+                }
+                _ => false,
+            };
+            if !inside(&d.range_start) || !inside(&d.range_end) {
+                println!("The DHCP server range {} - {} is outside the new subnet.", d.range_start, d.range_end);
+                let start = ask("New range start (Enter disables the DHCP server): ").unwrap_or_default();
+                if start.is_empty() {
+                    d.enabled = false;
+                } else {
+                    d.range_start = start;
+                    d.range_end = ask("New range end: ").unwrap_or_default();
+                }
+            }
+        }
+        if yes("Save?") {
+            self.save(&c, &format!("console: set the {id} address"));
+        }
+        Ok(())
+    }
+
+    fn password(&self) -> Result<()> {
+        let mut c = self.load()?;
+        let names: Vec<String> = c.users.iter().map(|u| u.name.clone()).collect();
+        let def = if names.iter().any(|n| n == "admin") || names.is_empty() { "admin".to_string() } else { names[0].clone() };
+        println!("\nUsers: {}", if names.is_empty() { "none".into() } else { names.join(", ") });
+        let Some(mut user) = ask(&format!("User [{def}]: ")) else { return Ok(()) };
+        if user.is_empty() {
+            user = def;
+        }
+        if !names.contains(&user) && !yes(&format!("There is no user '{user}'. Create it?")) {
+            return Ok(());
+        }
+        let Some(pw) = secret("New password: ") else { return Ok(()) };
+        if pw.len() < 8 {
+            println!("The password must be at least 8 characters.");
+            return Ok(());
+        }
+        if secret("Repeat the password: ").as_deref() != Some(pw.as_str()) {
+            println!("The passwords do not match.");
+            return Ok(());
+        }
+        let hash = bcrypt::hash(&pw, 10)?;
+        match c.users.iter_mut().find(|u| u.name == user) {
+            Some(u) => u.bcrypt_hash = hash,
+            None => c.users.push(User { name: user.clone(), bcrypt_hash: hash, description: String::new() }),
+        }
+        self.save(&c, &format!("console: password for {user}"));
+        Ok(())
+    }
+
+    fn restore(&self) -> Result<()> {
+        let list = crate::history::list(self.state);
+        if list.is_empty() {
+            println!("\nNo saved versions.");
+            return Ok(());
+        }
+        println!("\nSaved versions (newest first; times in UTC):");
+        for (n, e) in list.iter().take(20).enumerate() {
+            let t = run("date", &["-u", "-d", &format!("@{}", e.time), "+%Y-%m-%d %H:%M"]);
+            println!("  {:>2}) {t}  {:<10} {}", n + 1, if e.user.is_empty() { "system" } else { &e.user }, e.change);
+        }
+        let Some(a) = ask("Version to restore (Enter cancels): ") else { return Ok(()) };
+        let Some(e) = a.parse::<usize>().ok().and_then(|n| list.get(n.checked_sub(1)?)) else { return Ok(()) };
+        let text = crate::history::read(self.state, &e.id).unwrap_or_default();
+        let c = match Config::parse(&text) {
+            Ok(c) => c,
+            Err(err) => {
+                println!("This version cannot be restored: {err:#}");
+                return Ok(());
+            }
+        };
+        let cur = self.load().map(|c| c.to_toml().unwrap_or_default()).unwrap_or_default();
+        let changed = crate::history::diff(&cur, &text).iter().filter(|d| d.0 != crate::history::Op::Same).count();
+        println!("{changed} lines differ from the current configuration.");
+        if yes("Restore this version?") {
+            self.save(&c, "console: restore an earlier version");
+        }
+        Ok(())
+    }
+
+    fn apply(&self) -> Result<()> {
+        if crate::apply::pending(self.apply_dir).is_some() {
+            println!("\nA change is already waiting for confirmation. Keep or roll it back first.");
+            return Ok(());
+        }
+        println!();
+        if let Err(e) = crate::apply::apply_config(self.config, self.apply_dir, CONFIRM_SECS) {
+            println!("\nNot applied: {e:#}");
+            return Ok(());
+        }
+        self.keep_or_roll_back();
+        Ok(())
+    }
+
+    fn keep_or_roll_back(&self) {
+        let Some(p) = crate::apply::pending(self.apply_dir) else {
+            println!("\nNo change is waiting for confirmation.");
+            return;
+        };
+        let left = p.deadline.saturating_sub(crate::apply::now());
+        println!("\nCheck that the network works. Without an answer the change is rolled back in {left} s.");
+        let keep = yes("Keep the change?");
+        let r = if crate::apply::pending(self.apply_dir).is_none() {
+            println!("The change was already rolled back (no answer in time).");
+            return;
+        } else if keep {
+            crate::apply::confirm(self.apply_dir)
+        } else {
+            crate::apply::rollback(self.apply_dir)
+        };
+        match r {
+            Ok(()) => println!("{}", if keep { "Changes kept." } else { "Rolled back." }),
+            Err(e) => println!("{e:#}"),
+        }
+    }
+
+    fn menu(&self) -> Result<()> {
+        loop {
+            self.status();
+            let pending = crate::apply::pending(self.apply_dir).is_some();
+            println!();
+            println!("  1) Assign interfaces              6) Restart the web interface");
+            println!("  2) Set an interface IP address    7) Reboot");
+            println!("  3) Reset a user's password        8) Power off");
+            println!("  4) Restore an earlier configuration");
+            println!("  5) Apply the configuration{}", if pending { "         9) Keep or roll back the pending change" } else { "" });
+            println!("  0) Exit");
+            let Some(a) = ask("\nSelect: ") else { return Ok(()) };
+            let r = match a.as_str() {
+                "1" => self.assign(),
+                "2" => self.set_ip(),
+                "3" => self.password(),
+                "4" => self.restore(),
+                "5" => self.apply(),
+                "9" if pending => {
+                    self.keep_or_roll_back();
+                    Ok(())
+                }
+                "6" => {
+                    let ok = Command::new("systemctl").args(["restart", "vsfw.service"]).status().is_ok_and(|s| s.success());
+                    println!("{}", if ok { "Web interface restarted." } else { "Restart failed; see journalctl -u vsfw." });
+                    Ok(())
+                }
+                "7" if yes("Reboot now?") => {
+                    let _ = Command::new("systemctl").arg("reboot").status();
+                    return Ok(());
+                }
+                "8" if yes("Power off now?") => {
+                    let _ = Command::new("systemctl").arg("poweroff").status();
+                    return Ok(());
+                }
+                "0" | "q" => return Ok(()),
+                _ => continue,
+            };
+            if let Err(e) = r {
+                println!("\n{e:#}");
+            }
+            pause();
+        }
+    }
+}
+
+pub fn run_menu(config: &Path, state: &Path, apply_dir: &Path) -> Result<()> {
+    if unsafe { geteuid() } != 0 {
+        bail!("the console menu needs root (sudo vsfw console)");
+    }
+    Con { config, state, apply_dir }.menu()
+}

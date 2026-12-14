@@ -1,5 +1,6 @@
 mod apply;
 mod confgen;
+mod console;
 mod dnswatch;
 mod gwmon;
 mod history;
@@ -41,6 +42,15 @@ enum Cmd {
         out: PathBuf,
     },
     /// Set a user's password, read from stdin. Creates the user if needed.
+    /// Console menu for recovery: interfaces, addresses, passwords, restore, apply. Needs root.
+    Console {
+        #[arg(short, long, default_value = "/etc/vsfw/config.toml")]
+        config: PathBuf,
+        #[arg(long, default_value = "/var/lib/vsfw")]
+        state: PathBuf,
+        #[arg(long, default_value = apply::DEFAULT_DIR)]
+        apply_dir: PathBuf,
+    },
     Passwd {
         #[arg(short, long, default_value = "/etc/vsfw/config.toml")]
         config: PathBuf,
@@ -113,6 +123,7 @@ fn main() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::Import { xml, maps, out } => cmd_import(&xml, maps, out),
         Cmd::Generate { config, out } => cmd_generate(&config, &out),
+        Cmd::Console { config, state, apply_dir } => console::run_menu(&config, &state, &apply_dir),
         Cmd::Passwd { config, user } => cmd_passwd(&config, &user),
         Cmd::Apply { config, dir, confirm_secs } => apply::apply_config(&config, &dir, confirm_secs),
         Cmd::Confirm { dir } => apply::confirm(&dir),
