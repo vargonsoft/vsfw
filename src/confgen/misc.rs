@@ -51,12 +51,13 @@ pub const UPNP_LEASES: &str = "/var/lib/vsfw/upnp.leases";
 
 /// miniupnpd's unit. Before it starts, its chains are emptied: a rollback restores the
 /// ruleset with the mappings of that moment, which the new miniupnpd would not know about;
-/// it adds the mappings in its lease file again itself.
+/// it adds the mappings in its lease file again itself. No StateDirectory=: for this root
+/// service systemd would chown /var/lib/vsfw (the web interface's, owned by vsfw) to root.
 pub fn miniupnpd_unit() -> String {
     let flush = ["upnp_forward", "upnp_prerouting", "upnp_postrouting"].map(|ch| format!("-/usr/sbin/nft flush chain inet vsfw {ch}"));
     unit("UPnP and NAT-PMP (miniupnpd)", &format!("/usr/sbin/miniupnpd -d -f {GEN_DIR}/miniupnpd.conf")).replace(
         "ExecStart=",
-        &format!("StateDirectory=vsfw\n{}ExecStart=", flush.iter().map(|f| format!("ExecStartPre={f}\n")).collect::<String>()),
+        &format!("{}ExecStart=", flush.iter().map(|f| format!("ExecStartPre={f}\n")).collect::<String>()),
     )
 }
 
@@ -152,7 +153,7 @@ mod tests {
         let u = miniupnpd_unit();
         let pre = u.find("ExecStartPre=-/usr/sbin/nft flush chain inet vsfw upnp_forward").unwrap();
         assert!(pre < u.find("ExecStart=/usr/sbin/miniupnpd").unwrap());
-        assert!(u.contains("StateDirectory=vsfw"));
+        assert!(!u.contains("StateDirectory"), "would chown /var/lib/vsfw to root");
     }
 
     #[test]
