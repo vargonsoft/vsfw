@@ -202,6 +202,9 @@ pub struct Entry {
     pub ttl: u32,
     /// Network device whose address is published, or "" for the external address check.
     pub device: String,
+    /// RFC 2136: network device whose address the update is sent from ("" = automatic).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source: String,
     pub description: String,
 }
 
@@ -894,7 +897,7 @@ fn namecom(http: &dyn Http, e: &Entry, rtype: &str, ip: &str) -> Result<String> 
 
 // ---------------------------------------------------------------- RFC 2136
 
-pub const TSIG_ALGORITHMS: &[&str] = &["hmac-md5", "hmac-sha1", "hmac-sha256", "hmac-sha384", "hmac-sha512"];
+pub const TSIG_ALGORITHMS: &[&str] = &["hmac-md5", "hmac-sha1", "hmac-sha224", "hmac-sha256", "hmac-sha384", "hmac-sha512"];
 
 /// The decoded key secret (base64, as in a BIND key file).
 pub fn tsig_secret(s: &str) -> Option<Vec<u8>> {
@@ -970,10 +973,78 @@ fn hmac_md5(key: &[u8], msg: &[u8]) -> Vec<u8> {
     md5(&outer).to_vec()
 }
 
+/// The SHA-256 compression over `data` from the initial value `iv` (FIPS 180-4).
+/// SHA-224 is the same with its own initial value, cut to 28 bytes; ring has no SHA-224.
+fn sha256_family(iv: [u32; 8], data: &[u8]) -> [u32; 8] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+        0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+        0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+        0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h = iv;
+    let mut m = data.to_vec();
+    m.push(0x80);
+    while m.len() % 64 != 56 {
+        m.push(0);
+    }
+    m.extend_from_slice(&((data.len() as u64).wrapping_mul(8)).to_be_bytes());
+    for chunk in m.chunks(64) {
+        let mut w = [0u32; 64];
+        for (i, b) in chunk.chunks(4).enumerate() {
+            w[i] = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ (!e & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (x, y) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *x = x.wrapping_add(y);
+        }
+    }
+    h
+}
+
+fn sha224(data: &[u8]) -> Vec<u8> {
+    const IV: [u32; 8] = [0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, 0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4];
+    sha256_family(IV, data).iter().take(7).flat_map(|x| x.to_be_bytes()).collect()
+}
+
+fn hmac_sha224(key: &[u8], msg: &[u8]) -> Vec<u8> {
+    let mut k = if key.len() > 64 { sha224(key) } else { key.to_vec() };
+    k.resize(64, 0);
+    let mut inner: Vec<u8> = k.iter().map(|b| b ^ 0x36).collect();
+    inner.extend_from_slice(msg);
+    let mut outer: Vec<u8> = k.iter().map(|b| b ^ 0x5c).collect();
+    outer.extend_from_slice(&sha224(&inner));
+    sha224(&outer)
+}
+
 fn tsig_mac(alg: &str, key: &[u8], msg: &[u8]) -> Result<Vec<u8>> {
     use ring::hmac;
     let a = match alg {
         "hmac-md5" => return Ok(hmac_md5(key, msg)),
+        "hmac-sha224" => return Ok(hmac_sha224(key, msg)),
         "hmac-sha1" => hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY,
         "hmac-sha256" => hmac::HMAC_SHA256,
         "hmac-sha384" => hmac::HMAC_SHA384,
@@ -1075,12 +1146,27 @@ fn update_msg(id: u16, zone: &str, name: &str, rtype: &str, ip: &str, ttl: u32) 
     Ok(m)
 }
 
-/// Append a TSIG record (RFC 8945) signing `m`.
-fn tsig_sign(m: &mut Vec<u8>, key_name: &str, alg: &str, key: &[u8], t: u64) -> Result<()> {
+fn tsig_alg_name(alg: &str) -> &str {
+    if alg == "hmac-md5" { "hmac-md5.sig-alg.reg.int" } else { alg }
+}
+
+/// Append a TSIG record (RFC 8945) signing `m`; returns the MAC, which the
+/// server's signature on its reply covers.
+fn tsig_sign(m: &mut Vec<u8>, key_name: &str, alg: &str, key: &[u8], t: u64) -> Result<Vec<u8>> {
+    tsig_sign_after(m, key_name, alg, key, t, &[])
+}
+
+/// Sign `m`, as the reply to a request with MAC `prior` (empty for a request).
+fn tsig_sign_after(m: &mut Vec<u8>, key_name: &str, alg: &str, key: &[u8], t: u64, prior: &[u8]) -> Result<Vec<u8>> {
     let key_name = key_name.trim_end_matches('.').to_lowercase();
-    let alg_name = if alg == "hmac-md5" { "hmac-md5.sig-alg.reg.int" } else { alg };
+    let alg_name = tsig_alg_name(alg);
     let time = &t.to_be_bytes()[2..];
-    let mut vars = m.clone();
+    let mut vars = vec![];
+    if !prior.is_empty() {
+        vars.extend((prior.len() as u16).to_be_bytes());
+        vars.extend_from_slice(prior);
+    }
+    vars.extend_from_slice(m);
     put_name(&mut vars, &key_name)?;
     vars.extend(255u16.to_be_bytes()); // class ANY
     vars.extend(0u32.to_be_bytes()); // TTL
@@ -1107,18 +1193,111 @@ fn tsig_sign(m: &mut Vec<u8>, key_name: &str, alg: &str, key: &[u8], t: u64) -> 
     m.extend(rd);
     let ar = u16_at(m, 10)? + 1;
     m[10..12].copy_from_slice(&ar.to_be_bytes());
+    Ok(mac)
+}
+
+/// Check the server's TSIG signature on reply `r` to a request signed with
+/// MAC `req_mac` (RFC 8945 section 5.3), so a forged "updated" is not believed.
+fn tsig_verify(r: &[u8], req_mac: &[u8], key_name: &str, alg: &str, key: &[u8], now: u64) -> Result<()> {
+    // The TSIG record must be the last one.
+    let counts: usize = [6, 8, 10].iter().map(|i| u16_at(r, *i).map(|n| n as usize)).sum::<Result<usize>>()?;
+    if u16_at(r, 10)? == 0 {
+        bail!("the reply is not signed");
+    }
+    let mut pos = 12;
+    for _ in 0..u16_at(r, 4)? {
+        pos = read_name(r, pos)?.1 + 4;
+    }
+    let mut start = pos;
+    for _ in 0..counts {
+        start = pos;
+        let (_, p) = read_name(r, pos)?;
+        pos = p + 10 + u16_at(r, p + 8)? as usize;
+    }
+    let (owner, p) = read_name(r, start)?;
+    if u16_at(r, p)? != 250 {
+        bail!("the reply is not signed");
+    }
+    let key_name = key_name.trim_end_matches('.').to_lowercase();
+    let (ralg, q) = read_name(r, p + 10)?;
+    if owner.to_lowercase() != key_name || ralg.to_lowercase() != tsig_alg_name(alg) {
+        bail!("the reply is signed with another key ({owner}, {ralg})");
+    }
+    let field = |a: usize, b: usize| r.get(a..b).ok_or_else(|| anyhow!("short TSIG record"));
+    let time = field(q, q + 6)?;
+    let fudge = u16_at(r, q + 6)? as u64;
+    let mac_len = u16_at(r, q + 8)? as usize;
+    let mac = field(q + 10, q + 10 + mac_len)?;
+    let o = q + 10 + mac_len;
+    let orig_id = field(o, o + 2)?;
+    let error = u16_at(r, o + 2)?;
+    let other = field(o + 4, o + 6 + u16_at(r, o + 4)? as usize)?;
+    if error != 0 {
+        bail!("the server reports TSIG error {error}");
+    }
+    let mut digest = (req_mac.len() as u16).to_be_bytes().to_vec();
+    digest.extend_from_slice(req_mac);
+    let mut msg = r[..start].to_vec();
+    msg[0..2].copy_from_slice(orig_id);
+    let ar = u16_at(&msg, 10)? - 1;
+    msg[10..12].copy_from_slice(&ar.to_be_bytes());
+    digest.extend(msg);
+    put_name(&mut digest, &key_name)?;
+    digest.extend(255u16.to_be_bytes());
+    digest.extend(0u32.to_be_bytes());
+    put_name(&mut digest, tsig_alg_name(alg))?;
+    digest.extend_from_slice(time);
+    digest.extend((fudge as u16).to_be_bytes());
+    digest.extend(error.to_be_bytes());
+    digest.extend_from_slice(other);
+    let full = tsig_mac(alg, key, &digest)?;
+    // A MAC may be truncated (RFC 8945 5.2.2.1), to no less than half and 10 bytes.
+    if mac_len < full.len().div_ceil(2).max(10) || mac_len > full.len() || full[..mac_len] != *mac {
+        bail!("the server's signature on its reply does not match (BADSIG); the reply may be forged");
+    }
+    let signed = time.iter().fold(0u64, |a, b| a << 8 | *b as u64);
+    if signed.abs_diff(now) > fudge {
+        bail!("the server's reply was signed at another time (BADTIME): check NTP");
+    }
     Ok(())
+}
+
+/// The first global address of `family` on a device (private ones included), from `ip -j addr`.
+fn any_addr(json_text: &str, v6: bool) -> Option<std::net::IpAddr> {
+    let v: Value = serde_json::from_str(json_text).ok()?;
+    v.as_array()?.iter().flat_map(|l| l["addr_info"].as_array().into_iter().flatten()).find_map(|a| {
+        let ok = a["scope"] == "global" && a["deprecated"] != true && a["tentative"] != true && a["family"] == if v6 { "inet6" } else { "inet" };
+        if ok { a["local"].as_str()?.parse().ok() } else { None }
+    })
+}
+
+/// The address to send from, on `dev`, in the family of `to`.
+fn source_for(dev: &str, to: &std::net::SocketAddr) -> Result<std::net::IpAddr> {
+    let fam = if to.is_ipv6() { "-6" } else { "-4" };
+    let o = std::process::Command::new("ip").args(["-j", fam, "addr", "show", "dev", dev]).output()?;
+    any_addr(&String::from_utf8_lossy(&o.stdout), to.is_ipv6())
+        .ok_or_else(|| anyhow!("{dev} has no {} address to send the update from", if to.is_ipv6() { "IPv6" } else { "IPv4" }))
 }
 
 /// Send a DNS message: UDP, then TCP when the reply is truncated or UDP gets none.
 pub(crate) fn exchange(server: &(String, u16), msg: &[u8]) -> Result<Vec<u8>> {
+    exchange_from(server, msg, "")
+}
+
+/// As `exchange`, sent from the address of device `source` ("" = chosen by the routing table).
+fn exchange_from(server: &(String, u16), msg: &[u8], source: &str) -> Result<Vec<u8>> {
     use std::io::{Read, Write};
-    use std::net::ToSocketAddrs;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
     let addrs: Vec<_> = (server.0.as_str(), server.1).to_socket_addrs().map_err(|e| anyhow!("server {}: {e}", server.0))?.collect();
     let addr = *addrs.first().ok_or_else(|| anyhow!("server {} has no address", server.0))?;
+    let from = match source {
+        "" if addr.is_ipv6() => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+        "" => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        dev => source_for(dev, &addr)?,
+    };
     let timeout = Some(Duration::from_secs(5));
     let udp = (|| -> std::io::Result<Vec<u8>> {
-        let sock = std::net::UdpSocket::bind(if addr.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" })?;
+        let sock = std::net::UdpSocket::bind(SocketAddr::new(from, 0))?;
         sock.set_read_timeout(timeout)?;
         sock.connect(addr)?;
         let mut buf = vec![0u8; 4096];
@@ -1137,7 +1316,13 @@ pub(crate) fn exchange(server: &(String, u16), msg: &[u8]) -> Result<Vec<u8>> {
         Ok(r) if r[2] & 0x02 == 0 => return Ok(r),
         _ => {}
     }
-    let mut tcp = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map_err(|e| anyhow!("server {addr}: {e}"))?;
+    let mut tcp: std::net::TcpStream = (|| -> std::io::Result<_> {
+        let s = socket2::Socket::new(socket2::Domain::for_address(addr), socket2::Type::STREAM, None)?;
+        s.bind(&SocketAddr::new(from, 0).into())?;
+        s.connect_timeout(&addr.into(), Duration::from_secs(5))?;
+        Ok(s.into())
+    })()
+    .map_err(|e| anyhow!("server {addr}: {e}"))?;
     tcp.set_read_timeout(timeout)?;
     let mut out = (msg.len() as u16).to_be_bytes().to_vec();
     out.extend_from_slice(msg);
@@ -1197,9 +1382,11 @@ fn rfc2136(e: &Entry, rtype: &str, ip: &str, t: u64) -> Result<String> {
     };
     let id = (t as u16) ^ (std::process::id() as u16);
     let mut m = update_msg(id, &zone, name, rtype, ip, if e.ttl == 0 { 60 } else { e.ttl })?;
-    tsig_sign(&mut m, &e.username, alg, &key, t)?;
-    let r = exchange(&server, &m)?;
+    let mac = tsig_sign(&mut m, &e.username, alg, &key, t)?;
+    let r = exchange_from(&server, &m, &e.source)?;
     if r[3] & 0x0f == 0 {
+        // Only a reply signed with the key is believed.
+        tsig_verify(&r, &mac, &e.username, alg, &key, now()).map_err(|x| anyhow!("{}: {x}", server.0))?;
         Ok(format!("updated in zone {zone}"))
     } else {
         bail!("{}: {}", server.0, rcode_msg(&r))
@@ -1659,6 +1846,45 @@ mod tests {
         assert_eq!(u16_at(&m, p + 8).unwrap(), 32);
         assert_eq!(read_name(&m, rr[2].2).unwrap().0, "hmac-sha256");
         assert!(update_msg(1, "example.com", "h.example.com", "AAAA", "203.0.113.5", 60).is_err());
+    }
+
+    #[test]
+    fn sha224_and_reply_signature() {
+        // FIPS 180-4 and RFC 4231 test values; the SHA-256 core against ring's.
+        assert_eq!(hex(&sha224(b"abc")), "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7");
+        assert_eq!(hex(&hmac_sha224(&[0x0b; 20], b"Hi There")), "896fb1128abbdf196832107cd49df33f47b4b1169912ba4f53684b22");
+        assert_eq!(hex(&hmac_sha224(&[0xaa; 131], b"Test Using Larger Than Block-Size Key - Hash Key First")), "95e9a0db962095adaebe9b2d6f0dbce2d499f112f2d2b7273fa6870e");
+        const IV256: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+        for n in [0usize, 55, 56, 64, 1000] {
+            let d: Vec<u8> = (0..n).map(|i| i as u8).collect();
+            let mine: Vec<u8> = sha256_family(IV256, &d).iter().flat_map(|x| x.to_be_bytes()).collect();
+            assert_eq!(mine, ring::digest::digest(&ring::digest::SHA256, &d).as_ref());
+        }
+
+        let t = 1_700_000_000;
+        for alg in TSIG_ALGORITHMS {
+            let mut m = update_msg(0x4321, "example.com", "home.example.com", "A", "203.0.113.5", 60).unwrap();
+            let mac = tsig_sign(&mut m, "key1", alg, b"secret", t).unwrap();
+            // The server's reply: the zone section, signed after the request's MAC.
+            let mut r = header(0x4321, 0xa800, [1, 0, 0, 0]);
+            put_name(&mut r, "example.com").unwrap();
+            r.extend([0, 6, 0, 1]);
+            tsig_sign_after(&mut r, "key1", alg, b"secret", t + 1, &mac).unwrap();
+            assert!(tsig_verify(&r, &mac, "Key1.", alg, b"secret", t + 2).is_ok(), "{alg}");
+            assert!(tsig_verify(&r, &mac, "key1", alg, b"other", t).is_err());
+            assert!(tsig_verify(&r, &[0; 32], "key1", alg, b"secret", t).is_err(), "another request's reply");
+            assert!(tsig_verify(&r, &mac, "key1", alg, b"secret", t + 1000).unwrap_err().to_string().contains("BADTIME"));
+            let mut bad = r.clone();
+            bad[3] ^= 0x05; // rcode
+            assert!(tsig_verify(&bad, &mac, "key1", alg, b"secret", t).unwrap_err().to_string().contains("BADSIG"));
+            let mut u = header(0x4321, 0xa800, [1, 0, 0, 0]);
+            put_name(&mut u, "example.com").unwrap();
+            u.extend([0, 6, 0, 1]);
+            assert!(tsig_verify(&u, &mac, "key1", alg, b"secret", t).unwrap_err().to_string().contains("not signed"));
+        }
+        let ip = r#"[{"addr_info":[{"family":"inet6","local":"fe80::1","scope":"link"},{"family":"inet6","local":"fd00::5","scope":"global"}]}]"#;
+        assert_eq!(any_addr(ip, true), Some("fd00::5".parse().unwrap()));
+        assert_eq!(any_addr(ip, false), None);
     }
 
     #[test]

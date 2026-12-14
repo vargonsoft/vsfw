@@ -348,6 +348,7 @@
 			<zone>dyn.example.test</zone>
 			<recordtype>both</recordtype>
 			<interface>wan</interface>
+			<updatesource>lan</updatesource>
 			<descr>Own BIND</descr>
 		</dnsupdate>
 	</dnsupdates>

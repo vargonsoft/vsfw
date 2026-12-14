@@ -747,9 +747,12 @@ fn ddns_form(c: &Config, d: &Ddns, errs: &[String], is_new: bool) -> Markup {
                 }
                 div #row-rfc2136 hidden[d.provider != "rfc2136"] {
                     (select_field("Key algorithm", "algorithm", &d.algorithm,
-                        &[("hmac-sha256", "HMAC-SHA256"), ("hmac-sha512", "HMAC-SHA512"), ("hmac-sha384", "HMAC-SHA384"), ("hmac-sha1", "HMAC-SHA1"), ("hmac-md5", "HMAC-MD5 (legacy)")],
-                        "The algorithm in the key definition on the server."))
+                        &[("hmac-sha256", "HMAC-SHA256"), ("hmac-sha512", "HMAC-SHA512"), ("hmac-sha384", "HMAC-SHA384"), ("hmac-sha224", "HMAC-SHA224"), ("hmac-sha1", "HMAC-SHA1"), ("hmac-md5", "HMAC-MD5 (legacy)")],
+                        "The algorithm in the key definition on the server. The server's reply must carry a valid signature with the same key; an unsigned or wrongly signed reply counts as a failed update."))
                     (number_field("TTL", "ttl", d.ttl, "Seconds."))
+                    @let sources: Vec<(String, String)> = std::iter::once((String::new(), "Automatic (by the routing table)".to_string())).chain(c.active().map(|i| (i.id.clone(), i.label()))).collect();
+                    (select_field("Source address", "source", &d.source, &as_opts(&sources),
+                        "The update is sent from this interface's address, for servers that accept updates from one address only."))
                 }
                 (select_field("Record", "record", &d.record, &[("A", "A (IPv4 address)"), ("AAAA", "AAAA (IPv6 address)")], "IPv6 records are available for services that support them."))
                 (select_field("Interface", "interface", &d.interface, &as_opts(&wans), "WAN interface whose address is published."))
@@ -790,6 +793,7 @@ pub async fn ddns_save(State(st): State<S>, Extension(s): Extension<Sess>, Path(
         record: fget(&f, "record"),
         algorithm: fget(&f, "algorithm"),
         ttl: fget(&f, "ttl").trim().parse().unwrap_or(0),
+        source: fget(&f, "source"),
         interface: fget(&f, "interface"),
         ip_source: fget(&f, "ip_source"),
         description: fget(&f, "description"),
@@ -811,6 +815,7 @@ pub async fn ddns_save(State(st): State<S>, Extension(s): Extension<Sess>, Path(
         if d.provider != "rfc2136" {
             d.algorithm = Ddns::default().algorithm;
             d.ttl = Ddns::default().ttl;
+            d.source.clear();
         }
     }
     let r = st

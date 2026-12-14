@@ -711,10 +711,14 @@ pub struct Ddns {
     pub extra: String,
     /// A (IPv4) or AAAA (IPv6)
     pub record: String,
-    /// RFC 2136: TSIG algorithm (hmac-md5, hmac-sha1, hmac-sha256, hmac-sha384, hmac-sha512).
+    /// RFC 2136: TSIG algorithm (hmac-md5, hmac-sha1, hmac-sha224, hmac-sha256, hmac-sha384, hmac-sha512).
     pub algorithm: String,
     /// RFC 2136: record TTL in seconds.
     pub ttl: u32,
+    /// RFC 2136: interface id whose address the update is sent from ("" = automatic,
+    /// by the routing table); for servers that allow updates from one address.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source: String,
     /// WAN interface id whose address is published.
     pub interface: String,
     /// interface | web
@@ -736,6 +740,7 @@ impl Default for Ddns {
             record: "A".into(),
             algorithm: "hmac-sha256".into(),
             ttl: 60,
+            source: String::new(),
             interface: "wan".into(),
             ip_source: "interface".into(),
             description: String::new(),
@@ -1605,6 +1610,9 @@ pub fn validate(c: &Config) -> Vec<String> {
         let name = crate::ddns::fqdn(&d.host, &d.domain);
         if c.iface(&d.interface).is_none() {
             e.push(format!("Dynamic DNS {name}: interface '{}' does not exist.", d.interface));
+        }
+        if !d.source.is_empty() && c.iface(&d.source).is_none_or(|i| !i.enabled) {
+            e.push(format!("Dynamic DNS {name}: source interface '{}' does not exist or is disabled.", d.source));
         }
         e.extend(validate_ddns(d).into_iter().map(|m| format!("Dynamic DNS {name}: {m}")));
     }

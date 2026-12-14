@@ -1239,6 +1239,8 @@ fn import_rfc2136(root: Node, c: &mut Config, n: &mut Notes) {
                 record: rtype.to_string(),
                 algorithm: algorithm.clone(),
                 ttl: text(e, "ttl").parse().unwrap_or(60),
+                // pfSense: the interface the update is sent from ("none" = automatic).
+                source: Some(text(e, "updatesource")).filter(|s| c.iface(s).is_some()).unwrap_or_default(),
                 interface: iface.clone(),
                 ip_source: if on("usepublicip") && private_wan { "web".into() } else { "interface".into() },
                 description: text(e, "descr"),
@@ -1565,6 +1567,7 @@ pub(crate) mod tests {
         assert_eq!((r[0].record.as_str(), r[1].record.as_str()), ("A", "AAAA"));
         assert_eq!((r[0].algorithm.as_str(), r[0].ttl, r[0].secret.as_str(), r[0].extra.as_str()), ("hmac-md5", 120, "192.0.2.53", "dyn.example.test"));
         assert!(r[0].enabled && validate_ddns(r[0]).is_empty(), "{:?}", validate_ddns(r[0]));
+        assert_eq!(r[0].source, "lan");
         assert_eq!(pf_ddns_type("dynv6"), Some(("dynv6", false)));
         assert_eq!(pf_ddns_type("dynv6-v6"), Some(("dynv6", true)));
     }

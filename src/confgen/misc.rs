@@ -39,6 +39,7 @@ pub fn ddns_policy(c: &Config) -> String {
             record: d.record.clone(),
             algorithm: d.algorithm.clone(),
             ttl: d.ttl,
+            source: c.iface(&d.source).map(|i| i.device.clone()).unwrap_or_default(),
             device: if d.ip_source == "web" { String::new() } else { c.iface(&d.interface).map(|i| i.device.clone()).unwrap_or_default() },
             description: d.description.clone(),
         })
