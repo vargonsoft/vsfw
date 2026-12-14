@@ -229,6 +229,29 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
             secret: false,
         });
     }
+    let n = &c.notifications;
+    if n.email.enabled || n.webhook.enabled {
+        let policy = crate::notify::Policy {
+            hostname: c.system.hostname.clone(),
+            email: n.email.enabled.then(|| n.email.clone()),
+            webhook: n.webhook.enabled.then(|| n.webhook.clone()),
+            events: n.events.clone(),
+        };
+        files.push(GenFile {
+            path: crate::notify::POLICY.into(),
+            mode: 0o600,
+            content: serde_json::to_string_pretty(&policy).unwrap_or_default() + "\n",
+            purpose: "Notification channels (mail login) and events".into(),
+            secret: true,
+        });
+        files.push(GenFile {
+            path: "/etc/systemd/system/vsfw-notify.service".into(),
+            mode: 0o644,
+            content: misc::unit("notifications (vsfw-notify)", &format!("{} notify --policy {}", crate::VSFW_BIN, crate::notify::POLICY)),
+            purpose: "Service that sends email and webhook notifications".into(),
+            secret: false,
+        });
+    }
     let links: Vec<crate::sqm::Link> = c
         .sqm
         .iter()

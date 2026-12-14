@@ -207,7 +207,13 @@ fn watch_target(t: Target, th: crate::model::GatewayMonitor, state: Arc<Mutex<Ve
             let (st, reason) = judge(&th, samples.len(), lat, loss);
             set(&|s| {
                 if s.status != st && st != "pending" {
-                    let why = if reason.is_empty() { String::new() } else { format!(" ({reason})") };
+                    // The first result after a start is marked, so that notifications skip "online" then.
+                    let why = match (reason.is_empty(), s.status == "pending") {
+                        (true, true) => " (first check)".to_string(),
+                        (true, false) => String::new(),
+                        (false, true) => format!(" ({reason}; first check)"),
+                        (false, false) => format!(" ({reason})"),
+                    };
                     eprintln!("Gateway {} (IPv{}) {}: {}{}", t.label, t.family, gw, st, why);
                     s.since = now();
                 } else if s.since == 0 {

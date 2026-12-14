@@ -109,6 +109,10 @@ pub fn install(security_only: bool, reboot: bool, apply_dir: &std::path::Path) -
     } else {
         apt(&["upgrade", "--with-new-pkgs"])?;
     }
+    let done: Vec<String> = p.iter().filter(|x| !security_only || x.security).map(|x| format!("{} {}", x.name, x.new)).collect();
+    if !done.is_empty() {
+        println!("Installed updates: {}", done.join(", "));
+    }
     apt(&["autoremove"])?;
     apt(&["clean"])?;
     if let Some(why) = reboot_needed() {

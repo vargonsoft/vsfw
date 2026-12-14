@@ -48,6 +48,116 @@ pub struct Config {
     /// Smart queue management (CAKE) per WAN.
     pub sqm: Vec<Sqm>,
     pub updates: Updates,
+    pub notifications: Notifications,
+}
+
+/// Email and webhook notifications (the vsfw-notify service).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Notifications {
+    pub email: NotifyEmail,
+    pub webhook: NotifyWebhook,
+    /// Ids from crate::notify::EVENTS.
+    pub events: Vec<String>,
+}
+
+impl Default for Notifications {
+    fn default() -> Self {
+        Notifications {
+            email: NotifyEmail::default(),
+            webhook: NotifyWebhook::default(),
+            events: ["gateway", "rollback", "ddns", "updates", "services"].map(String::from).to_vec(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct NotifyEmail {
+    pub enabled: bool,
+    pub server: String,
+    pub port: u16,
+    /// starttls | tls | none
+    pub security: String,
+    pub username: String,
+    pub password: String,
+    pub from: String,
+    pub to: Vec<String>,
+    /// A PEM file with the CA of a private mail server; blank: the system's CAs.
+    pub ca_file: String,
+}
+
+impl Default for NotifyEmail {
+    fn default() -> Self {
+        NotifyEmail { enabled: false, server: String::new(), port: 587, security: "starttls".into(), username: String::new(), password: String::new(), from: String::new(), to: vec![], ca_file: String::new() }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct NotifyWebhook {
+    pub enabled: bool,
+    pub url: String,
+    /// json | ntfy | discord | slack
+    pub format: String,
+}
+
+impl Default for NotifyWebhook {
+    fn default() -> Self {
+        NotifyWebhook { enabled: false, url: String::new(), format: "json".into() }
+    }
+}
+
+fn valid_mailbox(s: &str) -> bool {
+    matches!(s.split_once('@'), Some((l, d)) if !l.is_empty() && d.contains('.') && !d.starts_with('.') && !d.ends_with('.'))
+        && s.chars().all(|c| c.is_ascii_graphic() && !"<>,;\"()[]\\".contains(c))
+}
+
+pub fn validate_notifications(n: &Notifications) -> Vec<String> {
+    let mut e = vec![];
+    let m = &n.email;
+    if m.enabled {
+        if m.server.is_empty() || !m.server.chars().all(|c| c.is_ascii_alphanumeric() || ".-:".contains(c)) {
+            e.push("Notifications: the mail server must be a host name or address.".into());
+        }
+        if m.port == 0 {
+            e.push("Notifications: the mail server port must be 1-65535.".into());
+        }
+        if !["starttls", "tls", "none"].contains(&m.security.as_str()) {
+            e.push(format!("Notifications: unknown security '{}'.", m.security));
+        }
+        if !m.username.is_empty() && m.security == "none" {
+            e.push("Notifications: a mail login needs STARTTLS or TLS; the password would cross the network unencrypted.".into());
+        }
+        if [&m.username, &m.password, &m.ca_file].iter().any(|s| s.contains(['\r', '\n'])) {
+            e.push("Notifications: the mail login and CA file cannot contain line breaks.".into());
+        }
+        if !valid_mailbox(&m.from) {
+            e.push(format!("Notifications: '{}' is not an email address (From).", m.from));
+        }
+        if m.to.is_empty() {
+            e.push("Notifications: at least one recipient is needed.".into());
+        }
+        for t in m.to.iter().filter(|t| !valid_mailbox(t)) {
+            e.push(format!("Notifications: '{t}' is not an email address."));
+        }
+        if !m.ca_file.is_empty() && !m.ca_file.starts_with('/') {
+            e.push("Notifications: the CA file must be an absolute path.".into());
+        }
+    }
+    let w = &n.webhook;
+    if w.enabled {
+        if !(w.url.starts_with("https://") || w.url.starts_with("http://")) || w.url.contains(char::is_whitespace) {
+            e.push("Notifications: the webhook URL must start with https:// or http://.".into());
+        }
+        if !["json", "ntfy", "discord", "slack"].contains(&w.format.as_str()) {
+            e.push(format!("Notifications: unknown webhook format '{}'.", w.format));
+        }
+    }
+    for ev in n.events.iter().filter(|ev| !crate::notify::EVENTS.iter().any(|(id, ..)| id == ev)) {
+        e.push(format!("Notifications: unknown event '{ev}'."));
+    }
+    e
 }
 
 /// Automatic Debian updates (the vsfw-updates timer).
@@ -276,6 +386,7 @@ impl Default for Config {
             default_wan6: String::new(),
             sqm: vec![],
             updates: Updates::default(),
+            notifications: Notifications::default(),
             ntp: Ntp::default(),
             system: System::default(),
             management: Management::default(),
@@ -1839,6 +1950,7 @@ pub fn validate(c: &Config) -> Vec<String> {
         }
     }
     e.extend(validate_updates(&c.updates));
+    e.extend(validate_notifications(&c.notifications));
     e.extend(validate_certificate(c));
     for q in &c.sqm {
         e.extend(validate_sqm(c, q));

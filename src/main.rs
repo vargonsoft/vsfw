@@ -16,6 +16,7 @@ mod gwmon;
 mod history;
 mod logs;
 mod model;
+mod notify;
 mod pfsense;
 mod sqm;
 mod sysinfo;
@@ -117,6 +118,11 @@ enum Cmd {
         #[arg(long, default_value = syslog::POLICY)]
         policy: PathBuf,
     },
+    /// Send notifications for journal events (the vsfw-notify service).
+    Notify {
+        #[arg(long, default_value = notify::POLICY)]
+        policy: PathBuf,
+    },
     /// Set up CAKE queueing on the WAN links (the vsfw-sqm service), or remove it. Needs root.
     Sqm {
         #[arg(long, default_value = sqm::POLICY)]
@@ -209,6 +215,7 @@ fn main() -> Result<()> {
             if stop { sqm::stop() } else { sqm::start(&policy) }
         }
         Cmd::SyslogForward { policy } => syslog::run(&policy),
+        Cmd::Notify { policy } => notify::run(&policy),
         Cmd::Ddns { policy, once } => ddns::run(&policy, once),
         Cmd::Service { action, unit } => diag::service(&action, &unit),
         Cmd::Capture { device, count, seconds, filter } => diag::capture(&device, count, seconds, &filter),

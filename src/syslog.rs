@@ -61,17 +61,17 @@ pub fn host_port(s: &str) -> Option<(String, u16)> {
 
 /// The fields of a journal entry that choosing and formatting need.
 #[derive(Debug, Default)]
-struct Entry {
-    unit: String,
-    unit_about: String,
-    kernel: bool,
-    message: String,
-    ident: String,
-    pid: String,
-    priority: u8,
-    facility: u8,
-    micros: u64,
-    cursor: String,
+pub struct Entry {
+    pub unit: String,
+    pub unit_about: String,
+    pub kernel: bool,
+    pub message: String,
+    pub ident: String,
+    pub pid: String,
+    pub priority: u8,
+    pub facility: u8,
+    pub micros: u64,
+    pub cursor: String,
 }
 
 fn field(v: &Value, k: &str) -> String {
@@ -271,8 +271,8 @@ fn now() -> u64 {
 }
 
 /// The saved journal position, if recent: "<unix time> <cursor>".
-fn saved_cursor() -> Option<String> {
-    let s = std::fs::read_to_string(CURSOR).ok()?;
+fn saved_cursor(path: &str) -> Option<String> {
+    let s = std::fs::read_to_string(path).ok()?;
     let (t, c) = s.trim().split_once(' ')?;
     (now().saturating_sub(t.parse().ok()?) <= CURSOR_MAX_AGE && !c.is_empty()).then(|| c.to_string())
 }
@@ -295,10 +295,23 @@ pub fn run(policy: &std::path::Path) -> Result<()> {
         p.protocol.to_uppercase(),
         if p.format == "rfc5424" { "RFC 5424" } else { "RFC 3164" }
     );
+    follow(CURSOR, |e| {
+        if p.sources.iter().any(|s| matches(s, e)) {
+            let msg = format_msg(&p, e, local((e.micros / 1_000_000) as i64));
+            for d in &mut dests {
+                d.send(&msg);
+            }
+        }
+    })
+}
+
+/// Follow the journal from the position saved in `cursor_file` (if recent, else from
+/// now), calling `f` for each entry; journalctl is restarted when it stops.
+pub fn follow(cursor_file: &str, mut f: impl FnMut(&Entry)) -> Result<()> {
     loop {
         let mut cmd = Command::new("journalctl");
         cmd.args(["-f", "-q", "-o", "json"]);
-        match saved_cursor() {
+        match saved_cursor(cursor_file) {
             Some(c) => cmd.args(["--after-cursor", &c]),
             None => cmd.args(["-n", "0"]),
         };
@@ -311,21 +324,16 @@ pub fn run(policy: &std::path::Path) -> Result<()> {
             let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
             let e = entry(&v);
             cursor.clone_from(&e.cursor);
-            if p.sources.iter().any(|s| matches(s, &e)) {
-                let msg = format_msg(&p, &e, local((e.micros / 1_000_000) as i64));
-                for d in &mut dests {
-                    d.send(&msg);
-                }
-            }
+            f(&e);
             if !cursor.is_empty() && last_save.elapsed() >= Duration::from_secs(10) {
-                let _ = std::fs::write(CURSOR, format!("{} {cursor}\n", now()));
+                let _ = std::fs::write(cursor_file, format!("{} {cursor}\n", now()));
                 last_save = Instant::now();
             }
         }
         let _ = child.kill();
         let _ = child.wait();
         if !cursor.is_empty() {
-            let _ = std::fs::write(CURSOR, format!("{} {cursor}\n", now()));
+            let _ = std::fs::write(cursor_file, format!("{} {cursor}\n", now()));
         }
         eprintln!("journalctl stopped; starting it again in 5 seconds.");
         std::thread::sleep(Duration::from_secs(5));
