@@ -3,6 +3,7 @@ mod confgen;
 mod ddns;
 mod diag;
 mod qr;
+mod renumber;
 mod syslog;
 mod totp;
 mod traffic;

@@ -128,6 +128,25 @@ pub fn interfaces() -> Vec<IfInfo> {
     out
 }
 
+/// Prefixes delegated to a WAN device by DHCPv6 (from systemd-networkd), as "prefix/len".
+pub fn delegated(dev: &str) -> Vec<String> {
+    parse_delegated(&run("networkctl", &["status", dev, "--json=short"]))
+}
+
+fn parse_delegated(json: &str) -> Vec<String> {
+    let v: Value = serde_json::from_str(json).unwrap_or(Value::Null);
+    v["DHCPv6Client"]["Prefixes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let b: Vec<u8> = p["Prefix"].as_array()?.iter().filter_map(|x| x.as_u64().map(|x| x as u8)).collect();
+            let a: [u8; 16] = b.try_into().ok()?;
+            Some(format!("{}/{}", std::net::Ipv6Addr::from(a), p["PrefixLength"].as_u64()?))
+        })
+        .collect()
+}
+
 fn default_gw(fam: &[&str]) -> Option<String> {
     let v: Value = serde_json::from_str(&run("ip", &[fam, &["-j", "route", "show", "default"]].concat())).ok()?;
     let r = v.as_array()?.first()?;
@@ -179,4 +198,14 @@ pub fn timezones() -> &'static [String] {
         v.dedup();
         v
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn delegated_prefixes() {
+        let j = r#"{"Name":"ens18","DHCPv6Client":{"Prefixes":[{"Prefix":[32,1,13,184,18,0,0,0,0,0,0,0,0,0,0,0],"PrefixLength":56,"PreferredLifetimeUSec":1,"ValidLifetimeUSec":2}]}}"#;
+        assert_eq!(super::parse_delegated(j), ["2001:db8:1200::/56"]);
+        assert!(super::parse_delegated(r#"{"Name":"ens18"}"#).is_empty());
+    }
 }

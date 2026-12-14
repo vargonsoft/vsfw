@@ -323,7 +323,15 @@ fn dhcp6_form(c: &Config, i: &Interface, d: &Dhcp6, errs: &[String]) -> Markup {
                 (text_field("Range start", "range_start", &d.range_start, "Interface identifier appended to the prefix. Example: ::1000."))
                 (text_field("Range end", "range_end", &d.range_end, "Example: ::2000."))
                 (number_field("Lease time (seconds)", "lease_secs", d.lease_secs, ""))
-                (textarea_field("DNS servers", "dns_servers", &d.dns_servers.join("\n"), 3, "IPv6 DNS servers sent to clients. When blank, the firewall's own address is sent."))
+                (textarea_field("DNS servers", "dns_servers", &d.dns_servers.join("\n"), 3, "IPv6 DNS servers sent to clients, by DHCPv6 and in the router advertisements. When blank, the firewall's own address is sent. The domain of System > General Setup is sent as the search domain."))
+            }))
+            (panel("Router Advertisement Timing", html! {
+                (select_field("Router priority", "ra_priority", &d.ra_priority, &[("high", "High"), ("medium", "Medium"), ("low", "Low")],
+                    "Which router clients prefer when several advertise on the network."))
+                (number_field("Interval (seconds)", "ra_interval", d.ra_interval,
+                    "Most time between unsolicited advertisements. 0: the default, 600. Range: 4-1800."))
+                (text_field("Router lifetime (seconds)", "ra_lifetime", &d.ra_lifetime.map(|l| l.to_string()).unwrap_or_default(),
+                    "How long clients use this firewall as their default router. Blank: three times the interval. 0: advertise the prefix but not a default route."))
             }))
             (save_bar(""))
         }
@@ -372,6 +380,14 @@ pub async fn dhcp6_save(State(st): State<S>, Extension(s): Extension<Sess>, Path
             if c.iface(&id).is_none_or(|i| i.is_wan()) {
                 e.push("A DHCPv6 server can run only on a LAN interface.".into());
             }
+            let life = fget(&f, "ra_lifetime");
+            let timing = Dhcp6 {
+                ra_priority: fget(&f, "ra_priority"),
+                ra_interval: fnum(&f, "ra_interval").unwrap_or(u32::MAX),
+                ra_lifetime: if life.is_empty() { None } else { Some(life.parse().unwrap_or(u32::MAX)) },
+                ..Dhcp6::default()
+            };
+            e.extend(crate::model::validate_ra(&timing));
             if !e.is_empty() {
                 return Err(e);
             }
@@ -382,6 +398,7 @@ pub async fn dhcp6_save(State(st): State<S>, Extension(s): Extension<Sess>, Path
             d.range_end = b;
             d.lease_secs = fnum(&f, "lease_secs").unwrap_or(7200).max(120);
             d.dns_servers = dns;
+            (d.ra_priority, d.ra_interval, d.ra_lifetime) = (timing.ra_priority, timing.ra_interval, timing.ra_lifetime);
             Ok(())
         })
         .await;

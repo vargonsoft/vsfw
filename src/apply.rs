@@ -312,6 +312,8 @@ fn check(staged: &Path, files: &[String]) -> Result<()> {
         if f.ends_with("/nftables.nft") {
             output("nft", &["-c", "-f", &l]).context("the firewall rules were rejected by nftables")?;
         } else if f.ends_with("/dnsmasq.conf") && exists("/usr/sbin/dnsmasq") {
+            // Read by the configuration (renumbering); dnsmasq refuses a missing directory.
+            let _ = std::fs::create_dir_all(crate::renumber::DNSMASQ_DIR);
             output("/usr/sbin/dnsmasq", &["--test", &format!("--conf-file={l}")]).context("the dnsmasq configuration was rejected")?;
         }
     }

@@ -137,6 +137,12 @@ pub fn dns_policy(c: &Config) -> String {
         off: c.system.dns_off.clone(),
         wan_devices: c.wans().map(|w| w.device.clone()).collect(),
         wan_addr_sets: c.wans().filter(|w| w.ipv4 == "dhcp").map(|w| (super::nft::wan_addr_set(&w.id), w.device.clone())).collect(),
+        lan6_devices: c
+            .interfaces
+            .iter()
+            .filter(|i| i.enabled && !i.is_wan() && c.has_ipv6_prefix(i) && c.dhcp6_for(&i.id).is_none_or(|d| d.ra_mode != "disabled"))
+            .map(|i| i.device.clone())
+            .collect(),
         target: if c.dns.enabled { crate::dnswatch::UPSTREAM.into() } else { "/etc/resolv.conf".into() },
         extra: if !c.dns.enabled && !c.system.domain.is_empty() { vec![format!("search {}", c.system.domain)] } else { vec![] },
     };

@@ -34,6 +34,8 @@ pub struct Policy {
     pub extra: Vec<String>,
     /// nftables sets to fill with a WAN's IPv4 address (set name, device), for NAT reflection.
     pub wan_addr_sets: Vec<(String, String)>,
+    /// LAN devices that send router advertisements (crate::renumber).
+    pub lan6_devices: Vec<String>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq)]
@@ -209,6 +211,9 @@ pub fn watch(policy_path: &Path, secs: u64) -> Result<()> {
     loop {
         if let Err(e) = sync(policy_path) {
             eprintln!("vsfw-dnswatch: {e:#}");
+        }
+        if let Some(p) = std::fs::read_to_string(policy_path).ok().and_then(|s| serde_json::from_str::<Policy>(&s).ok()) {
+            crate::renumber::check(&p.lan6_devices);
         }
         std::thread::sleep(std::time::Duration::from_secs(secs));
     }

@@ -165,7 +165,9 @@
 		<lan>
 			<enable></enable>
 			<ramode>assist</ramode>
-			<rapriority>medium</rapriority>
+			<rapriority>high</rapriority>
+			<ramaxrtradvinterval>200</ramaxrtradvinterval>
+			<raadvdefaultlifetime>1800</raadvdefaultlifetime>
 			<range><from>::1000</from><to>::2000</to></range>
 			<dnsserver>fe80::53</dnsserver>
 			<staticmap>

@@ -61,6 +61,11 @@ pub async fn dashboard(State(st): State<S>, Extension(s): Extension<Sess>) -> Re
     let disk_pct = if si.disk_total_kb > 0 { si.disk_used_kb as f64 * 100.0 / si.disk_total_kb as f64 } else { 0.0 };
     let gw_rows = { let c = cfg.clone(); tokio::task::spawn_blocking(move || super::routing::gateway_rows(&c)).await.unwrap_or_default() };
     let role = |name: &str| cfg.interfaces.iter().find(|i| i.enabled && i.device == name).map(|i| i.label());
+    // WANs that ask for a delegated prefix: device and the prefixes received.
+    let pd: Vec<(String, Vec<String>)> = {
+        let devs: Vec<String> = cfg.wans().filter(|w| w.ipv6 == "dhcp6" && w.pd_length > 0).map(|w| w.device.clone()).collect();
+        tokio::task::spawn_blocking(move || devs.into_iter().map(|d| { let p = sysinfo::delegated(&d); (d, p) }).collect()).await.unwrap_or_default()
+    };
 
     let body = html! {
         div.dash {
@@ -100,6 +105,10 @@ pub async fn dashboard(State(st): State<S>, Extension(s): Extension<Sess>) -> Re
                                     td.mono {
                                         @if i.addrs.is_empty() { span.muted { "none" } }
                                         @for a in &i.addrs { div { (a) } }
+                                        @if let Some((_, p)) = pd.iter().find(|(d, _)| *d == i.name) {
+                                            @if p.is_empty() { div.muted.small { "No IPv6 prefix delegated yet" } }
+                                            @for x in p { div.small { span.muted { "Delegated " } (x) } }
+                                        }
                                     }
                                 }
                             }

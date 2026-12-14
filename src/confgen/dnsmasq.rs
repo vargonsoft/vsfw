@@ -172,6 +172,8 @@ pub fn generate(c: &Config) -> String {
         l!("# No LAN interface has an IPv6 prefix, so none of this is used.");
     } else {
         l!("enable-ra");
+        l!("# Old prefixes after a renumbering, advertised as deprecated for a while (vsfw-dnswatch).");
+        l!("conf-dir={},*.conf", crate::renumber::DNSMASQ_DIR);
     }
     let off = Dhcp6::default();
     for i in v6 {
@@ -205,9 +207,20 @@ pub fn generate(c: &Config) -> String {
                 l!("dhcp-range=set:{id6},::{ctor},ra-only,64,{lt}");
             }
         }
-        if d6.enabled && !d6.dns_servers.is_empty() {
+        // Router preference, interval and lifetime of the advertisements.
+        if d6.ra_priority != "medium" || d6.ra_interval != 0 || d6.ra_lifetime.is_some() {
+            let prio = if d6.ra_priority == "medium" { String::new() } else { format!("{},", d6.ra_priority) };
+            let iv = if d6.ra_interval == 0 { 600 } else { d6.ra_interval };
+            let life = d6.ra_lifetime.map(|l| format!(",{l}")).unwrap_or_default();
+            l!("ra-param={},{prio}{iv}{life}", i.device);
+        }
+        // Also sent in the advertisements (RDNSS, DNSSL), for clients without DHCPv6.
+        if !d6.dns_servers.is_empty() {
             let v: Vec<String> = d6.dns_servers.iter().map(|s| format!("[{s}]")).collect();
             l!("dhcp-option=tag:{id6},option6:dns-server,{}", v.join(","));
+        }
+        if !c.system.domain.is_empty() {
+            l!("dhcp-option=tag:{id6},option6:domain-search,{}", c.system.domain);
         }
         if d6.enabled && matches!(mode, "assisted" | "managed") {
             for s in &d6.static_maps {
@@ -240,6 +253,7 @@ Wants=network.target
 
 [Service]
 Type=simple
+ExecStartPre=/bin/mkdir -p {renum}
 ExecStartPre=/usr/sbin/dnsmasq --test --conf-file={GEN_DIR}/dnsmasq.conf
 ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file={GEN_DIR}/dnsmasq.conf --pid-file=/run/vsfw-dnsmasq.pid
 ExecReload=/bin/kill -HUP $MAINPID
@@ -247,7 +261,8 @@ Restart=on-failure
 
 [Install]
 WantedBy=multi-user.target
-"
+",
+        renum = crate::renumber::DNSMASQ_DIR
     )
 }
 

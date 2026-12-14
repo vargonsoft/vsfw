@@ -1013,6 +1013,27 @@ fn import_dhcp6(root: Node, c: &mut Config, n: &mut Notes) {
         h.range_end = text(d, "range/to");
         h.lease_secs = text(d, "defaultleasetime").parse().unwrap_or(7200);
         h.dns_servers = texts(d, "dnsserver");
+        // Services > Router Advertisements.
+        if let p @ ("low" | "high" | "medium") = text(d, "rapriority").as_str() {
+            h.ra_priority = p.into();
+        }
+        if let Ok(v) = text(d, "ramaxrtradvinterval").parse::<u32>() {
+            h.ra_interval = v.clamp(4, 1800);
+        }
+        if let Ok(v) = text(d, "raadvdefaultlifetime").parse::<u32>() {
+            h.ra_lifetime = Some(v);
+        }
+        if !text(d, "raminrtradvinterval").is_empty() {
+            n.info("DHCPv6", format!("{name}: the minimum advertisement interval is not set separately; it is a third of the maximum."));
+        }
+        if h.dns_servers.is_empty() {
+            h.dns_servers = texts(d, "radnsserver");
+        }
+        let bad = crate::model::validate_ra(&h);
+        if !bad.is_empty() {
+            n.warn("DHCPv6", format!("{name}: router advertisement timing not imported: {}", bad.join(" ")));
+            (h.ra_interval, h.ra_lifetime) = (0, None);
+        }
         for s in kids(d, "staticmap") {
             h.static_maps.push(StaticMap6 {
                 duid: text(s, "duid").to_ascii_lowercase(),
@@ -1500,6 +1521,7 @@ pub(crate) mod tests {
         assert!(lan.pxe_enabled);
         assert_eq!(c.dhcp4_for("opt1").unwrap().range_start, "10.40.0.100");
         let v6 = c.dhcp6_for("lan").unwrap();
+        assert_eq!((v6.ra_priority.as_str(), v6.ra_interval, v6.ra_lifetime), ("high", 200, Some(1800)));
         assert_eq!(v6.ra_mode, "assisted");
         assert_eq!(v6.static_maps[0].ip, "::53");
         assert_eq!(c.dns.rebind_ok_domains, vec!["plex.direct"]);

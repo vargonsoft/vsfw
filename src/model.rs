@@ -589,6 +589,31 @@ pub struct Dhcp6 {
     pub lease_secs: u32,
     pub dns_servers: Vec<String>,
     pub static_maps: Vec<StaticMap6>,
+    /// Router preference in the advertisements: low, medium or high.
+    pub ra_priority: String,
+    /// Most seconds between unsolicited advertisements (4-1800); 0 = dnsmasq's default (600).
+    pub ra_interval: u32,
+    /// Router lifetime in seconds: 0 = not a default router; none = three times the interval.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ra_lifetime: Option<u32>,
+}
+
+/// Problems with the router advertisement timing of a DHCPv6 entry.
+pub fn validate_ra(d: &Dhcp6) -> Vec<String> {
+    let mut e = vec![];
+    if !["low", "medium", "high"].contains(&d.ra_priority.as_str()) {
+        e.push(format!("Router priority '{}' is not low, medium or high.", d.ra_priority));
+    }
+    if d.ra_interval != 0 && !(4..=1800).contains(&d.ra_interval) {
+        e.push("The advertisement interval must be in the range 4-1800 seconds.".into());
+    }
+    if let Some(l) = d.ra_lifetime {
+        let iv = if d.ra_interval == 0 { 600 } else { d.ra_interval };
+        if l != 0 && (l < iv || l > 9000) {
+            e.push(format!("The router lifetime must be 0, or from the interval ({iv}) to 9000 seconds."));
+        }
+    }
+    e
 }
 
 impl Default for Dhcp6 {
@@ -602,6 +627,9 @@ impl Default for Dhcp6 {
             lease_secs: 7200,
             dns_servers: vec![],
             static_maps: vec![],
+            ra_priority: "medium".into(),
+            ra_interval: 0,
+            ra_lifetime: None,
         }
     }
 }
@@ -1464,6 +1492,11 @@ pub fn validate(c: &Config) -> Vec<String> {
     }
     if !(5..=1440).contains(&c.management.session_minutes) {
         e.push("Session timeout must be in the range 5-1440 minutes.".into());
+    }
+    for d in &c.dhcp6 {
+        for m in validate_ra(d) {
+            e.push(format!("Router advertisements on {}: {m}", d.interface));
+        }
     }
     for m in validate_remote_syslog(&c.logging.remote) {
         e.push(format!("Remote syslog: {m}"));
