@@ -1338,6 +1338,49 @@ pub struct Dns {
     pub host_overrides: Vec<HostOverride>,
     /// Domains answered by other servers (e.g. an internal domain controller).
     pub domain_overrides: Vec<DomainOverride>,
+    /// Where the forwarder sends queries: plain (the system DNS servers), tls (DNS
+    /// over TLS to tls_servers, through vsfw-dot) or resolver (unbound resolves itself).
+    pub upstream: String,
+    pub tls_servers: Vec<DotServer>,
+    /// resolver: validate answers with DNSSEC.
+    pub dnssec: bool,
+}
+
+/// A DNS over TLS server: its address and the name its certificate must carry
+/// (blank: the certificate must carry the address).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct DotServer {
+    pub address: String,
+    pub name: String,
+}
+
+pub const DNS_UPSTREAMS: &[(&str, &str)] = &[
+    ("plain", "Forward to the system DNS servers (plain DNS)"),
+    ("tls", "Forward over TLS to the servers below (DNS over TLS)"),
+    ("resolver", "Resolve directly with unbound, from the root servers"),
+];
+
+pub fn validate_dns_upstream(d: &Dns) -> Vec<String> {
+    let mut e = vec![];
+    if !DNS_UPSTREAMS.iter().any(|(k, _)| *k == d.upstream) {
+        e.push(format!("Unknown DNS upstream '{}'.", d.upstream));
+    }
+    if d.upstream != "plain" && !d.enabled {
+        e.push("DNS over TLS and the resolver need the DNS forwarder on.".into());
+    }
+    if d.upstream == "tls" && d.tls_servers.is_empty() {
+        e.push("DNS over TLS needs at least one server.".into());
+    }
+    for s in &d.tls_servers {
+        if s.address.parse::<std::net::IpAddr>().is_err() {
+            e.push(format!("DNS over TLS: '{}' is not an IP address.", s.address));
+        }
+        if !s.name.is_empty() && !is_domain(&s.name) {
+            e.push(format!("DNS over TLS: '{}' is not a host name.", s.name));
+        }
+    }
+    e
 }
 
 impl Default for Dns {
@@ -1351,6 +1394,9 @@ impl Default for Dns {
             custom_options: vec![],
             host_overrides: vec![],
             domain_overrides: vec![],
+            upstream: "plain".into(),
+            tls_servers: vec![],
+            dnssec: true,
         }
     }
 }
@@ -2405,6 +2451,7 @@ pub fn validate(c: &Config) -> Vec<String> {
     }
     e.extend(validate_updates(&c.updates));
     e.extend(validate_geoip(&c.geoip));
+    e.extend(validate_dns_upstream(&c.dns));
     e.extend(validate_notifications(&c.notifications));
     e.extend(validate_certificate(c));
     for q in &c.sqm {

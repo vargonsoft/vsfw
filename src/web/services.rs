@@ -487,16 +487,29 @@ pub async fn static6_delete(State(st): State<S>, Extension(s): Extension<Sess>, 
 
 fn dns_form(c: &Config, errs: &[String]) -> Markup {
     let d = &c.dns;
+    let unbound = std::path::Path::new("/usr/sbin/unbound").exists();
     html! {
         (errors(errs))
         form method="post" {
             (panel("DNS Forwarder", html! {
                 (check_field("Enable", "enabled", d.enabled, "Enable the DNS forwarder on LAN interfaces", ""))
-                div.form-row { span.label { "Upstream servers" } div.field {
+                (select_field("Upstream", "upstream", &d.upstream, DNS_UPSTREAMS,
+                    "Where names the forwarder does not know are looked up. Domain overrides always go to their own servers."))
+                div.form-row { span.label { "System DNS servers" } div.field {
                     @if c.system.dns_servers.is_empty() { span.text-danger { "None configured. " } }
                     @else { span.mono { (c.system.dns_servers.join(", ")) } " " }
                     a href="/system/general" { "Configured in System › General Setup" }
+                    div.help { "Used with plain DNS, and by the firewall itself when the forwarder is off." }
                 } }
+                (textarea_field("DNS over TLS servers", "tls_servers",
+                    &d.tls_servers.iter().map(|s| if s.name.is_empty() { s.address.clone() } else { format!("{} {}", s.address, s.name) }).collect::<Vec<_>>().join("\n"), 3,
+                    "One server per line: address, then the name its certificate carries. Examples: 9.9.9.9 dns.quad9.net, 1.1.1.1 cloudflare-dns.com, 2620:fe::fe dns.quad9.net. Queries go to port 853; the first server that answers is used until it fails."))
+                (check_field("DNSSEC", "dnssec", d.dnssec, "Validate answers with DNSSEC (resolver only)", ""))
+                @if !unbound {
+                    div.form-row { span.label {} div.field.help {
+                        "The resolver needs the unbound and dns-root-data packages, which are not installed (about 1.2 MB to download; unbound also installs libpython3.13). Install them with: " span.mono { "apt install unbound dns-root-data" }
+                    } }
+                }
                 (check_field("Register DHCP clients", "register_dhcp", d.register_dhcp, "Register DHCP client hostnames in DNS", ""))
                 (check_field("Private reverse lookups", "bogus_priv", d.bogus_priv, "Do not forward reverse lookups for private addresses to upstream servers", ""))
                 (check_field("Rebind protection", "rebind_protection", d.rebind_protection, "Discard upstream responses that resolve to private addresses", "Mitigates DNS rebinding attacks."))
@@ -607,13 +620,34 @@ pub async fn dns_save(State(st): State<S>, Extension(s): Extension<Sess>, Form(f
                 return Err(vec![format!("'{bad}' is not a valid domain name.")]);
             }
             let custom: Vec<String> = fget(&f, "custom_options").lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+            let tls: Vec<DotServer> = flist(&f, "tls_servers")
+                .iter()
+                .map(|l| {
+                    let mut w = l.split_whitespace();
+                    DotServer { address: w.next().unwrap_or("").to_string(), name: w.next().unwrap_or("").trim_end_matches('.').to_lowercase() }
+                })
+                .collect();
+            let upstream = fget(&f, "upstream");
+            if upstream == "resolver" && !std::path::Path::new("/usr/sbin/unbound").exists() {
+                return Err(vec!["The resolver needs the unbound package, which is not installed.".into()]);
+            }
+            if upstream == "resolver" && fon(&f, "dnssec") && !std::path::Path::new(crate::confgen::misc::ROOT_KEY).exists() {
+                return Err(vec![format!("DNSSEC needs the root key from the dns-root-data package ({}), which is not installed.", crate::confgen::misc::ROOT_KEY)]);
+            }
             let d = &mut c.dns;
+            d.upstream = upstream;
+            d.tls_servers = tls;
+            d.dnssec = fon(&f, "dnssec");
             d.enabled = fon(&f, "enabled");
             d.register_dhcp = fon(&f, "register_dhcp");
             d.bogus_priv = fon(&f, "bogus_priv");
             d.rebind_protection = fon(&f, "rebind_protection");
             d.rebind_ok_domains = doms;
             d.custom_options = custom;
+            let e = validate_dns_upstream(d);
+            if !e.is_empty() {
+                return Err(e);
+            }
             Ok(())
         })
         .await;

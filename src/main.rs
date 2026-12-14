@@ -6,6 +6,7 @@ mod diag;
 mod qr;
 mod renumber;
 mod syslog;
+mod dot;
 mod tables;
 mod totp;
 mod traffic;
@@ -120,6 +121,14 @@ enum Cmd {
         #[arg(long, default_value = syslog::POLICY)]
         policy: PathBuf,
     },
+    /// Forward DNS over TLS for the DNS forwarder (vsfw-dot).
+    Dot {
+        #[arg(long, default_value = dot::LISTEN)]
+        listen: String,
+        /// Servers, each "address" or "address#certificate name".
+        #[arg(required = true)]
+        servers: Vec<String>,
+    },
     /// Download URL table and GeoIP alias lists when due and load them (vsfw-tables). Needs root.
     Tables {
         #[arg(long, default_value = tables::POLICY)]
@@ -233,6 +242,7 @@ fn main() -> Result<()> {
         Cmd::Notify { policy } => notify::run(&policy),
         Cmd::Schedules { policy } => schedules::run(&policy),
         Cmd::Tables { policy, refresh } => tables::run(&policy, refresh),
+        Cmd::Dot { listen, servers } => dot::run(&listen, &servers),
         Cmd::Ddns { policy, once } => ddns::run(&policy, once),
         Cmd::Service { action, unit } => diag::service(&action, &unit),
         Cmd::Capture { device, count, seconds, filter } => diag::capture(&device, count, seconds, &filter),

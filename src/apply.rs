@@ -26,6 +26,8 @@ const TIMER_UNIT: &str = "vsfw-rollback";
 /// Services vsfw may run, with the program each one needs.
 pub const UNITS: &[(&str, &str)] = &[
     ("vsfw-dnswatch", crate::VSFW_BIN),
+    ("vsfw-dot", crate::VSFW_BIN),
+    ("vsfw-unbound", "/usr/sbin/unbound"),
     ("vsfw-gwmon", crate::VSFW_BIN),
     ("vsfw-chrony", "/usr/sbin/chronyd"),
     ("vsfw-dnsmasq", "/usr/sbin/dnsmasq"),
@@ -440,6 +442,10 @@ fn units(log: &mut Log) {
         if exists(&format!("/usr/lib/systemd/system/{unit}")) || exists(&format!("/lib/systemd/system/{unit}")) || exists(&format!("/etc/init.d/{}", unit.trim_end_matches(".service"))) {
             log.quiet("systemctl", &["disable", "--now", unit]);
         }
+    }
+    // Debian's own unbound service would take port 53 on localhost; vsfw runs its own.
+    if exists("/etc/systemd/system/vsfw-unbound.service") {
+        log.quiet("systemctl", &["disable", "--now", "unbound.service"]);
     }
     for (unit, program) in UNITS {
         let file = format!("/etc/systemd/system/{unit}.service");

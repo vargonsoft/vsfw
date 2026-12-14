@@ -1,6 +1,6 @@
 //! Smaller generated files: sysctl, Dynamic DNS policy, miniupnpd.
 
-use super::HEADER;
+use super::{GEN_DIR, HEADER};
 use crate::model::*;
 use std::fmt::Write;
 
@@ -148,6 +148,105 @@ pub fn dns_policy(c: &Config) -> String {
         extra: if !c.dns.enabled && !c.system.domain.is_empty() { vec![format!("search {}", c.system.domain)] } else { vec![] },
     };
     serde_json::to_string_pretty(&p).unwrap_or_default() + "\n"
+}
+
+pub const ROOT_KEY: &str = "/usr/share/dns/root.key";
+
+/// unbound as dnsmasq's upstream in resolver mode: local only, small caches.
+pub fn unbound_conf(c: &Config) -> String {
+    let v6 = c.wans().any(|w| w.ipv6 != "none" && !w.ipv6.is_empty());
+    let dnssec = c.dns.dnssec;
+    let mut o = format!(
+        "# {HEADER}
+server:
+    interface: {}
+    access-control: 127.0.0.0/8 allow
+    do-ip6: {}
+    username: \"unbound\"
+    chroot: \"\"
+    directory: \"/etc/unbound\"
+    pidfile: \"\"
+    use-syslog: no
+    logfile: \"\"
+    log-time-ascii: no
+    verbosity: 0
+    num-threads: 1
+    msg-cache-size: 4m
+    rrset-cache-size: 8m
+    key-cache-size: 2m
+    neg-cache-size: 1m
+    outgoing-range: 256
+    num-queries-per-thread: 128
+    so-reuseport: no
+    hide-identity: yes
+    hide-version: yes
+    qname-minimisation: yes
+    harden-glue: yes
+    harden-dnssec-stripped: yes
+    prefetch: yes
+    edns-buffer-size: 1232
+",
+        crate::dot::LISTEN.replace(':', "@"),
+        if v6 { "yes" } else { "no" }
+    );
+    if dnssec {
+        o.push_str(&format!("    module-config: \"validator iterator\"\n    trust-anchor-file: \"{ROOT_KEY}\"\n    val-log-level: 1\n"));
+    } else {
+        o.push_str("    module-config: \"iterator\"\n");
+    }
+    o.push_str("\nremote-control:\n    control-enable: no\n");
+    o
+}
+
+pub fn unbound_unit() -> String {
+    format!(
+        "# {HEADER}
+[Unit]
+Description=vsfw DNS resolver (unbound)
+After=network-online.target
+Wants=network-online.target
+Before=vsfw-dnsmasq.service
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/unbound -d -p -c {GEN_DIR}/unbound.conf
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+"
+    )
+}
+
+pub fn dot_unit(c: &Config) -> String {
+    let bin = crate::VSFW_BIN;
+    // Validated: IP addresses and host names only.
+    let servers: Vec<String> = c.dns.tls_servers.iter().map(crate::dot::arg).collect();
+    format!(
+        "# {HEADER}
+[Unit]
+Description=vsfw DNS over TLS forwarder
+After=network-online.target
+Wants=network-online.target
+Before=vsfw-dnsmasq.service
+
+[Service]
+Type=simple
+ExecStart={bin} dot {}
+DynamicUser=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+",
+        servers.join(" ")
+    )
 }
 
 /// A systemd service unit for a vsfw-managed daemon.

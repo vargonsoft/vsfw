@@ -3,8 +3,8 @@
 //! Generators are pure: Config in, file contents out. Writing them to disk and
 //! reloading services is a separate step, so every change can be previewed.
 
-mod dnsmasq;
-mod misc;
+pub(crate) mod dnsmasq;
+pub(crate) mod misc;
 pub mod ntp;
 mod networkd;
 pub(crate) mod nft;
@@ -265,6 +265,31 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
             mode: 0o644,
             content: format!("# {HEADER}\n[Unit]\nDescription=vsfw alias lists, hourly\n\n[Timer]\nOnCalendar=hourly\nRandomizedDelaySec=5min\n\n[Install]\nWantedBy=timers.target\n"),
             purpose: "Checks the alias lists each hour".into(),
+            secret: false,
+        });
+    }
+    if c.dns.enabled && c.dns.upstream == "tls" {
+        files.push(GenFile {
+            path: "/etc/systemd/system/vsfw-dot.service".into(),
+            mode: 0o644,
+            content: misc::dot_unit(c),
+            purpose: "DNS over TLS forwarder, the DNS forwarder's upstream".into(),
+            secret: false,
+        });
+    }
+    if c.dns.enabled && c.dns.upstream == "resolver" {
+        files.push(GenFile {
+            path: format!("{GEN_DIR}/unbound.conf"),
+            mode: 0o644,
+            content: misc::unbound_conf(c),
+            purpose: "unbound: resolves for the DNS forwarder".into(),
+            secret: false,
+        });
+        files.push(GenFile {
+            path: "/etc/systemd/system/vsfw-unbound.service".into(),
+            mode: 0o644,
+            content: misc::unbound_unit(),
+            purpose: "DNS resolver (unbound), the DNS forwarder's upstream".into(),
             secret: false,
         });
     }

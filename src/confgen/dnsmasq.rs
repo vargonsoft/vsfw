@@ -30,9 +30,27 @@ pub fn generate(c: &Config) -> String {
         if dns.bogus_priv {
             l!("bogus-priv");
         }
-        // Upstream servers come from the file vsfw-dnswatch maintains (entered and ISP servers);
-        // dnsmasq rereads it when it changes.
-        l!("resolv-file={}", crate::dnswatch::UPSTREAM);
+        match dns.upstream.as_str() {
+            "tls" => {
+                l!("# Upstream: vsfw-dot, which forwards over TLS.");
+                l!("no-resolv");
+                l!("server={}", crate::dot::LISTEN.replace(':', "#"));
+            }
+            "resolver" => {
+                l!("# Upstream: unbound, which resolves from the root servers.");
+                l!("no-resolv");
+                l!("server={}", crate::dot::LISTEN.replace(':', "#"));
+                if dns.dnssec {
+                    l!("# Pass on unbound's DNSSEC result (the AD flag).");
+                    l!("proxy-dnssec");
+                }
+            }
+            _ => {
+                // Upstream servers come from the file vsfw-dnswatch maintains (entered and ISP servers);
+                // dnsmasq rereads it when it changes.
+                l!("resolv-file={}", crate::dnswatch::UPSTREAM);
+            }
+        }
         l!("cache-size=1000");
         // /etc/hosts maps the firewall's name to 127.0.1.1, which LAN clients must not get.
         l!("no-hosts");

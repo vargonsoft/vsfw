@@ -1404,21 +1404,56 @@ fn import_domain_overrides(root: Node, dns: &mut Dns, n: &mut Notes) {
     }
 }
 
+/// pfSense's DNS Resolver: forwarding (optionally over TLS) or resolving. vsfw keeps
+/// dnsmasq in front either way and gives it the matching upstream.
+fn import_unbound_mode(root: Node, c: &mut Config, n: &mut Notes) {
+    let Some(u) = child(root, "unbound") else { return };
+    c.dns.dnssec = has(u, "dnssec");
+    if !has(u, "forwarding") {
+        c.dns.upstream = "resolver".into();
+        n.info("DNS", "pfSense's DNS Resolver resolved names itself; vsfw does the same with unbound behind the DNS forwarder. It needs the unbound and dns-root-data packages.");
+        return;
+    }
+    if !has(u, "forward_tls_upstream") {
+        n.info("DNS", "pfSense's DNS Resolver forwarded to the system DNS servers; the DNS forwarder does the same.");
+        return;
+    }
+    let sys = child(root, "system");
+    let servers: Vec<String> = sys.map(|s| texts(s, "dnsserver")).unwrap_or_default();
+    for (i, a) in servers.iter().enumerate() {
+        let name = sys.map(|s| text(s, &format!("dns{}host", i + 1))).unwrap_or_default();
+        let srv = DotServer { address: a.clone(), name: name.trim_end_matches('.').to_lowercase() };
+        let mut probe = c.dns.clone();
+        probe.tls_servers = vec![srv.clone()];
+        probe.upstream = "tls".into();
+        probe.enabled = true;
+        if validate_dns_upstream(&probe).is_empty() {
+            c.dns.tls_servers.push(srv);
+        } else {
+            n.warn("DNS", format!("DNS over TLS server '{a}' ({name}) is not valid; left out."));
+        }
+    }
+    if c.dns.tls_servers.is_empty() {
+        n.warn("DNS", "pfSense forwarded over TLS, but no usable server was found; plain DNS is used.");
+    } else {
+        c.dns.upstream = "tls".into();
+        n.info("DNS", format!("DNS over TLS to {}.", c.dns.tls_servers.iter().map(|s| format!("{} ({})", s.address, s.name)).collect::<Vec<_>>().join(", ")));
+    }
+}
+
 fn import_dns(root: Node, c: &mut Config, n: &mut Notes) {
     let unbound_on = path(root, "unbound").map(|u| has(u, "enable")).unwrap_or(false);
+    if unbound_on {
+        import_unbound_mode(root, c, n);
+    }
     let Some(d) = child(root, "dnsmasq") else {
-        if unbound_on {
-            n.warn("DNS", "pfSense used the DNS Resolver (Unbound), which is not supported; the DNS forwarder (dnsmasq) is used instead.");
-        }
         c.dns.enabled = unbound_on;
         import_domain_overrides(root, &mut c.dns, n);
         return;
     };
     let dns = &mut c.dns;
     dns.enabled = has(d, "enable") || unbound_on;
-    if unbound_on {
-        n.warn("DNS", "pfSense used the DNS Resolver (Unbound), which is not supported; the DNS forwarder (dnsmasq) is used instead.");
-    } else if !dns.enabled {
+    if !dns.enabled {
         n.info("DNS", "DNS forwarder is off.");
     }
     dns.bogus_priv = has(d, "no_private_reverse");
@@ -1901,6 +1936,30 @@ pub(crate) mod tests {
         assert_eq!(r[0].source, "lan");
         assert_eq!(pf_ddns_type("dynv6"), Some(("dynv6", false)));
         assert_eq!(pf_ddns_type("dynv6-v6"), Some(("dynv6", true)));
+    }
+
+    #[test]
+    fn dns_upstream() {
+        let (c, _) = run();
+        assert_eq!(c.dns.upstream, "plain");
+        let tls = SAMPLE
+            .replace("<unbound><dnssec></dnssec></unbound>", "<unbound><enable/><forwarding/><forward_tls_upstream/></unbound>")
+            .replace("<dnsserver>9.9.9.9</dnsserver>", "<dnsserver>9.9.9.9</dnsserver><dns1host>dns.quad9.net</dns1host>");
+        let (c, _) = import(&tls, &opts()).unwrap();
+        assert_eq!(c.dns.upstream, "tls");
+        assert_eq!(c.dns.tls_servers[0], DotServer { address: "9.9.9.9".into(), name: "dns.quad9.net".into() });
+        assert!(!c.dns.dnssec);
+        let d = crate::confgen::dnsmasq::generate(&c);
+        assert!(d.contains("no-resolv\nserver=127.0.0.1#5335\n") && !d.contains("resolv-file"));
+        let res = SAMPLE.replace("<unbound><dnssec></dnssec></unbound>", "<unbound><enable/><dnssec/></unbound>");
+        let (c, _) = import(&res, &opts()).unwrap();
+        assert_eq!((c.dns.upstream.as_str(), c.dns.dnssec), ("resolver", true));
+        assert!(crate::confgen::dnsmasq::generate(&c).contains("proxy-dnssec"));
+        let u = crate::confgen::misc::unbound_conf(&c);
+        assert!(u.contains("interface: 127.0.0.1@5335") && u.contains("trust-anchor-file: \"/usr/share/dns/root.key\""));
+        let mut off = c.clone();
+        off.dns.enabled = false;
+        assert!(!validate_dns_upstream(&off.dns).is_empty());
     }
 
     #[test]
