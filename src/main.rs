@@ -66,6 +66,7 @@ enum Cmd {
         #[arg(long, default_value = apply::DEFAULT_DIR)]
         apply_dir: PathBuf,
     },
+    /// Set a user's password (asked twice without echo on a terminal, else one line from stdin).
     Passwd {
         #[arg(short, long, default_value = "/etc/vsfw/config.toml")]
         config: PathBuf,
@@ -316,8 +317,20 @@ fn cmd_generate(config: &Path, out: &Path) -> Result<()> {
 
 fn cmd_passwd(config: &Path, user: &str) -> Result<()> {
     let mut cfg = if config.exists() { Config::load(config)? } else { Config::default() };
-    let mut line = String::new();
-    std::io::stdin().read_line(&mut line)?;
+    use std::io::IsTerminal;
+    // On a terminal: asked twice without echo. Otherwise one line from stdin, for scripts.
+    let line = if std::io::stdin().is_terminal() {
+        let a = console::secret("New password: ").unwrap_or_default();
+        let b = console::secret("Repeat the password: ").unwrap_or_default();
+        if a != b {
+            bail!("the passwords do not match");
+        }
+        a
+    } else {
+        let mut l = String::new();
+        std::io::stdin().read_line(&mut l)?;
+        l
+    };
     let pw = line.trim_end_matches(['\n', '\r']);
     if pw.len() < 8 {
         bail!("password must be at least 8 characters");

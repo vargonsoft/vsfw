@@ -35,7 +35,7 @@ fn yes(q: &str) -> bool {
     matches!(ask(&format!("{q} [y/N] ")).as_deref(), Some("y" | "Y" | "yes"))
 }
 
-fn secret(q: &str) -> Option<String> {
+pub(crate) fn secret(q: &str) -> Option<String> {
     let echo = |on: bool| {
         let _ = Command::new("stty").arg(if on { "echo" } else { "-echo" }).stdin(Stdio::inherit()).stderr(Stdio::null()).status();
     };

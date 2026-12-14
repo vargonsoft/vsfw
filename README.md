@@ -117,7 +117,7 @@ no password and includes a root shell.
 ```sh
 vsfw import config.xml --map vtnet1=ens18 --map vtnet0=ens19 -o /etc/vsfw/config.toml
 vsfw generate -c /etc/vsfw/config.toml -o /tmp/out   # write files under /tmp/out, apply nothing
-vsfw passwd admin -c /etc/vsfw/config.toml            # set a password, read from stdin
+vsfw passwd admin -c /etc/vsfw/config.toml            # set a password (hidden; or one line on stdin)
 vsfw serve                                            # HTTPS on the configured web UI port
 ```
 
