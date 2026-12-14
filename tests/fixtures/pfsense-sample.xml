@@ -179,7 +179,47 @@
 		</lan>
 	</dhcpdv6>
 	<nat>
-		<outbound><mode>automatic</mode></outbound>
+		<outbound>
+			<mode>hybrid</mode>
+			<rule>
+				<interface>wan</interface>
+				<source><network>10.40.0.0/24</network></source>
+				<destination><any></any></destination>
+				<target>203.0.113.50</target>
+				<staticnatport></staticnatport>
+				<descr><![CDATA[Guests out a second address]]></descr>
+			</rule>
+			<rule>
+				<interface>wan</interface>
+				<source><network>lan</network></source>
+				<destination><network>10.99.0.0/16</network></destination>
+				<nonat></nonat>
+				<descr><![CDATA[No NAT to partner]]></descr>
+			</rule>
+			<rule>
+				<interface>wan</interface>
+				<source><network>10.20.30.0/24</network></source>
+				<destination><any></any></destination>
+				<target>other-subnet</target>
+				<targetip>203.0.113.56</targetip>
+				<targetip_subnet>29</targetip_subnet>
+				<descr><![CDATA[Pool]]></descr>
+			</rule>
+		</outbound>
+		<onetoone>
+			<external>198.51.100.10</external>
+			<descr><![CDATA[Mail server]]></descr>
+			<interface>wan</interface>
+			<source><address>10.20.30.50</address></source>
+			<destination><any></any></destination>
+		</onetoone>
+		<onetoone>
+			<external>198.51.100.16</external>
+			<descr><![CDATA[Lab block]]></descr>
+			<interface>wan</interface>
+			<source><address>10.20.30.16/28</address></source>
+			<destination><any></any></destination>
+		</onetoone>
 		<rule>
 			<source><any></any></source>
 			<destination><network>wanip</network><port>443</port></destination>

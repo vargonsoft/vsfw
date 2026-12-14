@@ -991,11 +991,14 @@ fn import_nat(root: Node, c: &mut Config, n: &mut Notes, assoc: &HashSet<String>
                 w.outbound_nat = false;
             }
         }
-        m => {
-            let count = path(nat, "outbound").map(|o| kids(o, "rule").len()).unwrap_or(0);
-            n.warn("NAT", format!("Outbound NAT mode '{m}' became automatic; {count} manual outbound rules were not imported."));
-        }
+        "hybrid" => c.nat.outbound_mode = "hybrid".into(),
+        "advanced" => c.nat.outbound_mode = "manual".into(),
+        m => n.warn("NAT", format!("Outbound NAT mode '{m}' became automatic.")),
     }
+    if c.nat.outbound_mode != "automatic" {
+        import_outbound(nat, c, n);
+    }
+    import_one_to_one(nat, c, n);
     for r in kids(nat, "rule") {
         let descr = text(r, "descr");
         let label = if descr.is_empty() { "(no description)".to_string() } else { format!("'{descr}'") };
@@ -1068,6 +1071,120 @@ fn import_nat(root: Node, c: &mut Config, n: &mut Notes, assoc: &HashSet<String>
     }
     let on = c.nat.port_forwards.iter().filter(|p| p.enabled).count();
     n.info("NAT", format!("{} port forwards imported ({} enabled).", c.nat.port_forwards.len(), on));
+}
+
+/// Outbound NAT endpoints: a CIDR in <network>, else as rules.
+fn conv_nat_endpoint(e: Option<Node>, c: &Config) -> Result<String, String> {
+    if let Some(e) = e {
+        let net = text(e, "network");
+        if is_v4_spec(&net) {
+            return if has(e, "not") { Err("uses a negated ('not') address".into()) } else { Ok(net) };
+        }
+    }
+    conv_endpoint(e, c).map(|(a, _)| a)
+}
+
+fn import_outbound(nat: Node, c: &mut Config, n: &mut Notes) {
+    let Some(ob) = child(nat, "outbound") else { return };
+    for r in kids(ob, "rule") {
+        let descr = text(r, "descr");
+        let label = if descr.is_empty() { "(no description)".to_string() } else { format!("'{descr}'") };
+        let iface = text(r, "interface");
+        if c.iface(&iface).is_none_or(|i| !i.is_wan()) {
+            n.skip("NAT", format!("Outbound NAT rule {label} is on '{iface}', which is not an imported WAN."));
+            continue;
+        }
+        let (src, dst) = match (conv_nat_endpoint(child(r, "source"), c), conv_nat_endpoint(child(r, "destination"), c)) {
+            (Ok(a), Ok(b)) => (a, b),
+            (Err(e), _) | (_, Err(e)) => {
+                n.skip("NAT", format!("Outbound NAT rule {label} {e}; not imported."));
+                continue;
+            }
+        };
+        let protocol = match text(r, "protocol").as_str() {
+            "" | "any" => "any".to_string(),
+            p @ ("tcp" | "udp" | "tcp/udp") => p.to_string(),
+            other => {
+                n.skip("NAT", format!("Outbound NAT rule {label} uses protocol '{other}'; not imported."));
+                continue;
+            }
+        };
+        let port = match conv_port(&text(r, "dstport"), c) {
+            Ok(p) => p,
+            Err(e) => {
+                n.skip("NAT", format!("Outbound NAT rule {label} {e}; not imported."));
+                continue;
+            }
+        };
+        if !text(r, "sourceport").is_empty() {
+            n.warn("NAT", format!("Outbound NAT rule {label}: the source port match was dropped."));
+        }
+        let target = text(r, "target");
+        let translation = if has(r, "nonat") {
+            "none".to_string()
+        } else if target.is_empty() {
+            "interface".into()
+        } else if is_ipv4(&target) {
+            target
+        } else if target == "other-subnet" && is_ipv4(&text(r, "targetip")) && matches!(text(r, "targetip_subnet").as_str(), "" | "32") {
+            text(r, "targetip")
+        } else {
+            n.skip("NAT", format!("Outbound NAT rule {label}: translation '{target}' is not supported (a single address or the interface address only)."));
+            continue;
+        };
+        if has(r, "staticnatport") {
+            n.info("NAT", format!("Outbound NAT rule {label}: static port; source ports are kept whenever possible here anyway."));
+        }
+        let o = OutboundNat {
+            enabled: !has(r, "disabled"),
+            interface: iface,
+            source: src,
+            destination: dst,
+            protocol,
+            destination_port: port,
+            translation,
+            description: descr,
+        };
+        let bad = validate_outbound_nat(c, &o);
+        if bad.is_empty() {
+            c.nat.outbound.push(o);
+        } else {
+            n.skip("NAT", format!("Outbound NAT rule {label}: {}", bad.join(" ")));
+        }
+    }
+    n.info("NAT", format!("Outbound NAT: {} mode, {} rules imported.", c.nat.outbound_mode, c.nat.outbound.len()));
+}
+
+fn import_one_to_one(nat: Node, c: &mut Config, n: &mut Notes) {
+    for r in kids(nat, "onetoone") {
+        let descr = text(r, "descr");
+        let label = if descr.is_empty() { "(no description)".to_string() } else { format!("'{descr}'") };
+        let internal = path(r, "source").map(|s| text(s, "address")).unwrap_or_default();
+        // pfSense: the internal address carries the size; the external one is the base address.
+        let mut external = text(r, "external");
+        if let Some((_, bits)) = internal.split_once('/')
+            && !external.contains('/')
+        {
+            external = format!("{external}/{bits}");
+        }
+        let destination = match conv_endpoint(child(r, "destination"), c) {
+            Ok((d, _)) => d,
+            Err(e) => {
+                n.skip("NAT", format!("1:1 mapping {label} {e}; not imported."));
+                continue;
+            }
+        };
+        let o = OneToOne { enabled: !has(r, "disabled"), interface: text(r, "interface"), external, internal, destination, description: descr };
+        let bad = validate_one_to_one(c, &o);
+        if bad.is_empty() {
+            c.nat.one_to_one.push(o);
+        } else {
+            n.skip("NAT", format!("1:1 mapping {label}: {}", bad.join(" ")));
+        }
+    }
+    if !c.nat.one_to_one.is_empty() {
+        n.info("NAT", format!("{} 1:1 mappings imported. Firewall rules on the WAN must allow traffic to the internal addresses.", c.nat.one_to_one.len()));
+    }
 }
 
 fn import_dhcp4(root: Node, c: &mut Config, n: &mut Notes) {
@@ -1761,6 +1878,29 @@ pub(crate) mod tests {
         assert_eq!(r[0].source, "lan");
         assert_eq!(pf_ddns_type("dynv6"), Some(("dynv6", false)));
         assert_eq!(pf_ddns_type("dynv6-v6"), Some(("dynv6", true)));
+    }
+
+    #[test]
+    fn nat_extras() {
+        let (c, notes) = run();
+        assert_eq!(c.nat.outbound_mode, "hybrid");
+        let d: Vec<(&str, &str, &str)> = c.nat.outbound.iter().map(|o| (o.source.as_str(), o.destination.as_str(), o.translation.as_str())).collect();
+        assert_eq!(d, [("10.40.0.0/24", "any", "203.0.113.50"), ("lan-net", "10.99.0.0/16", "none")]);
+        assert!(notes.iter().any(|n| n.msg.contains("'Pool'") && n.msg.contains("not supported")));
+        let o: Vec<(&str, &str)> = c.nat.one_to_one.iter().map(|o| (o.external.as_str(), o.internal.as_str())).collect();
+        assert_eq!(o, [("198.51.100.10", "10.20.30.50"), ("198.51.100.16/28", "10.20.30.16/28")]);
+        let s = crate::confgen::nft::generate(&c);
+        assert!(s.contains("iifname \"ens18\" ip daddr 198.51.100.10 dnat ip to 10.20.30.50 comment \"1:1 Mail server\""), "{s}");
+        assert!(s.contains("ip daddr 198.51.100.16/28 dnat ip prefix to ip daddr map { 198.51.100.16/28 : 10.20.30.16/28 }"));
+        assert!(s.contains("oifname \"ens18\" ip saddr 10.20.30.16/28 snat ip prefix to ip saddr map { 10.20.30.16/28 : 198.51.100.16/28 }"));
+        assert!(s.contains("oifname \"ens18\" meta nfproto ipv4 ip saddr 10.40.0.0/24 counter snat ip to 203.0.113.50 comment \"Guests out a second address\""));
+        assert!(s.contains("ip daddr 10.99.0.0/16 counter accept comment \"No NAT to partner\""));
+        // Hybrid: automatic NAT follows the manual rules.
+        let (m, a) = (s.find("No NAT to partner").unwrap(), s.find("masquerade comment \"Outbound NAT\"").unwrap());
+        assert!(m < a);
+        let mut man = c.clone();
+        man.nat.outbound_mode = "manual".into();
+        assert!(!crate::confgen::nft::generate(&man).contains("masquerade comment \"Outbound NAT\""));
     }
 
     #[test]

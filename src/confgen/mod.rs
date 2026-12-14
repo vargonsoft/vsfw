@@ -7,7 +7,7 @@ mod dnsmasq;
 mod misc;
 pub mod ntp;
 mod networkd;
-mod nft;
+pub(crate) mod nft;
 
 use crate::model::{Config, is_hostname, validate};
 use std::fmt::Write as _;

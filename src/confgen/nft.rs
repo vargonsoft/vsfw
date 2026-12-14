@@ -359,6 +359,44 @@ fn reflecting(c: &Config) -> bool {
     c.nat.port_forwards.iter().any(|p| p.enabled && p.reflection && c.iface(&p.interface).is_some_and(|i| i.enabled)) && c.lans().next().is_some()
 }
 
+/// "to 10.0.0.5" for one address; a prefix map for a network.
+fn nat_to(from: &str, to: &str, field: &str) -> String {
+    if is_ipv4(to) { format!("to {to}") } else { format!("prefix to ip {field} map {{ {from} : {to} }}") }
+}
+
+/// A 1:1 mapping's WAN device and remote-address match ("" for any), if it applies.
+/// `dir`: Src for inbound (the remote is the source), Dst for outbound.
+fn one_to_one_parts(c: &Config, o: &OneToOne, dir: Dir) -> Option<(String, String)> {
+    let i = c.iface(&o.interface).filter(|i| i.enabled && o.enabled)?;
+    let rem = addr_match(&o.destination, dir, Fam::V4, c).ok()?;
+    Some((q(&i.device), rem.map(|m| format!(" {m}")).unwrap_or_default()))
+}
+
+/// One manual outbound NAT rule.
+fn outbound_line(c: &Config, o: &OutboundNat) -> String {
+    let label = q(&o.description);
+    let Some(i) = c.iface(&o.interface).filter(|i| i.enabled) else { return format!("# interface off: {label}") };
+    if !o.enabled {
+        return format!("# disabled: {label}");
+    }
+    let (Ok(s), Ok(d)) = (addr_match(&o.source, Dir::Src, Fam::V4, c), addr_match(&o.destination, Dir::Dst, Fam::V4, c)) else {
+        return format!("# skipped (no IPv4 addresses): {label}");
+    };
+    let mut m = vec![format!("oifname \"{}\" meta nfproto ipv4", q(&i.device))];
+    m.extend(s);
+    m.extend(d);
+    m.extend(proto_match(&o.protocol, Fam::V4).map(String::from));
+    m.extend(port_match(&o.destination_port, "dport", c));
+    m.push("counter".into());
+    m.push(match o.translation.as_str() {
+        "interface" => "masquerade".into(),
+        "none" => "accept".into(),
+        ip => format!("snat ip to {ip}"),
+    });
+    m.push(format!("comment \"{label}\""));
+    m.join(" ")
+}
+
 pub fn generate(c: &Config) -> String {
     let mut o = String::new();
     macro_rules! l { ($($t:tt)*) => {{ let _ = writeln!(o, $($t)*); }} }
@@ -639,6 +677,11 @@ pub fn generate(c: &Config) -> String {
             );
         }
     }
+    for o in &c.nat.one_to_one {
+        if let Some((dev, rem)) = one_to_one_parts(c, o, Dir::Src) {
+            l!("\t\tiifname \"{dev}\" ip daddr {}{rem} dnat ip {} comment \"1:1 {}\"", o.external, nat_to(&o.external, &o.internal, "daddr"), q(&o.description));
+        }
+    }
     if c.upnp.enabled {
         if let Some(w) = c.iface(&c.upnp.ext_interface) {
             l!("\t\tiifname \"{}\" jump upnp_prerouting", q(&w.device));
@@ -656,9 +699,22 @@ pub fn generate(c: &Config) -> String {
     if reflecting(c) {
         l!("\t\tct mark {REFLECT_MARK} masquerade comment \"NAT reflection: replies return through the firewall\"");
     }
+    for o in &c.nat.one_to_one {
+        if let Some((dev, rem)) = one_to_one_parts(c, o, Dir::Dst) {
+            l!("\t\toifname \"{dev}\" ip saddr {}{rem} snat ip {} comment \"1:1 {}\"", o.internal, nat_to(&o.internal, &o.external, "saddr"), q(&o.description));
+        }
+    }
+    let mode = c.nat.outbound_mode.as_str();
+    if mode == "manual" || mode == "hybrid" {
+        for o in &c.nat.outbound {
+            l!("\t\t{}", outbound_line(c, o));
+        }
+    }
     let lan_nets: Vec<String> = c.lans().filter_map(|i| i.net4()).collect();
     let nat_devs: Vec<String> = wans.iter().filter(|w| w.outbound_nat).map(|w| w.device.clone()).collect();
-    if !lan_nets.is_empty() && !nat_devs.is_empty() {
+    if mode == "manual" {
+        l!("\t\t# automatic outbound NAT off (manual mode)");
+    } else if !lan_nets.is_empty() && !nat_devs.is_empty() {
         let nets = if lan_nets.len() == 1 { lan_nets[0].clone() } else { format!("{{ {} }}", lan_nets.join(", ")) };
         l!("\t\toifname {} ip saddr {nets} masquerade comment \"Outbound NAT\"", dev_set(&nat_devs));
     } else {

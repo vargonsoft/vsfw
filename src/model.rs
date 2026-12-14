@@ -984,10 +984,131 @@ pub fn parse_rate(s: &str) -> Option<(u32, u32)> {
 
 pub const SEPARATOR_COLORS: &[(&str, &str)] = &[("blue", "Blue"), ("green", "Green"), ("yellow", "Yellow"), ("red", "Red"), ("gray", "Gray")];
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Nat {
     pub port_forwards: Vec<PortForward>,
+    pub one_to_one: Vec<OneToOne>,
+    /// automatic | hybrid (the rules below, then automatic) | manual (the rules below only)
+    pub outbound_mode: String,
+    pub outbound: Vec<OutboundNat>,
+}
+
+impl Default for Nat {
+    fn default() -> Self {
+        Nat { port_forwards: vec![], one_to_one: vec![], outbound_mode: "automatic".into(), outbound: vec![] }
+    }
+}
+
+/// 1:1 NAT: an external IPv4 address (or network) maps to an internal one, both ways.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct OneToOne {
+    pub enabled: bool,
+    /// A WAN interface id.
+    pub interface: String,
+    /// IPv4 address or network on the WAN side.
+    pub external: String,
+    /// IPv4 address or network inside, of the same size.
+    pub internal: String,
+    /// "any", or the only remote IPv4 addresses (network, address alias) the mapping applies to.
+    pub destination: String,
+    pub description: String,
+}
+
+impl Default for OneToOne {
+    fn default() -> Self {
+        OneToOne { enabled: true, interface: "wan".into(), external: String::new(), internal: String::new(), destination: "any".into(), description: String::new() }
+    }
+}
+
+/// A manual outbound NAT rule.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct OutboundNat {
+    pub enabled: bool,
+    /// A WAN interface id: traffic leaving through it.
+    pub interface: String,
+    pub source: String,
+    pub destination: String,
+    /// any | tcp | udp | tcp/udp
+    pub protocol: String,
+    pub destination_port: String,
+    /// "interface" (its address), "none" (no NAT), or an IPv4 address.
+    pub translation: String,
+    pub description: String,
+}
+
+impl Default for OutboundNat {
+    fn default() -> Self {
+        OutboundNat {
+            enabled: true,
+            interface: "wan".into(),
+            source: "any".into(),
+            destination: "any".into(),
+            protocol: "any".into(),
+            destination_port: String::new(),
+            translation: "interface".into(),
+            description: String::new(),
+        }
+    }
+}
+
+fn wan_check(c: &Config, id: &str, what: &str) -> Option<String> {
+    match c.iface(id) {
+        Some(i) if i.is_wan() => None,
+        Some(i) => Some(format!("{what} must be on a WAN interface; {} is a LAN interface.", i.label())),
+        None => Some(format!("Interface '{id}' does not exist.")),
+    }
+}
+
+fn v4_remote_ok(c: &Config, s: &str) -> bool {
+    s == "any" || is_v4_spec(s) || c.alias(s).is_some_and(|a| a.kind != "port")
+}
+
+pub fn validate_one_to_one(c: &Config, o: &OneToOne) -> Vec<String> {
+    let mut e: Vec<String> = wan_check(c, &o.interface, "1:1 NAT").into_iter().collect();
+    let bits = |s: &str| if is_ipv4(s) { Some(32) } else { parse_cidr4(s).map(|(_, b)| b) };
+    match (bits(&o.external), bits(&o.internal)) {
+        (Some(a), Some(b)) if a != b => e.push("The external and internal networks must be of the same size.".into()),
+        (Some(_), Some(_)) => {}
+        (None, _) => e.push(format!("External: '{}' is not an IPv4 address or network.", o.external)),
+        (_, None) => e.push(format!("Internal: '{}' is not an IPv4 address or network.", o.internal)),
+    }
+    for (what, s) in [("External", &o.external), ("Internal", &o.internal)] {
+        if let Some((a, b)) = parse_cidr4(s)
+            && b < 32
+            && u32::from(a) & !(u32::MAX << (32 - b)) != 0
+        {
+            e.push(format!("{what}: '{s}' has host bits set; give the network address."));
+        }
+    }
+    if !v4_remote_ok(c, &o.destination) {
+        e.push("Destination must be Any, an IPv4 address or network, or an address alias.".into());
+    }
+    e
+}
+
+pub fn validate_outbound_nat(c: &Config, o: &OutboundNat) -> Vec<String> {
+    let mut e: Vec<String> = wan_check(c, &o.interface, "Outbound NAT").into_iter().collect();
+    e.extend(check_addr(c, &o.source).map(|m| format!("Source: {m}")));
+    e.extend(check_addr(c, &o.destination).map(|m| format!("Destination: {m}")));
+    for (what, s) in [("Source", &o.source), ("Destination", &o.destination)] {
+        if is_v6_spec(s) {
+            e.push(format!("{what}: outbound NAT is IPv4 only."));
+        }
+    }
+    if !["any", "tcp", "udp", "tcp/udp"].contains(&o.protocol.as_str()) {
+        e.push(format!("Unknown protocol '{}'.", o.protocol));
+    }
+    if !o.destination_port.is_empty() && o.protocol == "any" {
+        e.push("A port needs TCP or UDP.".into());
+    }
+    e.extend(check_port(c, &o.destination_port).map(|m| format!("Destination port: {m}")));
+    if !["interface", "none"].contains(&o.translation.as_str()) && !is_ipv4(&o.translation) {
+        e.push(format!("Translation: '{}' is not Interface address, No NAT or an IPv4 address.", o.translation));
+    }
+    e
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1416,6 +1537,14 @@ impl Config {
         if n > 0 {
             r.push(format!("{n} port forwards"));
         }
+        let n = self.nat.one_to_one.iter().filter(|p| p.interface == id).count() + self.nat.outbound.iter().filter(|p| p.interface == id).count();
+        if n > 0 {
+            r.push(format!("{n} NAT mappings"));
+        }
+        let n = self.nat.outbound.iter().filter(|o| [&o.source, &o.destination].iter().any(|s| **s == net || **s == addr)).count();
+        if n > 0 {
+            r.push(format!("{n} outbound NAT rules using its subnet or address"));
+        }
         let n = self.routes.iter().filter(|x| x.interface == id).count();
         if n > 0 {
             r.push(format!("{n} static routes"));
@@ -1456,6 +1585,11 @@ impl Config {
         if n > 0 {
             r.push(format!("{n} port forwards"));
         }
+        let n = self.nat.one_to_one.iter().filter(|p| p.destination == name).count()
+            + self.nat.outbound.iter().filter(|o| [&o.source, &o.destination, &o.destination_port].iter().any(|s| *s == name)).count();
+        if n > 0 {
+            r.push(format!("{n} NAT mappings"));
+        }
         for a in &self.aliases {
             if a.name != name && a.entries.iter().any(|e| e == name) {
                 r.push(format!("alias {}", a.name));
@@ -1479,6 +1613,14 @@ impl Config {
         }
         for p in &mut self.nat.port_forwards {
             fix(&mut p.source);
+        }
+        for o in &mut self.nat.one_to_one {
+            fix(&mut o.destination);
+        }
+        for o in &mut self.nat.outbound {
+            fix(&mut o.source);
+            fix(&mut o.destination);
+            fix(&mut o.destination_port);
         }
         for a in &mut self.aliases {
             fix(&mut a.name);
@@ -2138,6 +2280,19 @@ pub fn validate(c: &Config) -> Vec<String> {
     for (n, r) in c.rules.iter().enumerate() {
         for m in validate_rule(c, r) {
             e.push(format!("Firewall rule {} ({}): {m}", n + 1, r.description));
+        }
+    }
+    if !["automatic", "hybrid", "manual"].contains(&c.nat.outbound_mode.as_str()) {
+        e.push(format!("Unknown outbound NAT mode '{}'.", c.nat.outbound_mode));
+    }
+    for (n, o) in c.nat.one_to_one.iter().enumerate() {
+        for m in validate_one_to_one(c, o) {
+            e.push(format!("1:1 NAT {} ({}): {m}", n + 1, o.description));
+        }
+    }
+    for (n, o) in c.nat.outbound.iter().enumerate() {
+        for m in validate_outbound_nat(c, o) {
+            e.push(format!("Outbound NAT {} ({}): {m}", n + 1, o.description));
         }
     }
     for (n, p) in c.nat.port_forwards.iter().enumerate() {

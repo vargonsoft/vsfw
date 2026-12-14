@@ -571,10 +571,15 @@ pub async fn schedule_delete(State(st): State<S>, Extension(s): Extension<Sess>,
 
 // ---------- Port forwards ----------
 
+fn nat_tabs(active: &str) -> Markup {
+    tabs(&[("Port Forwards", "/firewall/forwards"), ("1:1", "/firewall/nat/onetoone"), ("Outbound", "/firewall/nat/outbound")], active)
+}
+
 pub async fn forwards(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
     let ctx = st.ctx(&s).await;
     let c = st.config().await;
     let body = html! {
+        (nat_tabs("/firewall/forwards"))
         p.lead {
             "A port forward makes a service on an internal host reachable from outside. Connections to the external port on a WAN interface "
             "are redirected to the internal host and port. The firewall rule that permits this traffic is created automatically and is shown, "
@@ -606,9 +611,8 @@ pub async fn forwards(State(st): State<S>, Extension(s): Extension<Sess>) -> Res
             }
         }))
         div.form-actions { a.btn.btn-success href="/firewall/forwards/edit/new" { (PreEscaped(ICON_ADD)) " Add port forward" } }
-        p.help { "Outbound NAT is configured per WAN interface on its interface page." }
     };
-    html(page(&ctx, &["Firewall", "Port Forwards"], body))
+    html(page(&ctx, &["Firewall", "NAT", "Port Forwards"], body))
 }
 
 fn pf_form(c: &Config, p: &PortForward, errs: &[String]) -> Markup {
@@ -709,6 +713,334 @@ pub async fn pf_op(State(st): State<S>, Extension(s): Extension<Sess>, Path((idx
     match res {
         Ok(()) => Redirect::to("/firewall/forwards").into_response(),
         Err(e) => back(&st, &s, "/firewall/forwards", "danger", e.join("\n")),
+    }
+}
+
+// ---------- 1:1 NAT ----------
+
+pub async fn one_to_one(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
+    let ctx = st.ctx(&s).await;
+    let c = st.config().await;
+    let body = html! {
+        (nat_tabs("/firewall/nat/onetoone"))
+        p.lead {
+            "1:1 NAT maps an external IPv4 address (or network) to an internal one in both directions: connections to the external address reach "
+            "the internal host, and the host's own connections leave from the external address. Firewall rules on the WAN must allow the traffic, "
+            "with the internal address as the destination. The external address must reach this firewall: its WAN address, or addresses the provider routes to it."
+        }
+        (panel_flush("1:1 Mappings", html! {
+            table.table {
+                thead { tr { th.w-switch { "On" } th { "Interface" } th { "External" } th { "Internal" } th { "Remote hosts" } th { "Description" } th.actions { "Actions" } } }
+                tbody {
+                    @if c.nat.one_to_one.is_empty() { (empty_row(7, "No 1:1 mappings are defined.")) }
+                    @for (i, o) in c.nat.one_to_one.iter().enumerate() {
+                        @let href = format!("/firewall/nat/onetoone/edit/{i}");
+                        tr class=[(!o.enabled).then_some("disabled")] data-href=(href) tabindex="0" title="Edit mapping" {
+                            td { (switch_btn(&format!("/firewall/nat/onetoone/{i}/toggle"), o.enabled, "this mapping", None)) }
+                            td { (iface_name(&c, &o.interface)) }
+                            td.mono { (o.external) }
+                            td.mono { (o.internal) }
+                            td { (addr_label(&c, &o.destination)) }
+                            td { (o.description) }
+                            td.actions {
+                                a.icon-btn href=(href) title="Edit" aria-label="Edit" { (PreEscaped(ICON_EDIT)) }
+                                (post_btn(&format!("/firewall/nat/onetoone/{i}/delete"), ICON_DELETE, "Delete", "danger", Some("Delete this mapping?")))
+                            }
+                        }
+                    }
+                }
+            }
+        }))
+        div.form-actions { a.btn.btn-success href="/firewall/nat/onetoone/edit/new" { (PreEscaped(ICON_ADD)) " Add mapping" } }
+    };
+    html(page(&ctx, &["Firewall", "NAT", "1:1"], body))
+}
+
+fn oto_form(c: &Config, o: &OneToOne, errs: &[String]) -> Markup {
+    let wans = iface_choices(c, |i| i.is_wan());
+    html! {
+        (errors(errs))
+        form method="post" {
+            (panel("1:1 Mapping", html! {
+                (check_field("Disabled", "disabled", !o.enabled, "Disable this mapping", ""))
+                (select_field("Interface", "interface", &o.interface, &as_opts(&wans), ""))
+                (text_field("External", "external", &o.external, "An IPv4 address, or a network such as 198.51.100.16/28."))
+                (text_field("Internal", "internal", &o.internal, "The internal address, or a network of the same size."))
+                (addr_picker(c, "Remote hosts", "destination", &o.destination, "Normally Any. Otherwise the mapping applies only to traffic with these hosts.", AddrChoices { firewall: false, interfaces: false }))
+                (text_field("Description", "description", &o.description, ""))
+            }))
+            (save_bar("/firewall/nat/onetoone"))
+        }
+    }
+}
+
+pub async fn oto_edit(State(st): State<S>, Extension(s): Extension<Sess>, Path(idx): Path<String>) -> Response {
+    let ctx = st.ctx(&s).await;
+    let c = st.config().await;
+    let o = match parse_idx(&idx) {
+        Some(Idx::New) => OneToOne { interface: c.wans().next().map(|w| w.id.clone()).unwrap_or_default(), ..Default::default() },
+        Some(Idx::At(i)) => match c.nat.one_to_one.get(i) {
+            Some(o) => o.clone(),
+            None => return not_found(),
+        },
+        None => return not_found(),
+    };
+    html(page(&ctx, &["Firewall", "NAT", "1:1", if idx == "new" { "Add" } else { "Edit" }], oto_form(&c, &o, &[])))
+}
+
+pub async fn oto_save(State(st): State<S>, Extension(s): Extension<Sess>, Path(idx): Path<String>, Form(f): Form<F>) -> Response {
+    let Some(idx) = parse_idx(&idx) else { return not_found() };
+    let dst = fpick(&f, "destination");
+    let o = OneToOne {
+        enabled: !fon(&f, "disabled"),
+        interface: fget(&f, "interface"),
+        external: fget(&f, "external"),
+        internal: fget(&f, "internal"),
+        destination: if dst.is_empty() { "any".into() } else { dst },
+        description: fget(&f, "description"),
+    };
+    let res = st
+        .mutate(|c| {
+            let e = validate_one_to_one(c, &o);
+            if !e.is_empty() {
+                return Err(e);
+            }
+            match idx {
+                Idx::New => c.nat.one_to_one.push(o.clone()),
+                Idx::At(i) => *c.nat.one_to_one.get_mut(i).ok_or(vec!["The mapping does not exist.".to_string()])? = o.clone(),
+            }
+            Ok(())
+        })
+        .await;
+    match res {
+        Ok(()) => back(&st, &s, "/firewall/nat/onetoone", "success", "Mapping saved."),
+        Err(e) => {
+            let ctx = st.ctx(&s).await;
+            let c = st.config().await;
+            html(page(&ctx, &["Firewall", "NAT", "1:1", "Edit"], oto_form(&c, &o, &e)))
+        }
+    }
+}
+
+pub async fn oto_op(State(st): State<S>, Extension(s): Extension<Sess>, Path((idx, op)): Path<(usize, String)>) -> Response {
+    let res = st
+        .mutate(|c| {
+            let l = &mut c.nat.one_to_one;
+            if idx >= l.len() {
+                return Err(vec!["The mapping does not exist.".into()]);
+            }
+            match op.as_str() {
+                "toggle" => l[idx].enabled = !l[idx].enabled,
+                "delete" => {
+                    l.remove(idx);
+                }
+                _ => return Err(vec!["Unknown action.".into()]),
+            }
+            Ok(())
+        })
+        .await;
+    match res {
+        Ok(()) => Redirect::to("/firewall/nat/onetoone").into_response(),
+        Err(e) => back(&st, &s, "/firewall/nat/onetoone", "danger", e.join("\n")),
+    }
+}
+
+// ---------- Outbound NAT ----------
+
+const OUT_MODES: &[(&str, &str)] = &[
+    ("automatic", "Automatic: every LAN network leaves through each WAN with its address"),
+    ("hybrid", "Hybrid: the rules below first, then automatic"),
+    ("manual", "Manual: only the rules below"),
+];
+
+fn translation_label(t: &str) -> String {
+    match t {
+        "interface" => "Interface address".into(),
+        "none" => "No NAT".into(),
+        ip => ip.to_string(),
+    }
+}
+
+pub async fn outbound(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
+    let ctx = st.ctx(&s).await;
+    let c = st.config().await;
+    let manual = c.nat.outbound_mode != "automatic";
+    let lan_nets: Vec<String> = c.lans().filter_map(|i| i.net4()).collect();
+    let n = c.nat.outbound.len();
+    let body = html! {
+        (nat_tabs("/firewall/nat/outbound"))
+        p.lead { "Outbound NAT rewrites the source address of connections leaving through a WAN. Rules are evaluated top to bottom; the first match applies." }
+        form method="post" action="/firewall/nat/outbound/mode" {
+            (panel("Mode", html! {
+                (select_field("Mode", "mode", &c.nat.outbound_mode, OUT_MODES, "Outbound NAT can also be turned off per WAN on its interface page."))
+            }))
+            (save_bar(""))
+        }
+        @if manual {
+            (panel_flush("Rules", html! {
+                table.table {
+                    thead { tr { th.w-switch { "On" } th { "Interface" } th { "Source" } th { "Destination" } th { "Service" } th { "Translation" } th { "Description" } th.actions { "Actions" } } }
+                    tbody {
+                        @if c.nat.outbound.is_empty() { (empty_row(8, "No rules are defined.")) }
+                        @for (i, o) in c.nat.outbound.iter().enumerate() {
+                            @let href = format!("/firewall/nat/outbound/edit/{i}");
+                            tr class=[(!o.enabled).then_some("disabled")] data-href=(href) tabindex="0" title="Edit rule" {
+                                td { (switch_btn(&format!("/firewall/nat/outbound/{i}/toggle"), o.enabled, "this rule", None)) }
+                                td { (iface_name(&c, &o.interface)) }
+                                td { (addr_label(&c, &o.source)) }
+                                td { (addr_label(&c, &o.destination)) }
+                                td { @if o.protocol == "any" { "Any" } @else { (o.protocol.to_uppercase()) } @if !o.destination_port.is_empty() { " " (port_cell(&c, &o.destination_port)) } }
+                                td { (translation_label(&o.translation)) }
+                                td { (o.description) }
+                                td.actions {
+                                    a.icon-btn href=(href) title="Edit" aria-label="Edit" { (PreEscaped(ICON_EDIT)) }
+                                    @if i > 0 { (post_btn(&format!("/firewall/nat/outbound/{i}/up"), ICON_UP, "Move up", "", None)) } @else { span.icon-btn {} }
+                                    @if i + 1 < n { (post_btn(&format!("/firewall/nat/outbound/{i}/down"), ICON_DOWN, "Move down", "", None)) } @else { span.icon-btn {} }
+                                    (post_btn(&format!("/firewall/nat/outbound/{i}/delete"), ICON_DELETE, "Delete", "danger", Some("Delete this rule?")))
+                                }
+                            }
+                        }
+                    }
+                }
+            }))
+            div.form-actions { a.btn.btn-success href="/firewall/nat/outbound/edit/new" { (PreEscaped(ICON_ADD)) " Add rule" } }
+        }
+        @if c.nat.outbound_mode != "manual" {
+            (panel_flush("Automatic Rules", html! {
+                table.table {
+                    thead { tr { th { "Interface" } th { "Source" } th { "Translation" } } }
+                    tbody {
+                        @for w in c.wans() {
+                            tr.auto {
+                                td { (w.label()) }
+                                td { @if lan_nets.is_empty() { "(no LAN networks)" } @else { (lan_nets.join(", ")) } }
+                                td { @if w.outbound_nat { "Interface address" } @else { "Off (interface setting)" } }
+                            }
+                        }
+                    }
+                }
+            }))
+        }
+    };
+    html(page(&ctx, &["Firewall", "NAT", "Outbound"], body))
+}
+
+pub async fn outbound_mode(State(st): State<S>, Extension(s): Extension<Sess>, Form(f): Form<F>) -> Response {
+    let mode = fget(&f, "mode");
+    let res = st
+        .mutate(|c| {
+            if !OUT_MODES.iter().any(|(k, _)| *k == mode) {
+                return Err(vec![format!("Unknown mode '{mode}'.")]);
+            }
+            c.nat.outbound_mode = mode.clone();
+            Ok(())
+        })
+        .await;
+    match res {
+        Ok(()) => back(&st, &s, "/firewall/nat/outbound", "success", "Mode saved."),
+        Err(e) => back(&st, &s, "/firewall/nat/outbound", "danger", e.join(" ")),
+    }
+}
+
+fn out_form(c: &Config, o: &OutboundNat, errs: &[String]) -> Markup {
+    let wans = iface_choices(c, |i| i.is_wan());
+    let custom = !["interface", "none"].contains(&o.translation.as_str());
+    html! {
+        (errors(errs))
+        form method="post" {
+            (panel("Outbound NAT Rule", html! {
+                (check_field("Disabled", "disabled", !o.enabled, "Disable this rule", ""))
+                (select_field("Interface", "interface", &o.interface, &as_opts(&wans), "Traffic leaving through this WAN."))
+                (addr_picker(c, "Source", "source", &o.source, "The internal hosts or networks.", AddrChoices { firewall: true, interfaces: true }))
+                (addr_picker(c, "Destination", "destination", &o.destination, "Normally Any.", AddrChoices { firewall: false, interfaces: true }))
+                (select_field("Protocol", "protocol", &o.protocol, &[("any", "Any"), ("tcp", "TCP"), ("udp", "UDP"), ("tcp/udp", "TCP and UDP")], ""))
+                (port_picker(c, "Destination port", "destination_port", &o.destination_port, "TCP and UDP only.", true, true))
+                (select_field("Translation", "translation", if custom { "address" } else { &o.translation },
+                    &[("interface", "Interface address"), ("address", "Another address (below)"), ("none", "No NAT (keep the source address)")], ""))
+                (text_field("Address", "translation_ip", if custom { &o.translation } else { "" }, "For Another address: an IPv4 address that reaches this firewall."))
+                (text_field("Description", "description", &o.description, ""))
+            }))
+            (save_bar("/firewall/nat/outbound"))
+        }
+    }
+}
+
+pub async fn out_edit(State(st): State<S>, Extension(s): Extension<Sess>, Path(idx): Path<String>) -> Response {
+    let ctx = st.ctx(&s).await;
+    let c = st.config().await;
+    let o = match parse_idx(&idx) {
+        Some(Idx::New) => OutboundNat { interface: c.wans().next().map(|w| w.id.clone()).unwrap_or_default(), ..Default::default() },
+        Some(Idx::At(i)) => match c.nat.outbound.get(i) {
+            Some(o) => o.clone(),
+            None => return not_found(),
+        },
+        None => return not_found(),
+    };
+    html(page(&ctx, &["Firewall", "NAT", "Outbound", if idx == "new" { "Add" } else { "Edit" }], out_form(&c, &o, &[])))
+}
+
+pub async fn out_save(State(st): State<S>, Extension(s): Extension<Sess>, Path(idx): Path<String>, Form(f): Form<F>) -> Response {
+    let Some(idx) = parse_idx(&idx) else { return not_found() };
+    let or_any = |s: String| if s.is_empty() { "any".to_string() } else { s };
+    let o = OutboundNat {
+        enabled: !fon(&f, "disabled"),
+        interface: fget(&f, "interface"),
+        source: or_any(fpick(&f, "source")),
+        destination: or_any(fpick(&f, "destination")),
+        protocol: fget(&f, "protocol"),
+        destination_port: fpick(&f, "destination_port"),
+        translation: match fget(&f, "translation").as_str() {
+            "address" => fget(&f, "translation_ip"),
+            t => t.to_string(),
+        },
+        description: fget(&f, "description"),
+    };
+    let res = st
+        .mutate(|c| {
+            let e = validate_outbound_nat(c, &o);
+            if !e.is_empty() {
+                return Err(e);
+            }
+            match idx {
+                Idx::New => c.nat.outbound.push(o.clone()),
+                Idx::At(i) => *c.nat.outbound.get_mut(i).ok_or(vec!["The rule does not exist.".to_string()])? = o.clone(),
+            }
+            Ok(())
+        })
+        .await;
+    match res {
+        Ok(()) => back(&st, &s, "/firewall/nat/outbound", "success", "Rule saved."),
+        Err(e) => {
+            let ctx = st.ctx(&s).await;
+            let c = st.config().await;
+            html(page(&ctx, &["Firewall", "NAT", "Outbound", "Edit"], out_form(&c, &o, &e)))
+        }
+    }
+}
+
+pub async fn out_op(State(st): State<S>, Extension(s): Extension<Sess>, Path((idx, op)): Path<(usize, String)>) -> Response {
+    let res = st
+        .mutate(|c| {
+            let l = &mut c.nat.outbound;
+            if idx >= l.len() {
+                return Err(vec!["The rule does not exist.".into()]);
+            }
+            match op.as_str() {
+                "toggle" => l[idx].enabled = !l[idx].enabled,
+                "delete" => {
+                    l.remove(idx);
+                }
+                "up" if idx > 0 => l.swap(idx, idx - 1),
+                "down" if idx + 1 < l.len() => l.swap(idx, idx + 1),
+                "up" | "down" => {}
+                _ => return Err(vec!["Unknown action.".into()]),
+            }
+            Ok(())
+        })
+        .await;
+    match res {
+        Ok(()) => Redirect::to("/firewall/nat/outbound").into_response(),
+        Err(e) => back(&st, &s, "/firewall/nat/outbound", "danger", e.join("\n")),
     }
 }
 
