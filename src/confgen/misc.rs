@@ -151,6 +151,28 @@ pub fn dns_policy(c: &Config) -> String {
 }
 
 /// A systemd service unit for a vsfw-managed daemon.
+/// vsfw-sqm: sets up CAKE once the WAN devices exist; stopping removes it.
+pub fn sqm_unit() -> String {
+    let bin = crate::VSFW_BIN;
+    format!(
+        "# {HEADER}
+[Unit]
+Description=vsfw traffic shaper (CAKE)
+After=systemd-networkd.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart={bin} sqm
+ExecStop={bin} sqm --stop
+
+[Install]
+WantedBy=multi-user.target
+"
+    )
+}
+
 pub fn unit(what: &str, exec: &str) -> String {
     format!(
         "# {HEADER}

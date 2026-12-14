@@ -31,7 +31,7 @@ fn menu(ctx: &Ctx) -> Vec<(&'static str, Vec<(String, String)>)> {
     vec![
         ("System", vec![s("General Setup", "/system/general"), s("Users", "/system/users"), s("Routing", "/system/routing"), s("Logging", "/system/logging"), s("Backup & History", "/system/backup")]),
         ("Interfaces", ifs),
-        ("Firewall", vec![s("Rules", "/firewall/rules"), s("Port Forwards", "/firewall/forwards"), s("Aliases", "/firewall/aliases")]),
+        ("Firewall", vec![s("Rules", "/firewall/rules"), s("Port Forwards", "/firewall/forwards"), s("Aliases", "/firewall/aliases"), s("Traffic Shaper", "/firewall/shaper")]),
         (
             "Services",
             vec![

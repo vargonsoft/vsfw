@@ -21,10 +21,11 @@ const SERVICES: &[(&str, &str)] = &[
     ("vsfw-ddns", "Dynamic DNS"),
     ("vsfw-miniupnpd", "UPnP and NAT-PMP"),
     ("vsfw-syslog", "Remote syslog"),
+    ("vsfw-sqm", "Traffic shaper (SQM)"),
     ("ssh", "SSH"),
 ];
 
-const UNIT_NAMES: &[&str] = &["systemd-networkd", "nftables", "vsfw-dnsmasq", "vsfw-dnswatch", "vsfw-gwmon", "vsfw-chrony", "vsfw-ddns", "vsfw-miniupnpd", "vsfw-syslog", "ssh"];
+const UNIT_NAMES: &[&str] = &["systemd-networkd", "nftables", "vsfw-dnsmasq", "vsfw-dnswatch", "vsfw-gwmon", "vsfw-chrony", "vsfw-ddns", "vsfw-miniupnpd", "vsfw-syslog", "vsfw-sqm", "ssh"];
 
 /// running | off (not used by the configuration) | not installed | stopped | failed
 fn service_state(unit: &str, active: &str) -> &'static str {

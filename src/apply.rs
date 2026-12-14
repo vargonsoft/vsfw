@@ -31,6 +31,7 @@ pub const UNITS: &[(&str, &str)] = &[
     ("vsfw-dnsmasq", "/usr/sbin/dnsmasq"),
     ("vsfw-ddns", crate::VSFW_BIN),
     ("vsfw-syslog", crate::VSFW_BIN),
+    ("vsfw-sqm", crate::VSFW_BIN),
     ("vsfw-miniupnpd", "/usr/sbin/miniupnpd"),
 ];
 
@@ -449,6 +450,11 @@ fn units(log: &mut Log) {
         } else {
             log.quiet("systemctl", &["disable", "--now", unit]);
         }
+    }
+    // With its unit file gone, systemd forgets the unit's ExecStop at daemon-reload,
+    // so the traffic shaper is removed here.
+    if !exists("/etc/systemd/system/vsfw-sqm.service") {
+        log.quiet(crate::VSFW_BIN, &["sqm", "--stop"]);
     }
     // sshd reads its configuration again (open sessions stay): the drop-in of System > Users.
     log.quiet("systemctl", &["try-reload-or-restart", "ssh.service"]);

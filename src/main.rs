@@ -15,6 +15,7 @@ mod history;
 mod logs;
 mod model;
 mod pfsense;
+mod sqm;
 mod sysinfo;
 mod web;
 
@@ -114,6 +115,13 @@ enum Cmd {
         #[arg(long, default_value = syslog::POLICY)]
         policy: PathBuf,
     },
+    /// Set up CAKE queueing on the WAN links (the vsfw-sqm service), or remove it. Needs root.
+    Sqm {
+        #[arg(long, default_value = sqm::POLICY)]
+        policy: PathBuf,
+        #[arg(long)]
+        stop: bool,
+    },
     /// Monitor the WAN gateways (the vsfw-gwmon service).
     Gwmon {
         #[arg(long, default_value = gwmon::POLICY)]
@@ -175,6 +183,9 @@ fn main() -> Result<()> {
         }
         Cmd::Rollback { dir } => apply::rollback(&dir),
         Cmd::Gwmon { policy } => gwmon::run(&policy),
+        Cmd::Sqm { policy, stop } => {
+            if stop { sqm::stop() } else { sqm::start(&policy) }
+        }
         Cmd::SyslogForward { policy } => syslog::run(&policy),
         Cmd::Ddns { policy, once } => ddns::run(&policy, once),
         Cmd::Service { action, unit } => diag::service(&action, &unit),

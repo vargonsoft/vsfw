@@ -210,6 +210,10 @@ pub fn import(xml: &str, opts: &ImportOptions) -> Result<(Config, Vec<Note>)> {
     import_dns(root, &mut c, &mut n);
     import_ddns(root, &mut c, &mut n);
     import_rfc2136(root, &mut c, &mut n);
+    let shaped = |tag: &str| child(root, tag).is_some_and(|x| x.children().any(|k| k.is_element()));
+    if shaped("shaper") || shaped("dnshaper") {
+        n.info("Traffic shaper", "pfSense's traffic shaper and limiters are not imported; vsfw uses CAKE on the WAN (Firewall > Traffic Shaper), set by the line's speeds.");
+    }
     import_packages(root, &mut c, &mut n);
     import_unsupported(root, &mut n);
 

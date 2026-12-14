@@ -3,6 +3,7 @@
 mod firewall;
 mod pages;
 mod services;
+mod shaper;
 mod backup;
 mod diag;
 mod traffic;
@@ -511,6 +512,7 @@ fn router(st: S) -> Router {
         .route("/system/dns/toggle", post(pages::dns_toggle))
         .route("/system/dns/delete", post(pages::dns_delete))
         .route("/system/dns/isp", post(pages::dns_isp))
+        .route("/firewall/shaper", get(shaper::view).post(shaper::save))
         .route("/firewall/aliases", get(firewall::aliases))
         .route("/firewall/aliases/edit/{idx}", get(firewall::alias_edit).post(firewall::alias_save))
         .route("/firewall/aliases/{idx}/delete", post(firewall::alias_delete))

@@ -229,6 +229,31 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
             secret: false,
         });
     }
+    let links: Vec<crate::sqm::Link> = c
+        .sqm
+        .iter()
+        .filter(|q| q.enabled)
+        .filter_map(|q| {
+            let i = c.iface(&q.interface).filter(|i| i.enabled && i.is_wan())?;
+            Some(crate::sqm::Link { dev: i.device.clone(), upload_kbit: q.upload_kbit, download_kbit: q.download_kbit, link: q.link.clone() })
+        })
+        .collect();
+    if !links.is_empty() {
+        files.push(GenFile {
+            path: crate::sqm::POLICY.into(),
+            mode: 0o644,
+            content: serde_json::to_string_pretty(&crate::sqm::Policy { links }).unwrap_or_default() + "\n",
+            purpose: "Traffic shaper (CAKE) speeds per WAN".into(),
+            secret: false,
+        });
+        files.push(GenFile {
+            path: "/etc/systemd/system/vsfw-sqm.service".into(),
+            mode: 0o644,
+            content: misc::sqm_unit(),
+            purpose: "Service that sets up the traffic shaper on the WAN links".into(),
+            secret: false,
+        });
+    }
     if c.upnp.enabled {
         files.push(GenFile {
             path: format!("{GEN_DIR}/miniupnpd.conf"),

@@ -45,6 +45,41 @@ pub struct Config {
     pub default_wan4: String,
     pub default_wan6: String,
     pub ntp: Ntp,
+    /// Smart queue management (CAKE) per WAN.
+    pub sqm: Vec<Sqm>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct Sqm {
+    /// WAN interface id.
+    pub interface: String,
+    pub enabled: bool,
+    /// kbit/s; 0 = this direction is not shaped.
+    pub download_kbit: u32,
+    pub upload_kbit: u32,
+    /// Link type: a crate::sqm::LINKS keyword ("" = none).
+    pub link: String,
+}
+
+pub fn validate_sqm(c: &Config, q: &Sqm) -> Vec<String> {
+    let mut e = vec![];
+    let name = c.iface(&q.interface).map(|i| i.label()).unwrap_or_else(|| q.interface.clone());
+    if !c.iface(&q.interface).is_some_and(|i| i.is_wan()) {
+        e.push(format!("Traffic shaper: '{}' is not a WAN interface.", q.interface));
+    }
+    if !crate::sqm::LINKS.iter().any(|(k, _)| *k == q.link) {
+        e.push(format!("Traffic shaper {name}: unknown link type '{}'.", q.link));
+    }
+    if q.enabled && q.download_kbit == 0 && q.upload_kbit == 0 {
+        e.push(format!("Traffic shaper {name}: enter the download or upload speed."));
+    }
+    for (what, v) in [("download", q.download_kbit), ("upload", q.upload_kbit)] {
+        if v != 0 && !(64..=10_000_000).contains(&v) {
+            e.push(format!("Traffic shaper {name}: the {what} speed must be between 0.064 and 10000 Mbit/s."));
+        }
+    }
+    e
 }
 
 /// Time synchronization (chrony): the servers to follow and the interfaces served.
@@ -205,6 +240,7 @@ impl Default for Config {
             gateway_monitor: GatewayMonitor::default(),
             default_wan4: String::new(),
             default_wan6: String::new(),
+            sqm: vec![],
             ntp: Ntp::default(),
             system: System::default(),
             management: Management::default(),
@@ -1636,6 +1672,9 @@ pub fn validate(c: &Config) -> Vec<String> {
                 e.push(format!("UPnP: '{id}' is not a LAN interface."));
             }
         }
+    }
+    for q in &c.sqm {
+        e.extend(validate_sqm(c, q));
     }
     for o in &c.dns.domain_overrides {
         e.extend(validate_domain_override(o).into_iter().map(|m| format!("DNS domain override {}: {m}", o.domain)));
