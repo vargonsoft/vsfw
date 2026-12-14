@@ -37,6 +37,8 @@ pub fn ddns_policy(c: &Config) -> String {
             secret: d.secret.clone(),
             extra: d.extra.clone(),
             record: d.record.clone(),
+            algorithm: d.algorithm.clone(),
+            ttl: d.ttl,
             device: if d.ip_source == "web" { String::new() } else { c.iface(&d.interface).map(|i| i.device.clone()).unwrap_or_default() },
             description: d.description.clone(),
         })
@@ -94,7 +96,7 @@ mod tests {
     #[test]
     fn ddns_policy_lists_enabled_records() {
         let p: crate::ddns::Policy = serde_json::from_str(&ddns_policy(&sample())).unwrap();
-        assert_eq!(p.entries.len(), 3, "the unsupported googledomains entry is imported disabled");
+        assert_eq!(p.entries.len(), 5, "googledomains is imported disabled; RFC 2136 \"both\" makes two");
         assert_eq!((p.entries[0].provider.as_str(), p.entries[0].device.as_str()), ("namecheap", "ens18"));
     }
 

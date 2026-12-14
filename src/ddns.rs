@@ -54,6 +54,8 @@ pub enum Kind {
     ZoneEdit,
     Glesys,
     Njalla,
+    /// RFC 2136 dynamic update to an authoritative server, signed with a TSIG key.
+    Rfc2136,
 }
 
 /// What an entry needs: labels for the fields a provider uses (None = field not used).
@@ -168,6 +170,8 @@ pub const PROVIDERS: &[Provider] = &[
         help: "Host: the network label in the OpenDNS dashboard. Updates the address of that network." },
     Provider { id: "he-tunnel", name: "Hurricane Electric tunnel endpoint", kind: d2("ipv4.tunnelbroker.net"), user: Some("Username"), pass: "Update key", secret: None, extra: None, zone: None, v6: false,
         help: "Updates the IPv4 endpoint of a tunnelbroker.net tunnel. Host: the tunnel ID. The update key is on the tunnel's Advanced tab." },
+    Provider { id: "rfc2136", name: "RFC 2136 (nsupdate) to own DNS server", kind: Kind::Rfc2136, user: Some("Key name"), pass: "Key secret", secret: Some("Server"), extra: Some("Zone (optional)"), zone: None, v6: true,
+        help: "A signed dynamic update (as nsupdate sends) to an authoritative server such as BIND, Knot or PowerDNS. Host: the full hostname. Key name and secret: the key's name and its secret line, as in tsig-keygen output. Server: name or address, optionally :port. When the zone is blank it is asked from the server." },
     Provider { id: "dyndns2", name: "Other dyndns2 service", kind: Kind::Dyndns2Custom, user: Some("Username"), pass: "Password", secret: Some("Update URL"), extra: None, zone: None, v6: true,
         help: "Any service that speaks the dyndns2 protocol. Update URL: for example https://members.example.com/nic/update" },
     Provider { id: "custom", name: "Custom URL", kind: Kind::Custom, user: Some("Username (optional, HTTP basic auth)"), pass: "Password (optional)", secret: Some("Update URL"), extra: Some("Success text (optional)"), zone: None, v6: true,
@@ -193,6 +197,9 @@ pub struct Entry {
     pub extra: String,
     /// A or AAAA
     pub record: String,
+    /// RFC 2136: TSIG algorithm ("" = hmac-sha256) and TTL (0 = 60).
+    pub algorithm: String,
+    pub ttl: u32,
     /// Network device whose address is published, or "" for the external address check.
     pub device: String,
     pub description: String,
@@ -468,6 +475,7 @@ pub fn update(http: &dyn Http, e: &Entry, ip: &str) -> Result<String> {
         }
         Kind::Porkbun => porkbun(http, e, rtype, ip),
         Kind::Route53 => route53(http, e, rtype, ip, now()),
+        Kind::Rfc2136 => rfc2136(e, rtype, ip, now()),
         Kind::Azure => azure(http, e, rtype, ip),
         Kind::Dnsimple => dnsimple(http, e, rtype, ip),
         Kind::Cloudns => cloudns(http, e, rtype, ip),
@@ -881,6 +889,321 @@ fn namecom(http: &dyn Http, e: &Entry, rtype: &str, ip: &str) -> Result<String> 
     let (st, body) = http.send(r.basic(&e.username, &e.password))?;
     ok2xx(st, &body, "Name.com")?;
     Ok("updated".into())
+}
+
+
+// ---------------------------------------------------------------- RFC 2136
+
+pub const TSIG_ALGORITHMS: &[&str] = &["hmac-md5", "hmac-sha1", "hmac-sha256", "hmac-sha384", "hmac-sha512"];
+
+/// The decoded key secret (base64, as in a BIND key file).
+pub fn tsig_secret(s: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let t: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+    base64::engine::general_purpose::STANDARD.decode(t).ok().filter(|k| !k.is_empty())
+}
+
+/// "ns.example.com", "192.0.2.1", "ns:5353", "[2001:db8::1]:5353" → (host, port).
+pub fn server_addr(s: &str) -> Option<(String, u16)> {
+    let s = s.trim();
+    if s.is_empty() || s.contains(char::is_whitespace) {
+        return None;
+    }
+    if let Ok(a) = s.parse::<std::net::SocketAddr>() {
+        return Some((a.ip().to_string(), a.port()));
+    }
+    if s.parse::<std::net::IpAddr>().is_ok() {
+        return Some((s.to_string(), 53));
+    }
+    let (h, port) = match s.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse().ok()?),
+        None => (s, 53),
+    };
+    crate::model::is_hostname_or_ip(h).then(|| (h.to_string(), port))
+}
+
+/// MD5 (RFC 1321), for HMAC-MD5: still the default TSIG algorithm of many setups.
+fn md5(data: &[u8]) -> [u8; 16] {
+    const S: [u32; 16] = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+    let k: Vec<u32> = (0..64).map(|i| ((i as f64 + 1.0).sin().abs() * 4294967296.0) as u32).collect();
+    let mut st: [u32; 4] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476];
+    let mut m = data.to_vec();
+    m.push(0x80);
+    while m.len() % 64 != 56 {
+        m.push(0);
+    }
+    m.extend_from_slice(&((data.len() as u64).wrapping_mul(8)).to_le_bytes());
+    for chunk in m.chunks(64) {
+        let w: Vec<u32> = chunk.chunks(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        let [mut a, mut b, mut c, mut d] = st;
+        for i in 0..64 {
+            let (f, g) = match i / 16 {
+                0 => ((b & c) | (!b & d), i),
+                1 => ((d & b) | (!d & c), (5 * i + 1) % 16),
+                2 => (b ^ c ^ d, (3 * i + 5) % 16),
+                _ => (c ^ (b | !d), (7 * i) % 16),
+            };
+            let f = f.wrapping_add(a).wrapping_add(k[i]).wrapping_add(w[g]);
+            a = d;
+            d = c;
+            c = b;
+            b = b.wrapping_add(f.rotate_left(S[(i / 16) * 4 + i % 4]));
+        }
+        for (x, y) in st.iter_mut().zip([a, b, c, d]) {
+            *x = x.wrapping_add(y);
+        }
+    }
+    let mut out = [0u8; 16];
+    for (i, x) in st.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&x.to_le_bytes());
+    }
+    out
+}
+
+fn hmac_md5(key: &[u8], msg: &[u8]) -> Vec<u8> {
+    let mut k = if key.len() > 64 { md5(key).to_vec() } else { key.to_vec() };
+    k.resize(64, 0);
+    let mut inner: Vec<u8> = k.iter().map(|b| b ^ 0x36).collect();
+    inner.extend_from_slice(msg);
+    let mut outer: Vec<u8> = k.iter().map(|b| b ^ 0x5c).collect();
+    outer.extend_from_slice(&md5(&inner));
+    md5(&outer).to_vec()
+}
+
+fn tsig_mac(alg: &str, key: &[u8], msg: &[u8]) -> Result<Vec<u8>> {
+    use ring::hmac;
+    let a = match alg {
+        "hmac-md5" => return Ok(hmac_md5(key, msg)),
+        "hmac-sha1" => hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY,
+        "hmac-sha256" => hmac::HMAC_SHA256,
+        "hmac-sha384" => hmac::HMAC_SHA384,
+        "hmac-sha512" => hmac::HMAC_SHA512,
+        _ => bail!("unsupported key algorithm '{alg}'"),
+    };
+    Ok(hmac::sign(&hmac::Key::new(a, key), msg).as_ref().to_vec())
+}
+
+fn put_name(b: &mut Vec<u8>, name: &str) -> Result<()> {
+    for l in name.trim_end_matches('.').split('.').filter(|l| !l.is_empty()) {
+        if l.len() > 63 {
+            bail!("the name {name} has a label longer than 63 characters");
+        }
+        b.push(l.len() as u8);
+        b.extend_from_slice(l.as_bytes());
+    }
+    b.push(0);
+    Ok(())
+}
+
+fn u16_at(m: &[u8], i: usize) -> Result<u16> {
+    m.get(i..i + 2).map(|b| u16::from_be_bytes([b[0], b[1]])).ok_or_else(|| anyhow!("short DNS reply"))
+}
+
+/// A (possibly compressed) name at `pos`: (name, position after it).
+fn read_name(m: &[u8], mut pos: usize) -> Result<(String, usize)> {
+    let mut labels = vec![];
+    let mut end = None;
+    for _ in 0..128 {
+        let len = *m.get(pos).ok_or_else(|| anyhow!("short DNS reply"))? as usize;
+        if len & 0xc0 == 0xc0 {
+            end.get_or_insert(pos + 2);
+            pos = (u16_at(m, pos)? & 0x3fff) as usize;
+        } else if len == 0 {
+            return Ok((labels.join("."), end.unwrap_or(pos + 1)));
+        } else {
+            let l = m.get(pos + 1..pos + 1 + len).ok_or_else(|| anyhow!("short DNS reply"))?;
+            labels.push(String::from_utf8_lossy(l).into_owned());
+            pos += 1 + len;
+        }
+    }
+    bail!("bad name in DNS reply")
+}
+
+/// Resource records of a reply: (owner, type, rdata start, rdata length), from the answer section on.
+fn records(m: &[u8]) -> Result<Vec<(String, u16, usize, usize)>> {
+    let qd = u16_at(m, 4)?;
+    let total = u16_at(m, 6)? as usize + u16_at(m, 8)? as usize + u16_at(m, 10)? as usize;
+    let mut pos = 12;
+    for _ in 0..qd {
+        pos = read_name(m, pos)?.1 + 4;
+    }
+    let mut out = vec![];
+    for _ in 0..total {
+        let (name, p) = read_name(m, pos)?;
+        let rtype = u16_at(m, p)?;
+        let len = u16_at(m, p + 8)? as usize;
+        out.push((name, rtype, p + 10, len));
+        pos = p + 10 + len;
+    }
+    Ok(out)
+}
+
+fn header(id: u16, flags: u16, counts: [u16; 4]) -> Vec<u8> {
+    let mut b = vec![];
+    b.extend(id.to_be_bytes());
+    b.extend(flags.to_be_bytes());
+    for c in counts {
+        b.extend(c.to_be_bytes());
+    }
+    b
+}
+
+/// An UPDATE replacing the A or AAAA RRset of `name` with `ip`.
+fn update_msg(id: u16, zone: &str, name: &str, rtype: &str, ip: &str, ttl: u32) -> Result<Vec<u8>> {
+    let (code, rdata): (u16, Vec<u8>) = match rtype {
+        "AAAA" => (28, ip.parse::<std::net::Ipv6Addr>()?.octets().to_vec()),
+        _ => (1, ip.parse::<std::net::Ipv4Addr>()?.octets().to_vec()),
+    };
+    // Opcode 5 (UPDATE); one zone, two updates.
+    let mut m = header(id, 5 << 11, [1, 0, 2, 0]);
+    put_name(&mut m, zone)?;
+    m.extend(6u16.to_be_bytes()); // SOA
+    m.extend(1u16.to_be_bytes()); // IN
+    // Delete the RRset: class ANY, TTL 0, no data.
+    put_name(&mut m, name)?;
+    m.extend(code.to_be_bytes());
+    m.extend(255u16.to_be_bytes());
+    m.extend(0u32.to_be_bytes());
+    m.extend(0u16.to_be_bytes());
+    // Add the new record.
+    put_name(&mut m, name)?;
+    m.extend(code.to_be_bytes());
+    m.extend(1u16.to_be_bytes());
+    m.extend(ttl.to_be_bytes());
+    m.extend((rdata.len() as u16).to_be_bytes());
+    m.extend(rdata);
+    Ok(m)
+}
+
+/// Append a TSIG record (RFC 8945) signing `m`.
+fn tsig_sign(m: &mut Vec<u8>, key_name: &str, alg: &str, key: &[u8], t: u64) -> Result<()> {
+    let key_name = key_name.trim_end_matches('.').to_lowercase();
+    let alg_name = if alg == "hmac-md5" { "hmac-md5.sig-alg.reg.int" } else { alg };
+    let time = &t.to_be_bytes()[2..];
+    let mut vars = m.clone();
+    put_name(&mut vars, &key_name)?;
+    vars.extend(255u16.to_be_bytes()); // class ANY
+    vars.extend(0u32.to_be_bytes()); // TTL
+    put_name(&mut vars, alg_name)?;
+    vars.extend_from_slice(time);
+    vars.extend(300u16.to_be_bytes()); // fudge
+    vars.extend(0u16.to_be_bytes()); // error
+    vars.extend(0u16.to_be_bytes()); // other length
+    let mac = tsig_mac(alg, key, &vars)?;
+    let mut rd = vec![];
+    put_name(&mut rd, alg_name)?;
+    rd.extend_from_slice(time);
+    rd.extend(300u16.to_be_bytes());
+    rd.extend((mac.len() as u16).to_be_bytes());
+    rd.extend(&mac);
+    rd.extend_from_slice(&m[0..2]); // original ID
+    rd.extend(0u16.to_be_bytes());
+    rd.extend(0u16.to_be_bytes());
+    put_name(m, &key_name)?;
+    m.extend(250u16.to_be_bytes()); // TSIG
+    m.extend(255u16.to_be_bytes());
+    m.extend(0u32.to_be_bytes());
+    m.extend((rd.len() as u16).to_be_bytes());
+    m.extend(rd);
+    let ar = u16_at(m, 10)? + 1;
+    m[10..12].copy_from_slice(&ar.to_be_bytes());
+    Ok(())
+}
+
+/// Send a DNS message: UDP, then TCP when the reply is truncated or UDP gets none.
+fn exchange(server: &(String, u16), msg: &[u8]) -> Result<Vec<u8>> {
+    use std::io::{Read, Write};
+    use std::net::ToSocketAddrs;
+    let addrs: Vec<_> = (server.0.as_str(), server.1).to_socket_addrs().map_err(|e| anyhow!("server {}: {e}", server.0))?.collect();
+    let addr = *addrs.first().ok_or_else(|| anyhow!("server {} has no address", server.0))?;
+    let timeout = Some(Duration::from_secs(5));
+    let udp = (|| -> std::io::Result<Vec<u8>> {
+        let sock = std::net::UdpSocket::bind(if addr.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" })?;
+        sock.set_read_timeout(timeout)?;
+        sock.connect(addr)?;
+        let mut buf = vec![0u8; 4096];
+        for _ in 0..2 {
+            sock.send(msg)?;
+            match sock.recv(&mut buf) {
+                Ok(n) if n >= 12 && buf[0..2] == msg[0..2] => return Ok(buf[..n].to_vec()),
+                Ok(_) => continue,
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::ErrorKind::TimedOut.into())
+    })();
+    match udp {
+        Ok(r) if r[2] & 0x02 == 0 => return Ok(r),
+        _ => {}
+    }
+    let mut tcp = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map_err(|e| anyhow!("server {addr}: {e}"))?;
+    tcp.set_read_timeout(timeout)?;
+    let mut out = (msg.len() as u16).to_be_bytes().to_vec();
+    out.extend_from_slice(msg);
+    tcp.write_all(&out)?;
+    let mut len = [0u8; 2];
+    tcp.read_exact(&mut len).map_err(|e| anyhow!("server {addr}: no reply ({e})"))?;
+    let mut r = vec![0u8; u16::from_be_bytes(len) as usize];
+    tcp.read_exact(&mut r)?;
+    Ok(r)
+}
+
+/// The zone containing `name`, from the SOA the server returns.
+fn find_zone(server: &(String, u16), name: &str) -> Result<String> {
+    let id = (now() as u16) ^ 0x5a5a;
+    let mut q = header(id, 0, [1, 0, 0, 0]);
+    put_name(&mut q, name)?;
+    q.extend(6u16.to_be_bytes());
+    q.extend(1u16.to_be_bytes());
+    let r = exchange(server, &q)?;
+    for (owner, rtype, _, _) in records(&r)? {
+        if rtype == 6 {
+            return Ok(owner);
+        }
+    }
+    bail!("the server returned no zone (SOA) for {name}; enter the zone")
+}
+
+/// Why the server refused an update: its response code, and the TSIG error if any.
+fn rcode_msg(r: &[u8]) -> String {
+    let rcode = r[3] & 0x0f;
+    let tsig_err = records(r).ok().and_then(|rr| {
+        let (_, _, start, _) = rr.into_iter().rev().find(|x| x.1 == 250)?;
+        let (_, p) = read_name(r, start).ok()?;
+        let mac_len = u16_at(r, p + 8).ok()? as usize;
+        u16_at(r, p + 10 + mac_len + 2).ok()
+    });
+    match (rcode, tsig_err) {
+        (_, Some(16)) => "the server rejected the signature (BADSIG): wrong key secret or algorithm".into(),
+        (_, Some(17)) => "the server does not know this key (BADKEY): check the key name and algorithm".into(),
+        (_, Some(18)) => "the clocks differ by more than 5 minutes (BADTIME): check NTP".into(),
+        (5, _) => "the server refused the update (REFUSED): the key is not allowed to update this name".into(),
+        (9, _) => "the server is not authoritative for the zone, or the key is not accepted (NOTAUTH)".into(),
+        (10, _) => "the name is not in the zone (NOTZONE)".into(),
+        (2, _) => "server failure (SERVFAIL)".into(),
+        (c, _) => format!("the server returned response code {c}"),
+    }
+}
+
+fn rfc2136(e: &Entry, rtype: &str, ip: &str, t: u64) -> Result<String> {
+    let server = server_addr(&e.secret).ok_or_else(|| anyhow!("invalid server '{}'", e.secret))?;
+    let key = tsig_secret(&e.password).ok_or_else(|| anyhow!("the key secret is not base64"))?;
+    let alg = if e.algorithm.is_empty() { "hmac-sha256" } else { e.algorithm.as_str() };
+    let name = e.host.trim_end_matches('.');
+    let zone = match e.extra.trim().trim_end_matches('.') {
+        "" => find_zone(&server, name)?,
+        z => z.to_string(),
+    };
+    let id = (t as u16) ^ (std::process::id() as u16);
+    let mut m = update_msg(id, &zone, name, rtype, ip, if e.ttl == 0 { 60 } else { e.ttl })?;
+    tsig_sign(&mut m, &e.username, alg, &key, t)?;
+    let r = exchange(&server, &m)?;
+    if r[3] & 0x0f == 0 {
+        Ok(format!("updated in zone {zone}"))
+    } else {
+        bail!("{}: {}", server.0, rcode_msg(&r))
+    }
 }
 
 // ---------------------------------------------------------------- addresses
@@ -1311,6 +1634,31 @@ mod tests {
         let f = Fake::new(&[(200, "good 203.0.113.5")]);
         update(&f, &e("loopia", "h.example.se", ""), "203.0.113.5").unwrap();
         assert!(f.seen()[0].starts_with("GET https://dyndns.loopia.se/?hostname=h.example.se&myip="));
+    }
+
+    #[test]
+    fn rfc2136_message() {
+        // RFC 1321 and RFC 2104 test values.
+        assert_eq!(hex(&md5(b"")), "d41d8cd98f00b204e9800998ecf8427e");
+        assert_eq!(hex(&md5(b"12345678901234567890123456789012345678901234567890123456789012345678901234567890")), "57edf4a22be3c955ac49da2e2107b67a");
+        assert_eq!(hex(&hmac_md5(&[0x0b; 16], b"Hi There")), "9294727a3638bb1c13f48ef8158bfc9d");
+        assert_eq!(server_addr("ns1.example.com"), Some(("ns1.example.com".into(), 53)));
+        assert_eq!(server_addr("192.0.2.1:5353"), Some(("192.0.2.1".into(), 5353)));
+        assert_eq!(server_addr("[2001:db8::1]:5353"), Some(("2001:db8::1".into(), 5353)));
+        assert_eq!(server_addr("2001:db8::1"), Some(("2001:db8::1".into(), 53)));
+        assert_eq!(server_addr("bad host"), None);
+        let mut m = update_msg(0x1234, "example.com", "home.example.com", "A", "203.0.113.5", 60).unwrap();
+        assert_eq!(&m[..12], &[0x12, 0x34, 0x28, 0, 0, 1, 0, 0, 0, 2, 0, 0]);
+        tsig_sign(&mut m, "Key1.", "hmac-sha256", b"secret", 1_700_000_000).unwrap();
+        let rr = records(&m).unwrap();
+        let kinds: Vec<_> = rr.iter().map(|r| (r.0.as_str(), r.1)).collect();
+        assert_eq!(kinds, [("home.example.com", 1), ("home.example.com", 1), ("key1", 250)]);
+        assert_eq!(&m[rr[1].2..rr[1].2 + 4], &[203, 0, 113, 5]);
+        // The MAC covers the message without the TSIG record, plus the TSIG variables.
+        let (_, p) = read_name(&m, rr[2].2).unwrap();
+        assert_eq!(u16_at(&m, p + 8).unwrap(), 32);
+        assert_eq!(read_name(&m, rr[2].2).unwrap().0, "hmac-sha256");
+        assert!(update_msg(1, "example.com", "h.example.com", "AAAA", "203.0.113.5", 60).is_err());
     }
 
     #[test]

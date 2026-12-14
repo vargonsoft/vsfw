@@ -728,6 +728,12 @@ fn ddns_form(c: &Config, d: &Ddns, errs: &[String], is_new: bool) -> Markup {
                     label for="extra" #lbl-extra { (lbl(|p| p.extra, "")) }
                     div.field { input #extra type="text" name="extra" value=(d.extra) autocomplete="off"; }
                 }
+                div #row-rfc2136 hidden[d.provider != "rfc2136"] {
+                    (select_field("Key algorithm", "algorithm", &d.algorithm,
+                        &[("hmac-sha256", "HMAC-SHA256"), ("hmac-sha512", "HMAC-SHA512"), ("hmac-sha384", "HMAC-SHA384"), ("hmac-sha1", "HMAC-SHA1"), ("hmac-md5", "HMAC-MD5 (legacy)")],
+                        "The algorithm in the key definition on the server."))
+                    (number_field("TTL", "ttl", d.ttl, "Seconds."))
+                }
                 (select_field("Record", "record", &d.record, &[("A", "A (IPv4 address)"), ("AAAA", "AAAA (IPv6 address)")], "IPv6 records are available for services that support them."))
                 (select_field("Interface", "interface", &d.interface, &as_opts(&wans), "WAN interface whose address is published."))
                 (select_field("IP address from", "ip_source", &d.ip_source,
@@ -765,6 +771,8 @@ pub async fn ddns_save(State(st): State<S>, Extension(s): Extension<Sess>, Path(
         secret: fget(&f, "secret"),
         extra: fget(&f, "extra"),
         record: fget(&f, "record"),
+        algorithm: fget(&f, "algorithm"),
+        ttl: fget(&f, "ttl").trim().parse().unwrap_or(0),
         interface: fget(&f, "interface"),
         ip_source: fget(&f, "ip_source"),
         description: fget(&f, "description"),
@@ -782,6 +790,10 @@ pub async fn ddns_save(State(st): State<S>, Extension(s): Extension<Sess>, Path(
         }
         if p.extra.is_none() {
             d.extra.clear();
+        }
+        if d.provider != "rfc2136" {
+            d.algorithm = Ddns::default().algorithm;
+            d.ttl = Ddns::default().ttl;
         }
     }
     let r = st

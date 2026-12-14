@@ -67,6 +67,7 @@ document.addEventListener("change", (e) => {
   set("username", o.user);
   set("secret", o.secret);
   set("extra", o.extra);
+  document.getElementById("row-rfc2136").hidden = sel.value !== "rfc2136";
   document.getElementById("lbl-password").textContent = o.pass;
   document.getElementById("provider-help").textContent = o.help;
 });

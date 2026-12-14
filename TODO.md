@@ -20,8 +20,10 @@ run against a real ISP.
   service; the other 45 are built from their documented APIs and tested
   against recorded replies. Not carried over from pfSense: services that
   have shut down (Google Domains, Yandex, DHS, DyNS, GratisDNS) and those
-  pfSense drives through their web login (Hover, one.com); an RFC 2136
-  (nsupdate) client.
+  pfSense drives through their web login (Hover, one.com). RFC 2136: no
+  HMAC-SHA224 keys (rare; imported disabled), replies are not checked for
+  the server's TSIG signature, and pfSense's update source address option
+  is not carried over.
 - **Routing leftovers.** Static routes through a DHCP-assigned gateway
   (pfSense's "WAN_DHCP" routes are skipped on import); choosing the default
   gateway among several WANs.

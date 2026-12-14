@@ -7,7 +7,8 @@ files that implement it: nftables (firewall and NAT), systemd-networkd
 (interfaces, DHCP client, IPv6 prefix delegation), dnsmasq (DNS, DHCP, DHCPv6,
 router advertisements), chrony (NTP) and miniupnpd (UPnP/NAT-PMP). Dynamic
 DNS is built in (46 services, including Namecheap, Cloudflare, Route 53,
-Azure DNS, Duck DNS, No-IP, the dyndns2 protocol and a custom URL).
+Azure DNS, Duck DNS, No-IP, the dyndns2 protocol and a custom URL), as are
+RFC 2136 updates signed with a TSIG key to an own DNS server.
 It can import a pfSense `config.xml` and reports anything it can't carry over.
 
 ## Status

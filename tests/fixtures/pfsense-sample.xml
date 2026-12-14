@@ -333,6 +333,21 @@
 			<enable></enable>
 		</dyndns>
 	</dyndnses>
+	<dnsupdates>
+		<dnsupdate>
+			<enable></enable>
+			<host>gw.dyn.example.test</host>
+			<ttl>120</ttl>
+			<keyname>gw-key</keyname>
+			<keyalgorithm></keyalgorithm>
+			<keydata>c2VjcmV0LWtleS1ieXRlcw==</keydata>
+			<server>192.0.2.53</server>
+			<zone>dyn.example.test</zone>
+			<recordtype>both</recordtype>
+			<interface>wan</interface>
+			<descr>Own BIND</descr>
+		</dnsupdate>
+	</dnsupdates>
 	<cron>
 		<item><minute>1</minute><hour>3</hour><mday>*</mday><month>*</month><wday>*</wday><who>root</who><command>/etc/rc.periodic daily</command></item>
 		<item><minute>0</minute><hour>5</hour><mday>*</mday><month>*</month><wday>*</wday><who>root</who><command>/sbin/reboot</command></item>

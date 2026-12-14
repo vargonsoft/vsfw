@@ -580,6 +580,10 @@ pub struct Ddns {
     pub extra: String,
     /// A (IPv4) or AAAA (IPv6)
     pub record: String,
+    /// RFC 2136: TSIG algorithm (hmac-md5, hmac-sha1, hmac-sha256, hmac-sha384, hmac-sha512).
+    pub algorithm: String,
+    /// RFC 2136: record TTL in seconds.
+    pub ttl: u32,
     /// WAN interface id whose address is published.
     pub interface: String,
     /// interface | web
@@ -599,6 +603,8 @@ impl Default for Ddns {
             secret: String::new(),
             extra: String::new(),
             record: "A".into(),
+            algorithm: "hmac-sha256".into(),
+            ttl: 60,
             interface: "wan".into(),
             ip_source: "interface".into(),
             description: String::new(),
@@ -1266,6 +1272,23 @@ pub fn validate_ddns(d: &Ddns) -> Vec<String> {
             let z = d.secret.trim().trim_start_matches("/hostedzone/");
             if z.is_empty() || !z.chars().all(|c| c.is_ascii_alphanumeric()) {
                 e.push("the hosted zone ID must be letters and digits (Z0123456789ABC).".into());
+            }
+        }
+        crate::ddns::Kind::Rfc2136 => {
+            if crate::ddns::server_addr(&d.secret).is_none() {
+                e.push("the server must be a hostname or IP address, optionally with :port.".into());
+            }
+            if !crate::ddns::TSIG_ALGORITHMS.contains(&d.algorithm.as_str()) {
+                e.push(format!("unsupported key algorithm '{}'.", d.algorithm));
+            }
+            if !d.password.is_empty() && crate::ddns::tsig_secret(&d.password).is_none() {
+                e.push("the key secret must be base64 (the secret line of the key file).".into());
+            }
+            if !(1..=86400).contains(&d.ttl) {
+                e.push("the TTL must be 1 to 86400 seconds.".into());
+            }
+            if !d.extra.is_empty() && !is_domain(d.extra.trim_end_matches('.')) {
+                e.push("invalid zone.".into());
             }
         }
         crate::ddns::Kind::Azure => {

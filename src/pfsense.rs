@@ -165,6 +165,7 @@ pub fn import(xml: &str, opts: &ImportOptions) -> Result<(Config, Vec<Note>)> {
     import_dhcp6(root, &mut c, &mut n);
     import_dns(root, &mut c, &mut n);
     import_ddns(root, &mut c, &mut n);
+    import_rfc2136(root, &mut c, &mut n);
     import_packages(root, &mut c, &mut n);
     import_unsupported(root, &mut n);
 
@@ -1091,6 +1092,65 @@ fn pf_ddns_type(t: &str) -> Option<(&'static str, bool)> {
     Some((id, v6))
 }
 
+/// Services > Dynamic DNS > RFC 2136 (dnsupdates/dnsupdate): one entry per record type.
+fn import_rfc2136(root: Node, c: &mut Config, n: &mut Notes) {
+    let Some(d) = child(root, "dnsupdates") else { return };
+    let mut count = 0;
+    for e in kids(d, "dnsupdate") {
+        let host = text(e, "host");
+        let on = |f: &str| has(e, f) && text(e, f) != "false";
+        let mut iface = text(e, "interface");
+        if !c.iface(&iface).is_some_and(|i| i.is_wan()) {
+            let first = c.wans().next().map(|w| w.id.clone()).unwrap_or_else(|| "wan".into());
+            n.warn("Dynamic DNS", format!("RFC 2136 {host} used interface '{iface}', which is not a WAN here; it now uses '{first}'."));
+            iface = first;
+        }
+        let private_wan = c.iface(&iface).and_then(|i| parse_cidr4(&i.ipv4)).is_some_and(|(ip, _)| ip.is_private());
+        // pfSense: an empty algorithm means hmac-md5; an empty record type means both.
+        let algorithm = match text(e, "keyalgorithm").as_str() {
+            "" => "hmac-md5".to_string(),
+            a => a.to_string(),
+        };
+        let supported = crate::ddns::TSIG_ALGORITHMS.contains(&algorithm.as_str());
+        if !supported {
+            n.warn("Dynamic DNS", format!("RFC 2136 {host} uses {algorithm}, which vsfw does not support; imported but disabled. Use HMAC-SHA256 or another algorithm on the server."));
+        }
+        let types: &[&str] = match text(e, "recordtype").as_str() {
+            "A" => &["A"],
+            "AAAA" => &["AAAA"],
+            _ => &["A", "AAAA"],
+        };
+        for rtype in types {
+            let d = Ddns {
+                enabled: on("enable") && supported,
+                provider: "rfc2136".into(),
+                host: host.clone(),
+                domain: String::new(),
+                username: text(e, "keyname"),
+                password: text(e, "keydata"),
+                secret: text(e, "server"),
+                extra: text(e, "zone"),
+                record: rtype.to_string(),
+                algorithm: algorithm.clone(),
+                ttl: text(e, "ttl").parse().unwrap_or(60),
+                interface: iface.clone(),
+                ip_source: if on("usepublicip") && private_wan { "web".into() } else { "interface".into() },
+                description: text(e, "descr"),
+            };
+            if d.enabled {
+                for m in validate_ddns(&d) {
+                    n.warn("Dynamic DNS", format!("RFC 2136 {host} {rtype}: {m}"));
+                }
+            }
+            c.ddns.push(d);
+            count += 1;
+        }
+    }
+    if count > 0 {
+        n.info("Dynamic DNS", format!("{count} RFC 2136 record(s) imported from pfSense's RFC 2136 page (keys included)."));
+    }
+}
+
 fn import_ddns(root: Node, c: &mut Config, n: &mut Notes) {
     let Some(d) = child(root, "dyndnses") else { return };
     for e in kids(d, "dyndns") {
@@ -1132,6 +1192,7 @@ fn import_ddns(root: Node, c: &mut Config, n: &mut Notes) {
             interface: iface,
             ip_source: if private_wan { "web".into() } else { "interface".into() },
             description: text(e, "descr"),
+            ..Ddns::default()
         };
         if d.enabled {
             for m in validate_ddns(&d) {
@@ -1388,6 +1449,12 @@ pub(crate) mod tests {
         assert_eq!((c.ddns[2].provider.as_str(), c.ddns[2].record.as_str(), c.ddns[2].enabled), ("cloudflare", "AAAA", true));
         assert_eq!((c.ddns[3].provider.as_str(), c.ddns[3].enabled), ("googledomains", false), "unsupported types stay disabled");
         assert_eq!(pf_ddns_type("easydnsv6"), Some(("easydns", true)));
+        // RFC 2136: "both" becomes an A and an AAAA entry; an empty algorithm is hmac-md5.
+        let r: Vec<_> = c.ddns.iter().filter(|d| d.provider == "rfc2136").collect();
+        assert_eq!(r.len(), 2);
+        assert_eq!((r[0].record.as_str(), r[1].record.as_str()), ("A", "AAAA"));
+        assert_eq!((r[0].algorithm.as_str(), r[0].ttl, r[0].secret.as_str(), r[0].extra.as_str()), ("hmac-md5", 120, "192.0.2.53", "dyn.example.test"));
+        assert!(r[0].enabled && validate_ddns(r[0]).is_empty(), "{:?}", validate_ddns(r[0]));
         assert_eq!(pf_ddns_type("dynv6"), Some(("dynv6", false)));
         assert_eq!(pf_ddns_type("dynv6-v6"), Some(("dynv6", true)));
     }
