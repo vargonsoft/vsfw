@@ -414,7 +414,7 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
         files.push(GenFile {
             path: "/etc/systemd/system/vsfw-miniupnpd.service".into(),
             mode: 0o644,
-            content: misc::unit("UPnP and NAT-PMP (miniupnpd)", &format!("/usr/sbin/miniupnpd -d -f {GEN_DIR}/miniupnpd.conf")),
+            content: misc::miniupnpd_unit(),
             purpose: "Service that runs miniupnpd with the file above".into(),
             secret: false,
         });

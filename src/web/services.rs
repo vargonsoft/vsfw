@@ -1031,6 +1031,13 @@ pub async fn upnp(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
                     }
                     div.help { "Clients on the selected interfaces can create mappings for ports 1024-65535." }
                 } }
+                (select_field("WAN address", "wan_address", &u.wan_address, &[
+                    ("public", "Public: map ports only while the WAN address is public"),
+                    ("private", "Private allowed: the WAN is behind another router that forwards to it"),
+                    ("stun", "Detect by STUN: learn the public address from a STUN server"),
+                ], "With a private or CGNAT WAN address (10.x, 172.16-31.x, 192.168.x, 100.64-127.x), miniupnpd turns port mapping off unless one of the other two is chosen. STUN maps ports only when the upstream NAT lets unsolicited traffic through."))
+                (text_field("STUN server", "stun_host", &u.stun_host, "Used with Detect by STUN."))
+                (number_field("STUN port", "stun_port", u.stun_port, ""))
             }))
             (save_bar(""))
         }
@@ -1049,9 +1056,22 @@ pub async fn upnp_save(State(st): State<S>, Extension(s): Extension<Sess>, Form(
                 secure_mode: fon(&f, "secure_mode"),
                 ext_interface: fget(&f, "ext_interface"),
                 interfaces: inside,
+                wan_address: fget(&f, "wan_address"),
+                stun_host: fget(&f, "stun_host").trim().to_string(),
+                stun_port: fnum(&f, "stun_port").and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0).unwrap_or(3478),
             };
+            let mut errs = Vec::new();
             if c.upnp.enabled && c.upnp.interfaces.is_empty() {
-                return Err(vec!["Select at least one internal interface.".into()]);
+                errs.push("Select at least one internal interface.".into());
+            }
+            if !["public", "private", "stun"].contains(&c.upnp.wan_address.as_str()) {
+                errs.push("Choose how the WAN address is treated.".into());
+            }
+            if c.upnp.wan_address == "stun" && !is_hostname_or_ip(&c.upnp.stun_host) {
+                errs.push("Enter the STUN server's host name or address.".into());
+            }
+            if !errs.is_empty() {
+                return Err(errs);
             }
             Ok(())
         })

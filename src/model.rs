@@ -1561,11 +1561,18 @@ pub struct Upnp {
     pub ext_interface: String,
     /// Internal interface ids whose clients may request mappings.
     pub interfaces: Vec<String>,
+    /// How miniupnpd treats the WAN address: "public" (port mapping is off while the
+    /// WAN address is private or CGNAT), "private" (map anyway, for a WAN behind another
+    /// router that forwards to it) or "stun" (learn the public address by STUN; map
+    /// only when the upstream NAT lets unsolicited traffic through).
+    pub wan_address: String,
+    pub stun_host: String,
+    pub stun_port: u16,
 }
 
 impl Default for Upnp {
     fn default() -> Self {
-        Upnp { enabled: false, upnp: true, natpmp: true, secure_mode: true, ext_interface: "wan".into(), interfaces: vec!["lan".into()] }
+        Upnp { enabled: false, upnp: true, natpmp: true, secure_mode: true, ext_interface: "wan".into(), interfaces: vec!["lan".into()], wan_address: "public".into(), stun_host: "stun.l.google.com".into(), stun_port: 19302 }
     }
 }
 

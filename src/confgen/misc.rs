@@ -47,6 +47,19 @@ pub fn ddns_policy(c: &Config) -> String {
     serde_json::to_string_pretty(&crate::ddns::Policy { entries }).unwrap_or_default() + "\n"
 }
 
+pub const UPNP_LEASES: &str = "/var/lib/vsfw/upnp.leases";
+
+/// miniupnpd's unit. Before it starts, its chains are emptied: a rollback restores the
+/// ruleset with the mappings of that moment, which the new miniupnpd would not know about;
+/// it adds the mappings in its lease file again itself.
+pub fn miniupnpd_unit() -> String {
+    let flush = ["upnp_forward", "upnp_prerouting", "upnp_postrouting"].map(|ch| format!("-/usr/sbin/nft flush chain inet vsfw {ch}"));
+    unit("UPnP and NAT-PMP (miniupnpd)", &format!("/usr/sbin/miniupnpd -d -f {GEN_DIR}/miniupnpd.conf")).replace(
+        "ExecStart=",
+        &format!("StateDirectory=vsfw\n{}ExecStart=", flush.iter().map(|f| format!("ExecStartPre={f}\n")).collect::<String>()),
+    )
+}
+
 /// Stable UUID-shaped id from the hostname, so UPnP clients see the same router across restarts.
 fn stable_uuid(seed: &str) -> String {
     let mut h: u128 = 0x6c62272e07bb014262b821756295c58d;
@@ -73,6 +86,17 @@ pub fn miniupnpd(c: &Config) -> String {
     l!("secure_mode={}", if u.secure_mode { "yes" } else { "no" });
     l!("system_uptime=yes");
     l!("uuid={}", stable_uuid(&c.system.hostname));
+    match u.wan_address.as_str() {
+        "private" => l!("ext_allow_private_ipv4=yes"),
+        "stun" => {
+            l!("ext_perform_stun=yes");
+            l!("ext_stun_host={}", u.stun_host);
+            l!("ext_stun_port={}", u.stun_port);
+        }
+        _ => {}
+    }
+    l!("# Mappings survive a restart of miniupnpd (and so an apply).");
+    l!("lease_file={UPNP_LEASES}");
     l!("");
     l!("# Put mappings in vsfw's own nftables table and chains.");
     l!("upnp_table_name=vsfw");
@@ -108,6 +132,27 @@ mod tests {
         assert!(s.contains("allow 1024-65535 10.40.0.0/24 1024-65535"));
         assert!(s.contains("listening_ip=ens19.10"));
         assert!(s.contains("ext_ifname=ens18"));
+    }
+
+    #[test]
+    fn upnp_wan_address() {
+        let mut c = sample();
+        let s = miniupnpd(&c);
+        assert!(!s.contains("ext_allow_private_ipv4") && !s.contains("ext_perform_stun"));
+        assert!(s.contains("lease_file=/var/lib/vsfw/upnp.leases"));
+        c.upnp.wan_address = "private".into();
+        assert!(miniupnpd(&c).contains("ext_allow_private_ipv4=yes"));
+        c.upnp.wan_address = "stun".into();
+        let s = miniupnpd(&c);
+        assert!(s.contains("ext_perform_stun=yes\next_stun_host=stun.l.google.com\next_stun_port=19302"));
+    }
+
+    #[test]
+    fn upnp_unit_flushes_chains_first() {
+        let u = miniupnpd_unit();
+        let pre = u.find("ExecStartPre=-/usr/sbin/nft flush chain inet vsfw upnp_forward").unwrap();
+        assert!(pre < u.find("ExecStart=/usr/sbin/miniupnpd").unwrap());
+        assert!(u.contains("StateDirectory=vsfw"));
     }
 
     #[test]

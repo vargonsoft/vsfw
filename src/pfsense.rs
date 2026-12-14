@@ -1705,6 +1705,13 @@ fn import_packages(root: Node, c: &mut Config, n: &mut Notes) {
         c.upnp.upnp = on("enable_upnp");
         c.upnp.natpmp = on("enable_natpmp");
         c.upnp.secure_mode = true;
+        if on("enable_stun") && crate::model::is_hostname_or_ip(text(u, "stun_host").trim()) {
+            c.upnp.wan_address = "stun".into();
+            c.upnp.stun_host = text(u, "stun_host").trim().to_string();
+            if let Ok(port) = text(u, "stun_port").trim().parse::<u16>() {
+                c.upnp.stun_port = port;
+            }
+        }
         let ext = text(u, "ext_iface");
         let first_wan = c.wans().next().map(|w| w.id.clone());
         if c.iface(&ext).is_some_and(|i| i.is_wan()) {
