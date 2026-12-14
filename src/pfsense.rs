@@ -1074,6 +1074,40 @@ fn import_dhcp6(root: Node, c: &mut Config, n: &mut Notes) {
     }
 }
 
+/// Domain overrides of the DNS Forwarder and of the DNS Resolver (Unbound); the same
+/// domain in both is taken once.
+fn import_domain_overrides(root: Node, dns: &mut Dns, n: &mut Notes) {
+    for sec in ["dnsmasq", "unbound"] {
+        for o in path(root, sec).map(|s| kids(s, "domainoverrides")).unwrap_or_default() {
+            let dom = text(o, "domain").trim_end_matches('.').to_string();
+            let ip = text(o, "ip");
+            if dns.domain_overrides.iter().any(|x| x.domain == dom) {
+                continue;
+            }
+            // pfSense: "#" = the upstream servers, "!" = answer locally only.
+            let server = match ip.as_str() {
+                "#" | "!" => {
+                    n.warn("DNS", format!("Domain override {dom} uses '{ip}' (no server); not imported."));
+                    continue;
+                }
+                _ => ip.replace('@', "#"),
+            };
+            let o2 = DomainOverride { domain: dom.clone(), server, description: text(o, "descr") };
+            if let Some(m) = validate_domain_override(&o2).first() {
+                n.warn("DNS", format!("Domain override {dom}: {m} Not imported."));
+                continue;
+            }
+            if sec == "unbound" && has(o, "forward_tls_upstream") {
+                n.info("DNS", format!("Domain override {dom} used DNS over TLS in pfSense; imported as plain DNS."));
+            }
+            dns.domain_overrides.push(o2);
+        }
+    }
+    if !dns.domain_overrides.is_empty() {
+        n.info("DNS", format!("{} domain override(s) imported.", dns.domain_overrides.len()));
+    }
+}
+
 fn import_dns(root: Node, c: &mut Config, n: &mut Notes) {
     let unbound_on = path(root, "unbound").map(|u| has(u, "enable")).unwrap_or(false);
     let Some(d) = child(root, "dnsmasq") else {
@@ -1081,6 +1115,7 @@ fn import_dns(root: Node, c: &mut Config, n: &mut Notes) {
             n.warn("DNS", "pfSense used the DNS Resolver (Unbound), which is not supported; the DNS forwarder (dnsmasq) is used instead.");
         }
         c.dns.enabled = unbound_on;
+        import_domain_overrides(root, &mut c.dns, n);
         return;
     };
     let dns = &mut c.dns;
@@ -1114,12 +1149,7 @@ fn import_dns(root: Node, c: &mut Config, n: &mut Notes) {
             }
         }
     }
-    for o in kids(d, "domainoverrides") {
-        let dom = text(o, "domain");
-        let ip = text(o, "ip");
-        dns.custom_options.push(format!("server=/{dom}/{ip}"));
-        n.info("DNS", format!("Domain override {dom} → {ip} kept as a custom option."));
-    }
+    import_domain_overrides(root, dns, n);
 
     let custom = b64(&text(d, "custom_options")).unwrap_or_default();
     let local_self = format!("local=/{}/", c.system.domain);
@@ -1547,6 +1577,8 @@ pub(crate) mod tests {
         assert_eq!(v6.static_maps[0].ip, "::53");
         assert_eq!(c.dns.rebind_ok_domains, vec!["plex.direct"]);
         assert!(c.dns.custom_options.is_empty(), "{:?}", c.dns.custom_options);
+        let d: Vec<_> = c.dns.domain_overrides.iter().map(|o| (o.domain.as_str(), o.server.as_str(), o.description.as_str())).collect();
+        assert_eq!(d, [("corp.example.test", "10.20.30.53", "Domain controller"), ("lab.example.test", "10.50.0.2#5353", "")]);
         assert_eq!(c.system.dns_servers, vec!["9.9.9.9"]);
         assert_eq!(c.upnp.interfaces, vec!["lan", "opt1"]);
     }

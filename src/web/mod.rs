@@ -533,6 +533,8 @@ fn router(st: S) -> Router {
         .route("/services/dns", get(services::dns).post(services::dns_save))
         .route("/services/dns/host/{idx}", get(services::host_edit).post(services::host_save))
         .route("/services/dns/host/{idx}/delete", post(services::host_delete))
+        .route("/services/dns/domain/{idx}", get(services::domain_edit).post(services::domain_save))
+        .route("/services/dns/domain/{idx}/delete", post(services::domain_delete))
         .route("/services/ddns", get(services::ddns))
         .route("/services/ddns/service", post(services::ddns_service))
         .route("/services/ddns/update-now", post(services::ddns_update_now))

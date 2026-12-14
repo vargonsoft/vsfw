@@ -520,7 +520,77 @@ fn dns_form(c: &Config, errs: &[String]) -> Markup {
             }
         }))
         div.form-actions { a.btn.btn-success href="/services/dns/host/new" { (PreEscaped(ICON_ADD)) " Add host override" } }
+        (panel_flush("Domain Overrides", html! {
+            table.table {
+                thead { tr { th { "Domain" } th { "Server" } th { "Description" } th.actions { "Actions" } } }
+                tbody {
+                    @if d.domain_overrides.is_empty() { (empty_row(4, "No domain overrides.")) }
+                    @for (i, o) in d.domain_overrides.iter().enumerate() {
+                        tr {
+                            td { (o.domain) } td.mono { (o.server) } td { (o.description) }
+                            td.actions { (edit_link(format!("/services/dns/domain/{i}"))) (del_btn(format!("/services/dns/domain/{i}/delete"), "domain override")) }
+                        }
+                    }
+                }
+            }
+        }))
+        div.form-actions { a.btn.btn-success href="/services/dns/domain/new" { (PreEscaped(ICON_ADD)) " Add domain override" } }
     }
+}
+
+fn domain_form(o: &DomainOverride, errs: &[String]) -> Markup {
+    html! {
+        (errors(errs))
+        form method="post" {
+            (panel("Domain Override", html! {
+                (text_field("Domain", "domain", &o.domain, "Names in this domain, and below it, are asked of the server below instead of the upstream servers. For reverse lookups use the in-addr.arpa form, e.g. 1.168.192.in-addr.arpa."))
+                (text_field("Server", "server", &o.server, "IP address of the server, optionally followed by #port (e.g. 10.0.0.53#5353). Its answers may contain private addresses; rebind protection does not apply to this domain."))
+                (text_field("Description", "description", &o.description, ""))
+            }))
+            (save_bar("/services/dns"))
+        }
+    }
+}
+
+pub async fn domain_edit(State(st): State<S>, Extension(s): Extension<Sess>, Path(idx): Path<String>) -> Response {
+    let ctx = st.ctx(&s).await;
+    let c = st.config().await;
+    let Some(o) = lookup(&c.dns.domain_overrides, &idx) else { return not_found() };
+    html(page(&ctx, &["Services", "DNS Forwarder", "Domain Override"], domain_form(&o, &[])))
+}
+
+pub async fn domain_save(State(st): State<S>, Extension(s): Extension<Sess>, Path(idx): Path<String>, Form(f): Form<F>) -> Response {
+    let Some(idx) = parse_idx(&idx) else { return not_found() };
+    let o = DomainOverride {
+        domain: fget(&f, "domain").trim_end_matches('.').to_lowercase(),
+        server: fget(&f, "server"),
+        description: fget(&f, "description"),
+    };
+    let r = st
+        .mutate(|c| {
+            let mut e = validate_domain_override(&o);
+            let dup = c.dns.domain_overrides.iter().enumerate().any(|(i, x)| x.domain == o.domain && !matches!(idx, Idx::At(j) if j == i));
+            if dup {
+                e.push(format!("{} already has an override.", o.domain));
+            }
+            if !e.is_empty() {
+                return Err(e);
+            }
+            put(&mut c.dns.domain_overrides, &idx, o.clone())
+        })
+        .await;
+    match r {
+        Ok(()) => back(&st, &s, "/services/dns", "success", "Domain override saved."),
+        Err(e) => {
+            let ctx = st.ctx(&s).await;
+            html(page(&ctx, &["Services", "DNS Forwarder", "Domain Override"], domain_form(&o, &e)))
+        }
+    }
+}
+
+pub async fn domain_delete(State(st): State<S>, Extension(s): Extension<Sess>, Path(i): Path<usize>) -> Response {
+    let r = st.mutate(|c| remove(&mut c.dns.domain_overrides, i)).await;
+    after(&st, &s, r, "/services/dns", "Domain override deleted.").await
 }
 
 pub async fn dns(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {

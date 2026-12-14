@@ -77,6 +77,21 @@ pub fn generate(c: &Config) -> String {
                 l!("host-record={fqdn},{},{}", h.host, h.ip);
             }
         }
+        if !dns.domain_overrides.is_empty() {
+            l!("");
+            l!("# Domain overrides: these domains are asked of the given servers. Their answers");
+            l!("# may hold private addresses, so rebind protection does not apply to them.");
+        }
+        for o in &dns.domain_overrides {
+            let d = o.domain.trim_end_matches('.');
+            if !o.description.is_empty() {
+                l!("# {}", o.description);
+            }
+            l!("server=/{d}/{}", o.server);
+            if dns.rebind_protection {
+                l!("rebind-domain-ok=/{d}/");
+            }
+        }
         if !dns.custom_options.is_empty() {
             l!("");
             l!("# Custom options");
@@ -277,6 +292,8 @@ mod tests {
         assert!(s.contains("interface=ens19\ninterface=ens19.10\ninterface=lo"));
         assert!(s.contains("resolv-file=/run/vsfw/resolv.dnsmasq"));
         assert!(s.contains("rebind-domain-ok=/plex.direct/"));
+        assert!(s.contains("# Domain controller\nserver=/corp.example.test/10.20.30.53\nrebind-domain-ok=/corp.example.test/\n"));
+        assert!(s.contains("server=/lab.example.test/10.50.0.2#5353\n"));
         assert!(s.contains("dhcp-range=set:lan,10.20.30.100,10.20.30.200,255.255.255.0,86400"));
         assert!(s.contains("dhcp-range=set:opt1,10.40.0.100,10.40.0.200,255.255.255.0,7200"));
         assert!(s.contains("dhcp-option=tag:lan,option:dns-server,10.20.30.1,10.20.30.53"));

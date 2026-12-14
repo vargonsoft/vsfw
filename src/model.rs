@@ -666,6 +666,8 @@ pub struct Dns {
     /// Extra dnsmasq lines, passed through as-is.
     pub custom_options: Vec<String>,
     pub host_overrides: Vec<HostOverride>,
+    /// Domains answered by other servers (e.g. an internal domain controller).
+    pub domain_overrides: Vec<DomainOverride>,
 }
 
 impl Default for Dns {
@@ -678,8 +680,37 @@ impl Default for Dns {
             rebind_ok_domains: vec![],
             custom_options: vec![],
             host_overrides: vec![],
+            domain_overrides: vec![],
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct DomainOverride {
+    /// The domain (and everything under it), e.g. "corp.example.com" or "1.168.192.in-addr.arpa".
+    pub domain: String,
+    /// Server address with an optional port after '#' (dnsmasq's form):
+    /// "10.0.0.5", "10.0.0.5#5353", "fd00::5", "fd00::5#5353".
+    pub server: String,
+    pub description: String,
+}
+
+/// "addr" or "addr#port" with an IPv4 or IPv6 address and a port 1-65535.
+pub fn valid_dns_server(s: &str) -> bool {
+    let (a, p) = s.split_once('#').unwrap_or((s, "53"));
+    (is_ipv4(a) || is_ipv6(a)) && p.parse::<u16>().is_ok_and(|p| p > 0)
+}
+
+pub fn validate_domain_override(o: &DomainOverride) -> Vec<String> {
+    let mut e = vec![];
+    if !is_domain(o.domain.trim_end_matches('.')) {
+        e.push(format!("'{}' is not a domain name.", o.domain));
+    }
+    if !valid_dns_server(&o.server) {
+        e.push(format!("'{}' is not a server address (an IP address, optionally followed by #port).", o.server));
+    }
+    e
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -1605,6 +1636,9 @@ pub fn validate(c: &Config) -> Vec<String> {
                 e.push(format!("UPnP: '{id}' is not a LAN interface."));
             }
         }
+    }
+    for o in &c.dns.domain_overrides {
+        e.extend(validate_domain_override(o).into_iter().map(|m| format!("DNS domain override {}: {m}", o.domain)));
     }
     for d in c.ddns.iter().filter(|d| d.enabled) {
         let name = crate::ddns::fqdn(&d.host, &d.domain);

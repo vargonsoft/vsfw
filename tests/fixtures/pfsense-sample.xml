@@ -298,6 +298,15 @@
 		</hosts>
 		<!-- "rebind-domain-ok=/plex.direct/\nlocal=/example.test/" -->
 		<custom_options>cmViaW5kLWRvbWFpbi1vaz0vcGxleC5kaXJlY3QvCmxvY2FsPS9leGFtcGxlLnRlc3Qv</custom_options>
+		<domainoverrides>
+			<domain>corp.example.test</domain>
+			<ip>10.20.30.53</ip>
+			<descr><![CDATA[Domain controller]]></descr>
+		</domainoverrides>
+		<domainoverrides>
+			<domain>lab.example.test</domain>
+			<ip>10.50.0.2@5353</ip>
+		</domainoverrides>
 	</dnsmasq>
 	<unbound><dnssec></dnssec></unbound>
 	<dyndnses>

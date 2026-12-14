@@ -246,7 +246,7 @@ fn report(p: &PendingImport) -> Markup {
         ("Firewall rules", c.rules.len()),
         ("Port forwards", c.nat.port_forwards.len()),
         ("DHCP mappings", c.dhcp4.iter().map(|d| d.static_maps.len()).sum::<usize>() + c.dhcp6.iter().map(|d| d.static_maps.len()).sum::<usize>()),
-        ("DNS overrides", c.dns.host_overrides.len()),
+        ("DNS overrides", c.dns.host_overrides.len() + c.dns.domain_overrides.len()),
         ("Dynamic DNS", c.ddns.len()),
         ("Users", c.users.len()),
     ];
