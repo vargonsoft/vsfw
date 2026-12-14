@@ -402,9 +402,16 @@ fn activate(log: &mut Log, networkd_devs: &[String]) {
     }
     let nft = format!("{}/nftables.nft", crate::confgen::GEN_DIR);
     if exists(&nft) {
-        log.run("nft", &["-f", &nft]);
         if exists("/etc/nftables.conf") {
             log.quiet("systemctl", &["enable", "nftables"]);
+        }
+        // /etc/nftables.conf includes the generated rules. When nftables.service has not
+        // run yet (it was enabled after boot), starting it loads them, so the service shows
+        // as running. Never restart it: its stop step flushes every rule.
+        if exists("/etc/nftables.conf") && !is_active("nftables.service") {
+            log.run("systemctl", &["start", "nftables"]);
+        } else {
+            log.run("nft", &["-f", &nft]);
         }
     }
     units(log);
