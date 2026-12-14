@@ -155,17 +155,16 @@ impl AppState {
         if out.status.success() { Ok(text) } else { Err(text) }
     }
 
+    pub fn cfg_path(&self) -> &std::path::Path {
+        &self.cfg_path
+    }
+
     pub fn state_dir(&self) -> &std::path::Path {
         &self.state_dir
     }
 }
 
-pub fn config_hash(c: &Config) -> String {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    c.to_toml().unwrap_or_default().hash(&mut h);
-    format!("{:016x}", h.finish())
-}
+pub use crate::model::config_hash;
 
 /// Redirect after a POST, with a message shown on the next page.
 pub fn back(st: &S, s: &Sess, to: &str, kind: &'static str, msg: impl Into<String>) -> Response {
@@ -234,9 +233,13 @@ fn cookie_token(h: &HeaderMap) -> Option<String> {
         .map(|(_, v)| v.to_string())
 }
 
-/// Refuse cross-site form posts: the Origin (or Referer) must match the Host.
-fn same_origin(h: &HeaderMap, scheme: &str) -> bool {
-    let Some(host) = h.get(header::HOST).and_then(|v| v.to_str().ok()) else { return false };
+/// Refuse cross-site form posts: the Origin (or Referer) must match the host the request was sent to.
+/// HTTP/2 carries the host in the request URI (:authority), HTTP/1.1 in the Host header.
+fn same_origin(h: &HeaderMap, uri: &axum::http::Uri, scheme: &str) -> bool {
+    let host = match uri.authority().map(|a| a.as_str().to_string()).or_else(|| h.get(header::HOST).and_then(|v| v.to_str().ok()).map(String::from)) {
+        Some(x) => x,
+        None => return false,
+    };
     if let Some(o) = h.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
         return o == format!("{scheme}://{host}");
     }
@@ -247,7 +250,7 @@ fn same_origin(h: &HeaderMap, scheme: &str) -> bool {
 }
 
 async fn auth(State(st): State<S>, mut req: Request, next: Next) -> Response {
-    if req.method() == Method::POST && !same_origin(req.headers(), st.scheme) {
+    if req.method() == Method::POST && !same_origin(req.headers(), req.uri(), st.scheme) {
         return (StatusCode::FORBIDDEN, "Cross-site request rejected.").into_response();
     }
     let path = req.uri().path();
@@ -455,4 +458,25 @@ pub async fn serve(cfg_path: PathBuf, state_dir: PathBuf, listen: Option<String>
     eprintln!("vsfw web UI on https://{sock}");
     axum_server::bind_rustls(sock, tls).serve(router(st).into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_origin_http1_and_http2() {
+        let mut h = HeaderMap::new();
+        h.insert(header::ORIGIN, "https://fw.example:8443".parse().unwrap());
+        // HTTP/2: no Host header, the authority is in the URI.
+        let u2: axum::http::Uri = "https://fw.example:8443/login".parse().unwrap();
+        assert!(same_origin(&h, &u2, "https"));
+        // HTTP/1.1: origin-form URI and a Host header.
+        let u1: axum::http::Uri = "/login".parse().unwrap();
+        assert!(!same_origin(&h, &u1, "https"));
+        h.insert(header::HOST, "fw.example:8443".parse().unwrap());
+        assert!(same_origin(&h, &u1, "https"));
+        h.insert(header::ORIGIN, "https://evil.example".parse().unwrap());
+        assert!(!same_origin(&h, &u2, "https") && !same_origin(&h, &u1, "https"));
+    }
 }

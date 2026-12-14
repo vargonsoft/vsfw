@@ -15,6 +15,32 @@ It can import a pfSense `config.xml` and reports anything it can't carry over.
   firewall, service and login logs.
 - Not yet: see [TODO.md](TODO.md).
 
+## Install
+
+Build the package on Debian 13 (Rust needed only for building) and install it:
+
+```sh
+sh packaging/build-deb.sh                    # target/vsfw_<version>_<arch>.deb
+sudo apt install ./target/vsfw_*.deb
+```
+
+The package adds a `vsfw` system user and the `vsfw` service (the web
+interface, HTTPS on the configured port, 443 by default). The web interface
+runs unprivileged and changes the system only through `sudo vsfw
+apply|confirm|rollback|logs` (see `/etc/sudoers.d/vsfw`); the apply engine
+generates the system files itself from `/etc/vsfw/config.toml`. Then:
+
+```sh
+sudo -u vsfw vsfw import config.xml --map vtnet1=ens18 --map vtnet0=ens19 -o /etc/vsfw/config.toml
+sudo -u vsfw vsfw passwd admin -c /etc/vsfw/config.toml
+sudo systemctl restart vsfw
+```
+
+Nothing on the network changes until Apply is selected. dnsmasq, chrony
+and nftables are installed as dependencies; install `ddclient` and
+`miniupnpd` for Dynamic DNS and UPnP. vsfw runs these under its own
+`vsfw-*` units and disables the distribution's.
+
 ## Commands
 
 ```sh

@@ -313,10 +313,16 @@ fn system_settings(log: &mut Log) {
 /// Start the vsfw services whose unit files exist; stop the others.
 fn units(log: &mut Log) {
     log.run("systemctl", &["daemon-reload"]);
-    // vsfw's chrony owns the clock: the distribution's time services would fight it
-    // (or keep syncing when NTP is disabled here).
+    // The distribution's own services for the programs vsfw runs under its own units
+    // start on package installation and would fight vsfw's (ports 53/67, the clock, updates).
     if exists("/usr/sbin/chronyd") {
+        // Also when NTP is disabled here: then the clock is not synchronized at all.
         log.quiet("systemctl", &["disable", "--now", "chrony.service", "systemd-timesyncd.service"]);
+    }
+    for unit in ["dnsmasq.service", "ddclient.service", "miniupnpd.service"] {
+        if exists(&format!("/usr/lib/systemd/system/{unit}")) || exists(&format!("/lib/systemd/system/{unit}")) || exists(&format!("/etc/init.d/{}", unit.trim_end_matches(".service"))) {
+            log.quiet("systemctl", &["disable", "--now", unit]);
+        }
     }
     for (unit, program) in UNITS {
         let file = format!("/etc/systemd/system/{unit}.service");
@@ -367,7 +373,29 @@ fn disarm(log: &mut Log) {
 }
 
 /// Install the staged files, activate them and arm the rollback timer.
-pub fn apply(staged: &Path, dir: &Path, hash: &str, confirm_secs: u64) -> Result<()> {
+/// Generate the system files from a configuration (as root, into a private
+/// directory) and apply them. The caller cannot choose which files are written.
+pub fn apply_config(config: &Path, dir: &Path, confirm_secs: u64) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let c = crate::model::Config::load(config)?;
+    let files = match crate::confgen::generate(&c) {
+        Ok(f) => f,
+        Err(errs) => bail!("The configuration is invalid:\n{}", errs.join("\n")),
+    };
+    std::fs::create_dir_all(dir)?;
+    let staged = dir.join("staged");
+    let _ = std::fs::remove_dir_all(&staged);
+    std::fs::create_dir_all(&staged)?;
+    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o700))?;
+    for f in &files {
+        crate::write_file(&staged.join(f.path.trim_start_matches('/')), &f.content, f.mode)?;
+    }
+    let r = apply(&staged, dir, &crate::model::config_hash(&c), confirm_secs);
+    let _ = std::fs::remove_dir_all(&staged);
+    r
+}
+
+fn apply(staged: &Path, dir: &Path, hash: &str, confirm_secs: u64) -> Result<()> {
     if dir.join("pending.json").exists() {
         bail!("A previous change is waiting for confirmation. Confirm it or roll it back first.");
     }

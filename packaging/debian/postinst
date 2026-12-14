@@ -1,0 +1,36 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+    getent group vsfw >/dev/null || addgroup --system --quiet vsfw
+    getent passwd vsfw >/dev/null || adduser --system --quiet --ingroup vsfw --home /var/lib/vsfw --no-create-home --shell /usr/sbin/nologin vsfw
+    # /etc/vsfw: the web interface (group vsfw) may replace its own files only (sticky bit);
+    # generated/ belongs to root and is written by the apply engine.
+    install -d -o root -g vsfw -m 1770 /etc/vsfw
+    install -d -o root -g root -m 0755 /etc/vsfw/generated
+    install -d -o vsfw -g vsfw -m 0750 /var/lib/vsfw
+    install -d -o root -g root -m 0755 /var/lib/vsfw/apply
+    if [ -f /etc/vsfw/config.toml ]; then
+        chown vsfw:vsfw /etc/vsfw/config.toml
+        chmod 0600 /etc/vsfw/config.toml
+    fi
+    chmod 0440 /etc/sudoers.d/vsfw
+    systemctl daemon-reload
+    systemctl enable vsfw.service >/dev/null
+    systemctl restart vsfw.service
+    if [ ! -f /etc/vsfw/config.toml ] || ! grep -q '^\[\[users\]\]' /etc/vsfw/config.toml; then
+        cat <<'MSG'
+
+vsfw is installed. Next steps (or run "sudo vsfw console" for a menu):
+  1. Import a pfSense configuration, or start from defaults:
+       sudo -u vsfw vsfw import config.xml --map <pfsense-nic>=<linux-nic> -o /etc/vsfw/config.toml
+  2. Set the administrator password:
+       sudo -u vsfw vsfw passwd admin -c /etc/vsfw/config.toml
+  3. Restart the web interface and sign in:
+       sudo systemctl restart vsfw
+     https://<this host>/ (port 443 unless the configuration says otherwise)
+Nothing changes on the network until Apply is selected in the web interface.
+
+MSG
+    fi
+fi
+exit 0

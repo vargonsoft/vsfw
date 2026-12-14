@@ -1207,6 +1207,14 @@ pub fn validate_route(c: &Config, r: &StaticRoute) -> Vec<String> {
     e
 }
 
+/// Identifies a configuration's content; recorded when a change is confirmed.
+pub fn config_hash(c: &Config) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    c.to_toml().unwrap_or_default().hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
 pub fn validate(c: &Config) -> Vec<String> {
     let mut e = vec![];
     for r in c.routes.iter().filter(|r| r.enabled) {

@@ -1,0 +1,20 @@
+[Unit]
+Description=vsfw web interface
+Documentation=file:///usr/share/doc/vsfw/README.md
+After=network.target
+
+[Service]
+Type=simple
+User=vsfw
+Group=vsfw
+ExecStart=/usr/sbin/vsfw serve
+# HTTPS on port 443 without running as root.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+# Changes to the system go through "sudo vsfw apply|confirm|rollback|logs" (see
+# /etc/sudoers.d/vsfw), which inherit this unit's sandbox: keep the file system writable.
+PrivateTmp=yes
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

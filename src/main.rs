@@ -47,14 +47,11 @@ enum Cmd {
     },
     /// Install staged files and activate them; rolls back unless confirmed in time. Needs root.
     Apply {
-        /// Directory holding the files to install, laid out as on the system.
-        #[arg(long)]
-        staged: PathBuf,
+        /// The configuration to generate the system files from.
+        #[arg(short, long, default_value = "/etc/vsfw/config.toml")]
+        config: PathBuf,
         #[arg(long, default_value = apply::DEFAULT_DIR)]
         dir: PathBuf,
-        /// Config hash recorded when the change is confirmed.
-        #[arg(long, default_value = "")]
-        hash: String,
         #[arg(long, default_value_t = 120)]
         confirm_secs: u64,
     },
@@ -109,14 +106,14 @@ enum Cmd {
 }
 
 /// Where the installed vsfw program lives (used in generated service units).
-pub const VSFW_BIN: &str = "/usr/local/sbin/vsfw";
+pub const VSFW_BIN: &str = "/usr/sbin/vsfw";
 
 fn main() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::Import { xml, maps, out } => cmd_import(&xml, maps, out),
         Cmd::Generate { config, out } => cmd_generate(&config, &out),
         Cmd::Passwd { config, user } => cmd_passwd(&config, &user),
-        Cmd::Apply { staged, dir, hash, confirm_secs } => apply::apply(&staged, &dir, &hash, confirm_secs),
+        Cmd::Apply { config, dir, confirm_secs } => apply::apply_config(&config, &dir, confirm_secs),
         Cmd::Confirm { dir } => apply::confirm(&dir),
         Cmd::DnsWatch { policy, once } => {
             if once { dnswatch::sync(&policy) } else { dnswatch::watch(&policy, 15) }

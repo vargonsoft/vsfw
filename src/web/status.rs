@@ -54,21 +54,12 @@ pub async fn generated(State(st): State<S>, Extension(s): Extension<Sess>) -> Re
 
 pub async fn apply(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
     let c = st.config().await;
-    let files = match confgen::generate(&c) {
-        Ok(f) => f,
-        Err(errs) => return back(&st, &s, "/status/generated", "danger", format!("Changes not applied. Correct the following errors:\n{}", errs.join("\n"))),
-    };
-    let staged = st.state_dir().join("staged");
-    let _ = std::fs::remove_dir_all(&staged);
-    for f in &files {
-        let dest = staged.join(f.path.trim_start_matches('/'));
-        if let Err(e) = crate::write_file(&dest, &f.content, f.mode) {
-            return back(&st, &s, "/status/generated", "danger", format!("Failed to write {}: {e:#}", dest.display()));
-        }
+    // Check here for a readable message; the engine generates the files itself, as root, from the saved file.
+    if let Err(errs) = confgen::generate(&c) {
+        return back(&st, &s, "/status/generated", "danger", format!("Changes not applied. Correct the following errors:\n{}", errs.join("\n")));
     }
-    let hash = super::config_hash(&c);
-    let staged_s = staged.to_string_lossy().to_string();
-    match st.engine(&["apply", "--staged", &staged_s, "--hash", &hash, "--confirm-secs", &CONFIRM_SECS.to_string()]).await {
+    let cfg = st.cfg_path().to_string_lossy().to_string();
+    match st.engine(&["apply", "--config", &cfg, "--confirm-secs", &CONFIRM_SECS.to_string()]).await {
         Ok(_) => back(&st, &s, "/status/apply", "success", "Changes applied. Verify that the network works as expected, then keep the changes."),
         Err(out) => back(&st, &s, "/status/apply", "danger", format!("Changes not applied.\n{}", last_lines(&out, 8))),
     }
