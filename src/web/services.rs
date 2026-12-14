@@ -660,9 +660,23 @@ pub async fn ddns(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
                 }
             } }
         }))
-        div.form-actions { a.btn.btn-success href="/services/ddns/edit/new" { (PreEscaped(ICON_ADD)) " Add client" } }
+        div.form-actions {
+            a.btn.btn-success href="/services/ddns/edit/new" { (PreEscaped(ICON_ADD)) " Add client" }
+            @if c.ddns_enabled && c.ddns.iter().any(|d| d.enabled) {
+                form.inline method="post" action="/services/ddns/update-now" {
+                    button.btn.btn-default type="submit" title="Send every enabled record now, whether or not the address changed" { "Update now" }
+                }
+            }
+        }
     };
     html(page(&ctx, &["Services", "Dynamic DNS"], body))
+}
+
+/// Services by name; the generic ones (other dyndns2 service, custom URL) last.
+fn providers_sorted() -> Vec<&'static crate::ddns::Provider> {
+    let mut v: Vec<_> = crate::ddns::PROVIDERS.iter().collect();
+    v.sort_by_key(|p| (matches!(p.id, "dyndns2" | "custom"), p.name.to_lowercase()));
+    v
 }
 
 fn ddns_form(c: &Config, d: &Ddns, errs: &[String], is_new: bool) -> Markup {
@@ -681,10 +695,10 @@ fn ddns_form(c: &Config, d: &Ddns, errs: &[String], is_new: bool) -> Markup {
                     div.field {
                         select #provider name="provider" data-ddns {
                             @if cur.is_none() { option value=(d.provider) selected { (d.provider) " (not supported)" } }
-                            @for p in crate::ddns::PROVIDERS {
+                            @for p in providers_sorted() {
                                 option value=(p.id) selected[p.id == d.provider]
                                     data-user=(p.user.unwrap_or("")) data-pass=(p.pass) data-zone=(p.zone.unwrap_or(""))
-                                    data-secret=(p.secret.unwrap_or("")) data-v6=(if p.v6 { "1" } else { "" }) data-help=(p.help) { (p.name) }
+                                    data-secret=(p.secret.unwrap_or("")) data-extra=(p.extra.unwrap_or("")) data-v6=(if p.v6 { "1" } else { "" }) data-help=(p.help) { (p.name) }
                             }
                         }
                         div.help #provider-help { (cur.map(|p| p.help).unwrap_or("")) }
@@ -710,9 +724,9 @@ fn ddns_form(c: &Config, d: &Ddns, errs: &[String], is_new: bool) -> Markup {
                     label for="secret" #lbl-secret { (lbl(|p| p.secret, "Update URL")) }
                     div.field { input #secret type="text" name="secret" value=(d.secret) autocomplete="off"; }
                 }
-                div.form-row #row-match hidden[d.provider != "custom"] {
-                    label for="match_text" { "Success text" }
-                    div.field { input #match_text type="text" name="match_text" value=(d.match_text); div.help { "Optional: the reply must contain this text." } }
+                div.form-row #row-extra hidden[lbl(|p| p.extra, "").is_empty()] {
+                    label for="extra" #lbl-extra { (lbl(|p| p.extra, "")) }
+                    div.field { input #extra type="text" name="extra" value=(d.extra) autocomplete="off"; }
                 }
                 (select_field("Record", "record", &d.record, &[("A", "A (IPv4 address)"), ("AAAA", "AAAA (IPv6 address)")], "IPv6 records are available for services that support them."))
                 (select_field("Interface", "interface", &d.interface, &as_opts(&wans), "WAN interface whose address is published."))
@@ -749,7 +763,7 @@ pub async fn ddns_save(State(st): State<S>, Extension(s): Extension<Sess>, Path(
         username: fget(&f, "username"),
         password: f.get("password").cloned().unwrap_or_default(),
         secret: fget(&f, "secret"),
-        match_text: fget(&f, "match_text"),
+        extra: fget(&f, "extra"),
         record: fget(&f, "record"),
         interface: fget(&f, "interface"),
         ip_source: fget(&f, "ip_source"),
@@ -766,8 +780,8 @@ pub async fn ddns_save(State(st): State<S>, Extension(s): Extension<Sess>, Path(
         if p.secret.is_none() {
             d.secret.clear();
         }
-        if d.provider != "custom" {
-            d.match_text.clear();
+        if p.extra.is_none() {
+            d.extra.clear();
         }
     }
     let r = st
@@ -801,6 +815,39 @@ pub async fn ddns_save(State(st): State<S>, Extension(s): Extension<Sess>, Path(
             html(page(&ctx, &["Services", "Dynamic DNS", "Edit"], ddns_form(&c, &d, &e, idx_s == "new")))
         }
     }
+}
+
+/// Update now: asks vsfw-ddns (root) to send every record, through a file in
+/// the state directory, and waits for it to finish.
+pub async fn ddns_update_now(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
+    const TO: &str = "/services/ddns";
+    let c = st.config().await;
+    if !c.ddns_enabled || !c.ddns.iter().any(|d| d.enabled) {
+        return back(&st, &s, TO, "danger", "No updates are sent: the Dynamic DNS service or every client is disabled.");
+    }
+    let active = std::process::Command::new("systemctl").args(["is-active", "--quiet", "vsfw-ddns.service"]).status().is_ok_and(|x| x.success());
+    if !active {
+        return back(&st, &s, TO, "danger", "The Dynamic DNS service is not running. Apply the configuration to start it.");
+    }
+    let f = st.state_dir().join("ddns-update-now");
+    if let Err(e) = std::fs::write(&f, b"") {
+        return back(&st, &s, TO, "danger", format!("The update could not be requested: {e}"));
+    }
+    for _ in 0..60 {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        if !f.exists() {
+            let status = crate::ddns::status();
+            let failed = status.iter().filter(|x| !x.error.is_empty()).count();
+            return if failed == 0 {
+                let n = status.len();
+                back(&st, &s, TO, "success", if n == 1 { "Update sent. The record is up to date.".to_string() } else { format!("Update sent. All {n} records are up to date.") })
+            } else {
+                back(&st, &s, TO, "danger", format!("{failed} of {} record(s) could not be updated. The Status column shows the reason.", status.len()))
+            };
+        }
+    }
+    let _ = std::fs::remove_file(&f);
+    back(&st, &s, TO, "info", "The update did not finish within 30 seconds. The Status column shows the latest result.")
 }
 
 pub async fn ddns_op(State(st): State<S>, Extension(s): Extension<Sess>, Path((i, op)): Path<(usize, String)>) -> Response {

@@ -397,6 +397,7 @@ fn router(st: S) -> Router {
         .route("/services/dns/host/{idx}/delete", post(services::host_delete))
         .route("/services/ddns", get(services::ddns))
         .route("/services/ddns/service", post(services::ddns_service))
+        .route("/services/ddns/update-now", post(services::ddns_update_now))
         .route("/services/ddns/edit/{idx}", get(services::ddns_edit).post(services::ddns_save))
         .route("/services/ddns/{idx}/{op}", post(services::ddns_op))
         .route("/services/upnp", get(services::upnp).post(services::upnp_save))

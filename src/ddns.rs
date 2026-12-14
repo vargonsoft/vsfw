@@ -13,6 +13,8 @@ use std::time::Duration;
 
 pub const STATUS: &str = "/run/vsfw/ddns.json";
 const STATE: &str = "/var/lib/vsfw/ddns-state.json";
+/// Created by the web interface (Update now): send every record at once.
+pub const FORCE: &str = "/var/lib/vsfw/ddns-update-now";
 /// Re-send an unchanged address this often, so the provider does not expire the host.
 const REFRESH_SECS: u64 = 25 * 86400;
 /// How often the address is checked.
@@ -39,8 +41,19 @@ pub enum Kind {
     Hetzner,
     Linode,
     Desec,
-    /// A URL with %IP%, %HOST%, %DOMAIN%, %USER%, %PASS%; success when the reply contains `match_text`.
+    /// A URL with %IP%, %HOST%, %DOMAIN%, %USER%, %PASS%; success when the reply contains `extra`.
     Custom,
+    Route53,
+    Azure,
+    Dnsimple,
+    Cloudns,
+    NameCom,
+    Mythic,
+    DnsExit,
+    DnsMadeEasy,
+    ZoneEdit,
+    Glesys,
+    Njalla,
 }
 
 /// What an entry needs: labels for the fields a provider uses (None = field not used).
@@ -52,8 +65,10 @@ pub struct Provider {
     pub user: Option<&'static str>,
     /// Label of the password/token field.
     pub pass: &'static str,
-    /// Label of the second secret.
+    /// Label of the second value (update URL, zone ID).
     pub secret: Option<&'static str>,
+    /// Label of a further value; "(optional)" in it marks it optional.
+    pub extra: Option<&'static str>,
     /// The domain field: the DNS zone (Some(label)), or not used (the host is the full name).
     pub zone: Option<&'static str>,
     pub v6: bool,
@@ -65,61 +80,97 @@ const fn d2(server: &'static str) -> Kind {
 }
 
 pub const PROVIDERS: &[Provider] = &[
-    Provider { id: "namecheap", name: "Namecheap", kind: Kind::Namecheap, user: None, pass: "Dynamic DNS password", secret: None, zone: Some("Domain"), v6: false,
+    Provider { id: "namecheap", name: "Namecheap", kind: Kind::Namecheap, user: None, pass: "Dynamic DNS password", secret: None, extra: None, zone: Some("Domain"), v6: false,
         help: "Host: the record name (@ for the domain itself). The password is shown in Namecheap under Advanced DNS › Dynamic DNS. IPv4 only." },
-    Provider { id: "cloudflare", name: "Cloudflare", kind: Kind::Cloudflare, user: Some("Account email (Global API key only)"), pass: "API token (or Global API key)", secret: None, zone: Some("Zone"), v6: true,
+    Provider { id: "cloudflare", name: "Cloudflare", kind: Kind::Cloudflare, user: Some("Account email (Global API key only)"), pass: "API token (or Global API key)", secret: None, extra: None, zone: Some("Zone"), v6: true,
         help: "An API token with Zone.DNS Edit permission for the zone; leave the email blank. (Older setups: the account email with the Global API key.) The record is created when missing; its proxy setting is kept." },
-    Provider { id: "duckdns", name: "Duck DNS", kind: Kind::DuckDns, user: None, pass: "Token", secret: None, zone: None, v6: true,
+    Provider { id: "duckdns", name: "Duck DNS", kind: Kind::DuckDns, user: None, pass: "Token", secret: None, extra: None, zone: None, v6: true,
         help: "Host: the subdomain only (myhome for myhome.duckdns.org)." },
-    Provider { id: "noip", name: "No-IP", kind: d2("dynupdate.no-ip.com"), user: Some("Username or DDNS key username"), pass: "Password or DDNS key", secret: None, zone: None, v6: true,
+    Provider { id: "noip", name: "No-IP", kind: d2("dynupdate.no-ip.com"), user: Some("Username or DDNS key username"), pass: "Password or DDNS key", secret: None, extra: None, zone: None, v6: true,
         help: "Host: the full hostname. Free hosts must still be confirmed at No-IP every 30 days." },
-    Provider { id: "dyndns", name: "Dyn (DynDNS)", kind: d2("members.dyndns.org"), user: Some("Username"), pass: "Updater client key", secret: None, zone: None, v6: false,
+    Provider { id: "dyndns", name: "Dyn (DynDNS)", kind: d2("members.dyndns.org"), user: Some("Username"), pass: "Updater client key", secret: None, extra: None, zone: None, v6: false,
         help: "Host: the full hostname." },
-    Provider { id: "dynu", name: "Dynu", kind: d2("api.dynu.com"), user: Some("Username"), pass: "Password (or its MD5/SHA-256)", secret: None, zone: None, v6: true,
+    Provider { id: "dynu", name: "Dynu", kind: d2("api.dynu.com"), user: Some("Username"), pass: "Password (or its MD5/SHA-256)", secret: None, extra: None, zone: None, v6: true,
         help: "Host: the full hostname." },
-    Provider { id: "he-net", name: "Hurricane Electric (dns.he.net)", kind: d2("dyn.dns.he.net"), user: None, pass: "Dynamic DNS key", secret: None, zone: None, v6: true,
+    Provider { id: "he-net", name: "Hurricane Electric (dns.he.net)", kind: d2("dyn.dns.he.net"), user: None, pass: "Dynamic DNS key", secret: None, extra: None, zone: None, v6: true,
         help: "Host: the full hostname; enable dynamic DNS for the record at dns.he.net and generate its key." },
-    Provider { id: "dynv6", name: "dynv6", kind: Kind::Dynv6, user: None, pass: "HTTP token", secret: None, zone: None, v6: true,
+    Provider { id: "dynv6", name: "dynv6", kind: Kind::Dynv6, user: None, pass: "HTTP token", secret: None, extra: None, zone: None, v6: true,
         help: "Host: the full hostname (myhome.dynv6.net)." },
-    Provider { id: "desec", name: "deSEC (dedyn.io)", kind: Kind::Desec, user: None, pass: "Token", secret: None, zone: None, v6: true,
+    Provider { id: "desec", name: "deSEC (dedyn.io)", kind: Kind::Desec, user: None, pass: "Token", secret: None, extra: None, zone: None, v6: true,
         help: "Host: the full hostname (myhome.dedyn.io)." },
-    Provider { id: "freedns", name: "FreeDNS (afraid.org), v1", kind: Kind::FreeDns, user: None, pass: "Update token", secret: None, zone: None, v6: false,
+    Provider { id: "freedns", name: "FreeDNS (afraid.org), v1", kind: Kind::FreeDns, user: None, pass: "Update token", secret: None, extra: None, zone: None, v6: false,
         help: "The token is the part after update.php? in the host's Direct URL. The host is for display only." },
-    Provider { id: "freedns2", name: "FreeDNS (afraid.org), v2", kind: Kind::FreeDns2, user: None, pass: "Update token", secret: None, zone: None, v6: true,
+    Provider { id: "freedns2", name: "FreeDNS (afraid.org), v2", kind: Kind::FreeDns2, user: None, pass: "Update token", secret: None, extra: None, zone: None, v6: true,
         help: "The token is the part after /u/ in the host's sync.afraid.org URL. The host is for display only." },
-    Provider { id: "digitalocean", name: "DigitalOcean", kind: Kind::DigitalOcean, user: None, pass: "API token", secret: None, zone: Some("Domain"), v6: true,
+    Provider { id: "digitalocean", name: "DigitalOcean", kind: Kind::DigitalOcean, user: None, pass: "API token", secret: None, extra: None, zone: Some("Domain"), v6: true,
         help: "Personal access token with write access. The record is created when missing." },
-    Provider { id: "gandi", name: "Gandi LiveDNS", kind: Kind::Gandi, user: None, pass: "Personal access token", secret: None, zone: Some("Domain"), v6: true,
+    Provider { id: "gandi", name: "Gandi LiveDNS", kind: Kind::Gandi, user: None, pass: "Personal access token", secret: None, extra: None, zone: Some("Domain"), v6: true,
         help: "Personal access token with permission to manage the domain's DNS records." },
-    Provider { id: "godaddy", name: "GoDaddy", kind: Kind::GoDaddy, user: Some("API key"), pass: "API secret", secret: None, zone: Some("Domain"), v6: true,
+    Provider { id: "godaddy", name: "GoDaddy", kind: Kind::GoDaddy, user: Some("API key"), pass: "API secret", secret: None, extra: None, zone: Some("Domain"), v6: true,
         help: "Production API key and secret from developer.godaddy.com." },
-    Provider { id: "porkbun", name: "Porkbun", kind: Kind::Porkbun, user: Some("API key"), pass: "Secret API key", secret: None, zone: Some("Domain"), v6: true,
+    Provider { id: "porkbun", name: "Porkbun", kind: Kind::Porkbun, user: Some("API key"), pass: "Secret API key", secret: None, extra: None, zone: Some("Domain"), v6: true,
         help: "Enable API access for the domain in Porkbun. The record is created when missing." },
-    Provider { id: "hetzner", name: "Hetzner DNS", kind: Kind::Hetzner, user: None, pass: "API token", secret: None, zone: Some("Zone"), v6: true,
+    Provider { id: "hetzner", name: "Hetzner DNS", kind: Kind::Hetzner, user: None, pass: "API token", secret: None, extra: None, zone: Some("Zone"), v6: true,
         help: "DNS Console API token. The record is created when missing." },
-    Provider { id: "linode", name: "Linode (Akamai)", kind: Kind::Linode, user: None, pass: "Personal access token", secret: None, zone: Some("Domain"), v6: true,
+    Provider { id: "linode", name: "Linode (Akamai)", kind: Kind::Linode, user: None, pass: "Personal access token", secret: None, extra: None, zone: Some("Domain"), v6: true,
         help: "Token with Domains read/write access. The record is created when missing." },
-    Provider { id: "ovh", name: "OVH DynHost", kind: d2("www.ovh.com"), user: Some("DynHost username"), pass: "Password", secret: None, zone: None, v6: false,
+    Provider { id: "ovh", name: "OVH DynHost", kind: d2("www.ovh.com"), user: Some("DynHost username"), pass: "Password", secret: None, extra: None, zone: None, v6: false,
         help: "Host: the full hostname of the DynHost record." },
-    Provider { id: "strato", name: "Strato", kind: d2("dyndns.strato.com"), user: Some("Domain"), pass: "DynDNS password", secret: None, zone: None, v6: true,
+    Provider { id: "strato", name: "Strato", kind: d2("dyndns.strato.com"), user: Some("Domain"), pass: "DynDNS password", secret: None, extra: None, zone: None, v6: true,
         help: "Host: the full hostname." },
-    Provider { id: "selfhost", name: "selfHOST", kind: d2("carol.selfhost.de"), user: Some("Username"), pass: "Password", secret: None, zone: None, v6: true,
+    Provider { id: "selfhost", name: "selfHOST", kind: d2("carol.selfhost.de"), user: Some("Username"), pass: "Password", secret: None, extra: None, zone: None, v6: true,
         help: "Host: the full hostname." },
-    Provider { id: "dnsomatic", name: "DNS-O-Matic", kind: d2("updates.dnsomatic.com"), user: Some("Username"), pass: "Password", secret: None, zone: None, v6: false,
+    Provider { id: "dnsomatic", name: "DNS-O-Matic", kind: d2("updates.dnsomatic.com"), user: Some("Username"), pass: "Password", secret: None, extra: None, zone: None, v6: false,
         help: "Host: all.dnsomatic.com updates every service in the account." },
-    Provider { id: "inwx", name: "INWX", kind: d2("dyndns.inwx.com"), user: Some("DynDNS username"), pass: "Password", secret: None, zone: None, v6: true,
+    Provider { id: "inwx", name: "INWX", kind: d2("dyndns.inwx.com"), user: Some("DynDNS username"), pass: "Password", secret: None, extra: None, zone: None, v6: true,
         help: "Host: the full hostname." },
-    Provider { id: "spdyn", name: "Securepoint (spdyn.de)", kind: d2("update.spdyn.de"), user: Some("Username or hostname"), pass: "Password or update token", secret: None, zone: None, v6: true,
+    Provider { id: "spdyn", name: "Securepoint (spdyn.de)", kind: d2("update.spdyn.de"), user: Some("Username or hostname"), pass: "Password or update token", secret: None, extra: None, zone: None, v6: true,
         help: "Host: the full hostname." },
-    Provider { id: "all-inkl", name: "ALL-INKL.COM", kind: d2("dyndns.kasserver.com"), user: Some("DDNS username"), pass: "Password", secret: None, zone: None, v6: true,
+    Provider { id: "all-inkl", name: "ALL-INKL.COM", kind: d2("dyndns.kasserver.com"), user: Some("DDNS username"), pass: "Password", secret: None, extra: None, zone: None, v6: true,
         help: "Host: the full hostname." },
-    Provider { id: "easydns", name: "easyDNS", kind: Kind::Dyndns2 { server: "members.easydns.com", path: "/dyn/dyndns.php", host_param: "hostname" }, user: Some("Username"), pass: "Dynamic DNS token", secret: None, zone: None, v6: true,
+    Provider { id: "easydns", name: "easyDNS", kind: Kind::Dyndns2 { server: "members.easydns.com", path: "/dyn/dyndns.php", host_param: "hostname" }, user: Some("Username"), pass: "Dynamic DNS token", secret: None, extra: None, zone: None, v6: true,
         help: "Host: the full hostname." },
-    Provider { id: "ydns", name: "YDNS", kind: Kind::Dyndns2 { server: "ydns.io", path: "/api/v1/update/", host_param: "host" }, user: Some("API username"), pass: "API secret", secret: None, zone: None, v6: true,
+    Provider { id: "ydns", name: "YDNS", kind: Kind::Dyndns2 { server: "ydns.io", path: "/api/v1/update/", host_param: "host" }, user: Some("API username"), pass: "API secret", secret: None, extra: None, zone: None, v6: true,
         help: "Host: the full hostname." },
-    Provider { id: "dyndns2", name: "Other dyndns2 service", kind: Kind::Dyndns2Custom, user: Some("Username"), pass: "Password", secret: Some("Update URL"), zone: None, v6: true,
+    Provider { id: "route53", name: "Amazon Route 53", kind: Kind::Route53, user: Some("Access key ID"), pass: "Secret access key", secret: Some("Hosted zone ID"), extra: None, zone: Some("Domain"), v6: true,
+        help: "Keys of an IAM user allowed route53:ChangeResourceRecordSets on the hosted zone. The record is created or replaced, TTL 60 seconds." },
+    Provider { id: "azure", name: "Azure DNS", kind: Kind::Azure, user: Some("Application (client) ID"), pass: "Client secret", secret: Some("DNS zone resource ID"), extra: Some("Tenant ID (optional)"), zone: Some("Zone"), v6: true,
+        help: "An app registration with the DNS Zone Contributor role on the zone. Resource ID: /subscriptions/…/resourceGroups/…/providers/Microsoft.Network/dnszones/example.com. When the tenant ID is blank it is found from the subscription." },
+    Provider { id: "dnsimple", name: "DNSimple", kind: Kind::Dnsimple, user: Some("Account ID"), pass: "API access token", secret: None, extra: None, zone: Some("Domain"), v6: true,
+        help: "Account ID: the number in the DNSimple account URL. The record is created when missing." },
+    Provider { id: "cloudns", name: "ClouDNS", kind: Kind::Cloudns, user: Some("Auth ID (sub-123 for a sub-user)"), pass: "Auth password", secret: None, extra: None, zone: Some("Domain"), v6: true,
+        help: "An API user from ClouDNS › API & Resellers. The record is created when missing." },
+    Provider { id: "namecom", name: "Name.com", kind: Kind::NameCom, user: Some("Username"), pass: "API token", secret: None, extra: None, zone: Some("Domain"), v6: true,
+        help: "A production API token from Name.com › Account › API. The record is created when missing." },
+    Provider { id: "mythic", name: "Mythic Beasts", kind: Kind::Mythic, user: Some("API key ID"), pass: "API secret", secret: None, extra: None, zone: Some("Zone"), v6: true,
+        help: "A DNS API key with write access to the record. The record is created or replaced." },
+    Provider { id: "dnsexit", name: "DNSExit", kind: Kind::DnsExit, user: None, pass: "API key", secret: None, extra: None, zone: None, v6: true,
+        help: "Host: the full hostname." },
+    Provider { id: "dnsmadeeasy", name: "DNS Made Easy", kind: Kind::DnsMadeEasy, user: Some("Username"), pass: "Dynamic DNS password", secret: None, extra: Some("Record ID"), zone: None, v6: true,
+        help: "Record ID: the ID of the dynamic record in DNS Made Easy. Host: the full hostname, for display." },
+    Provider { id: "zoneedit", name: "ZoneEdit", kind: Kind::ZoneEdit, user: Some("Username"), pass: "Dynamic DNS token", secret: None, extra: None, zone: None, v6: true,
+        help: "Host: the full hostname." },
+    Provider { id: "glesys", name: "GleSYS", kind: Kind::Glesys, user: Some("API user (CL12345)"), pass: "API key", secret: None, extra: Some("Record ID"), zone: None, v6: true,
+        help: "An API key with domain/updaterecord permission. Host: the full hostname, for display." },
+    Provider { id: "njalla", name: "Njalla", kind: Kind::Njalla, user: None, pass: "Dynamic record key", secret: None, extra: None, zone: None, v6: true,
+        help: "Host: the full hostname of a Dynamic record; its key is shown in the record's settings." },
+    Provider { id: "loopia", name: "Loopia", kind: Kind::Dyndns2 { server: "dyndns.loopia.se", path: "/", host_param: "hostname" }, user: Some("Username"), pass: "Password", secret: None, extra: None, zone: None, v6: true,
+        help: "Host: the full hostname. Loopia DNS (LoopiaDNS) must be active for the domain." },
+    Provider { id: "infomaniak", name: "Infomaniak", kind: d2("infomaniak.com"), user: Some("Dynamic DNS username"), pass: "Password", secret: None, extra: None, zone: None, v6: true,
+        help: "Host: the full hostname." },
+    Provider { id: "ipv64", name: "IPv64.net", kind: d2("ipv64.net"), user: None, pass: "Domain update hash", secret: None, extra: None, zone: None, v6: true,
+        help: "Host: the full hostname (myhome.home64.de)." },
+    Provider { id: "eurodns", name: "EuroDNS", kind: Kind::Dyndns2 { server: "update.eurodyndns.org", path: "/update/", host_param: "hostname" }, user: Some("Username"), pass: "Password", secret: None, extra: None, zone: None, v6: false,
+        help: "Host: the full hostname." },
+    Provider { id: "citynetwork", name: "City Network", kind: d2("dyndns.citynetwork.se"), user: Some("Username"), pass: "Password", secret: None, extra: None, zone: None, v6: false,
+        help: "Host: the full hostname." },
+    Provider { id: "opendns", name: "OpenDNS (Cisco Umbrella)", kind: d2("updates.opendns.com"), user: Some("Email address"), pass: "Password", secret: None, extra: None, zone: None, v6: false,
+        help: "Host: the network label in the OpenDNS dashboard. Updates the address of that network." },
+    Provider { id: "he-tunnel", name: "Hurricane Electric tunnel endpoint", kind: d2("ipv4.tunnelbroker.net"), user: Some("Username"), pass: "Update key", secret: None, extra: None, zone: None, v6: false,
+        help: "Updates the IPv4 endpoint of a tunnelbroker.net tunnel. Host: the tunnel ID. The update key is on the tunnel's Advanced tab." },
+    Provider { id: "dyndns2", name: "Other dyndns2 service", kind: Kind::Dyndns2Custom, user: Some("Username"), pass: "Password", secret: Some("Update URL"), extra: None, zone: None, v6: true,
         help: "Any service that speaks the dyndns2 protocol. Update URL: for example https://members.example.com/nic/update" },
-    Provider { id: "custom", name: "Custom URL", kind: Kind::Custom, user: Some("Username (optional, HTTP basic auth)"), pass: "Password (optional)", secret: Some("Update URL"), zone: None, v6: true,
+    Provider { id: "custom", name: "Custom URL", kind: Kind::Custom, user: Some("Username (optional, HTTP basic auth)"), pass: "Password (optional)", secret: Some("Update URL"), extra: Some("Success text (optional)"), zone: None, v6: true,
         help: "A GET request to the update URL, with %IP%, %HOST%, %DOMAIN%, %USER% and %PASS% replaced. Success: HTTP 2xx, and the reply contains the success text when one is set." },
 ];
 
@@ -139,7 +190,7 @@ pub struct Entry {
     /// Update URL (custom, dyndns2) or other second value.
     pub secret: String,
     /// Custom: text the reply must contain.
-    pub match_text: String,
+    pub extra: String,
     /// A or AAAA
     pub record: String,
     /// Network device whose address is published, or "" for the external address check.
@@ -227,6 +278,8 @@ impl Req {
 
 pub trait Http {
     fn send(&self, r: Req) -> Result<(u16, String)>;
+    /// The WWW-Authenticate header of an unauthenticated GET.
+    fn www_auth(&self, url: String) -> Result<String>;
 }
 
 pub struct Ureq(ureq::Agent);
@@ -270,6 +323,11 @@ impl Http for Ureq {
         let body = res.body_mut().with_config().limit(1 << 20).read_to_string().unwrap_or_default();
         Ok((status, body))
     }
+
+    fn www_auth(&self, url: String) -> Result<String> {
+        let res = self.0.get(&url).call().map_err(|e| anyhow!("{}: {e}", url.split('/').nth(2).unwrap_or("")))?;
+        Ok(res.headers().get("www-authenticate").and_then(|v| v.to_str().ok()).unwrap_or("").to_string())
+    }
 }
 
 fn enc(s: &str) -> String {
@@ -288,11 +346,30 @@ fn short(body: &str) -> String {
     t.chars().take(160).collect()
 }
 
+/// The error message in an API reply (JSON or XML), else the start of the reply.
+fn api_msg(body: &str) -> String {
+    let v = parse_json(body);
+    for p in ["/message", "/error/message", "/errors/0/message", "/error_description", "/error", "/statusDescription", "/detail", "/response/status/text"] {
+        if let Some(s) = v.pointer(p).and_then(Value::as_str) {
+            return s.lines().next().unwrap_or("").to_string();
+        }
+    }
+    xml_tag(body, "Message").map(String::from).unwrap_or_else(|| short(body))
+}
+
+fn xml_tag<'a>(body: &'a str, t: &str) -> Option<&'a str> {
+    body.split(&format!("<{t}>")).nth(1).and_then(|s| s.split(&format!("</{t}>")).next()).map(str::trim)
+}
+
+fn xml_esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
 fn ok2xx(status: u16, body: &str, what: &str) -> Result<()> {
     if (200..300).contains(&status) {
         Ok(())
     } else {
-        bail!("{what}: HTTP {status} {}", short(body))
+        bail!("{what}: HTTP {status} {}", api_msg(body))
     }
 }
 
@@ -390,6 +467,66 @@ pub fn update(http: &dyn Http, e: &Entry, ip: &str) -> Result<String> {
             }
         }
         Kind::Porkbun => porkbun(http, e, rtype, ip),
+        Kind::Route53 => route53(http, e, rtype, ip, now()),
+        Kind::Azure => azure(http, e, rtype, ip),
+        Kind::Dnsimple => dnsimple(http, e, rtype, ip),
+        Kind::Cloudns => cloudns(http, e, rtype, ip),
+        Kind::NameCom => namecom(http, e, rtype, ip),
+        Kind::Mythic => {
+            let url = format!("https://api.mythic-beasts.com/dns/v2/zones/{}/records/{}/{rtype}", enc(&e.domain), enc(rel(&e.host)));
+            let (st, body) = http.send(Req::json("PUT", url, json!({"records": [{"data": ip, "ttl": 300}]})).basic(&e.username, &e.password))?;
+            ok2xx(st, &body, "Mythic Beasts")?;
+            Ok(api_msg(&body))
+        }
+        Kind::DnsExit => {
+            let url = format!("https://api.dnsexit.com/dns/ud/?apikey={}&host={}&ip={}", enc(&e.password), enc(&fq), enc(ip));
+            let (st, body) = http.send(Req::get(url))?;
+            ok2xx(st, &body, "DNSExit")?;
+            let v = parse_json(&body);
+            let msg = api_msg(&body);
+            if v["code"].as_i64() == Some(0) || msg.to_lowercase().contains("not changed") { Ok(msg) } else { bail!("DNSExit: {msg}") }
+        }
+        Kind::DnsMadeEasy => {
+            let url = format!(
+                "https://cp.dnsmadeeasy.com/servlet/updateip?username={}&password={}&id={}&ip={}",
+                enc(&e.username),
+                enc(&e.password),
+                enc(e.extra.trim()),
+                enc(ip)
+            );
+            let (st, body) = http.send(Req::get(url))?;
+            ok2xx(st, &body, "DNS Made Easy")?;
+            if body.trim() == "success" { Ok("success".into()) } else { bail!("DNS Made Easy: {}", short(&body)) }
+        }
+        Kind::ZoneEdit => {
+            let url = format!("https://dynamic.zoneedit.com/auth/dynamic.html?host={}&dnsto={}", enc(&fq), enc(ip));
+            let (st, body) = http.send(Req::get(url).basic(&e.username, &e.password))?;
+            let text = body.split("TEXT=\"").nth(1).and_then(|s| s.split('"').next()).map(String::from).unwrap_or_else(|| short(&body));
+            if body.contains("<SUCCESS") {
+                Ok(text)
+            } else if st == 401 {
+                bail!("ZoneEdit: wrong username or token (HTTP 401)")
+            } else {
+                bail!("ZoneEdit: {text}")
+            }
+        }
+        Kind::Glesys => {
+            let id = e.extra.trim().parse::<u64>().map(Value::from).unwrap_or_else(|_| Value::from(e.extra.trim()));
+            let r = Req::json("POST", "https://api.glesys.com/domain/updaterecord".into(), json!({"recordid": id, "data": ip}));
+            let (st, body) = http.send(r.basic(&e.username, &e.password))?;
+            ok2xx(st, &body, "GleSYS")?;
+            Ok("updated".into())
+        }
+        Kind::Njalla => {
+            let param = if e.v6() { "aaaa" } else { "a" };
+            let url = format!("https://njal.la/update/?h={}&k={}&{param}={}", enc(&fq), enc(&e.password), enc(ip));
+            let (st, body) = http.send(Req::get(url))?;
+            ok2xx(st, &body, "Njalla")?;
+            match parse_json(&body)["status"].as_i64() {
+                Some(200) | None => Ok(api_msg(&body)),
+                Some(c) => bail!("Njalla: {c} {}", api_msg(&body)),
+            }
+        }
         Kind::Hetzner => hetzner(http, e, rtype, ip),
         Kind::Linode => linode(http, e, rtype, ip),
         Kind::Custom => {
@@ -410,8 +547,8 @@ pub fn update(http: &dyn Http, e: &Entry, ip: &str) -> Result<String> {
             }
             let (st, body) = http.send(r)?;
             ok2xx(st, &body, "update URL")?;
-            if !e.match_text.is_empty() && !body.contains(&e.match_text) {
-                bail!("the reply does not contain '{}': {}", e.match_text, short(&body));
+            if !e.extra.is_empty() && !body.contains(&e.extra) {
+                bail!("the reply does not contain '{}': {}", e.extra, short(&body));
             }
             Ok(short(&body))
         }
@@ -419,7 +556,7 @@ pub fn update(http: &dyn Http, e: &Entry, ip: &str) -> Result<String> {
 }
 
 fn namecheap_result(body: &str) -> Result<String> {
-    let tag = |t: &str| body.split(&format!("<{t}>")).nth(1).and_then(|s| s.split(&format!("</{t}>")).next()).map(str::trim);
+    let tag = |t: &str| xml_tag(body, t);
     match tag("ErrCount") {
         Some("0") => Ok("updated".into()),
         _ => bail!("Namecheap: {}", tag("Err1").unwrap_or("unexpected reply")),
@@ -564,6 +701,188 @@ fn linode(http: &dyn Http, e: &Entry, rtype: &str, ip: &str) -> Result<String> {
     Ok("updated".into())
 }
 
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn sha256(b: &[u8]) -> Vec<u8> {
+    ring::digest::digest(&ring::digest::SHA256, b).as_ref().to_vec()
+}
+
+fn hmac(k: &[u8], m: &[u8]) -> Vec<u8> {
+    ring::hmac::sign(&ring::hmac::Key::new(ring::hmac::HMAC_SHA256, k), m).as_ref().to_vec()
+}
+
+/// UTC time as an AWS timestamp (20150830T123600Z).
+fn amz_date(t: u64) -> String {
+    let (days, s) = ((t / 86400) as i64, t % 86400);
+    // Civil date from days since 1970-01-01 (H. Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}{m:02}{d:02}T{:02}{:02}{:02}Z", s / 3600, s % 3600 / 60, s % 60)
+}
+
+/// AWS Signature Version 4: the Authorization header for a request. `headers`
+/// (lowercase names) must include host and x-amz-date; all of them are signed.
+#[allow(clippy::too_many_arguments)]
+fn sigv4(method: &str, path: &str, query: &str, headers: &[(&str, &str)], body: &str, key_id: &str, secret: &str, region: &str, service: &str) -> String {
+    let mut h = headers.to_vec();
+    h.sort();
+    let amz = h.iter().find(|(k, _)| *k == "x-amz-date").map(|x| x.1).unwrap_or("");
+    let date = amz.get(..8).unwrap_or("");
+    let canon: String = h.iter().map(|(k, v)| format!("{k}:{}\n", v.trim())).collect();
+    let signed = h.iter().map(|(k, _)| *k).collect::<Vec<_>>().join(";");
+    let creq = format!("{method}\n{path}\n{query}\n{canon}\n{signed}\n{}", hex(&sha256(body.as_bytes())));
+    let scope = format!("{date}/{region}/{service}/aws4_request");
+    let sts = format!("AWS4-HMAC-SHA256\n{amz}\n{scope}\n{}", hex(&sha256(creq.as_bytes())));
+    let mut k = hmac(format!("AWS4{secret}").as_bytes(), date.as_bytes());
+    for part in [region, service, "aws4_request"] {
+        k = hmac(&k, part.as_bytes());
+    }
+    format!("AWS4-HMAC-SHA256 Credential={key_id}/{scope}, SignedHeaders={signed}, Signature={}", hex(&hmac(&k, sts.as_bytes())))
+}
+
+fn route53(http: &dyn Http, e: &Entry, rtype: &str, ip: &str, t: u64) -> Result<String> {
+    const HOST: &str = "route53.amazonaws.com";
+    let zone = e.secret.trim().trim_start_matches("/hostedzone/");
+    let path = format!("/2013-04-01/hostedzone/{}/rrset/", enc(zone));
+    let body = format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>"#,
+            r#"<ChangeResourceRecordSetsRequest xmlns="https://route53.amazonaws.com/doc/2013-04-01/"><ChangeBatch><Comment>vsfw</Comment>"#,
+            r#"<Changes><Change><Action>UPSERT</Action><ResourceRecordSet><Name>{}</Name><Type>{}</Type><TTL>60</TTL>"#,
+            r#"<ResourceRecords><ResourceRecord><Value>{}</Value></ResourceRecord></ResourceRecords></ResourceRecordSet></Change></Changes>"#,
+            r#"</ChangeBatch></ChangeResourceRecordSetsRequest>"#
+        ),
+        xml_esc(&e.fqdn()),
+        rtype,
+        xml_esc(ip)
+    );
+    let amz = amz_date(t);
+    let auth = sigv4("POST", &path, "", &[("content-type", "text/xml"), ("host", HOST), ("x-amz-date", &amz)], &body, &e.username, &e.password, "us-east-1", "route53");
+    let r = Req {
+        method: "POST",
+        url: format!("https://{HOST}{path}"),
+        headers: vec![("Content-Type".into(), "text/xml".into()), ("X-Amz-Date".into(), amz), ("Authorization".into(), auth)],
+        body: Some(body),
+    };
+    let (st, body) = http.send(r)?;
+    ok2xx(st, &body, "Route 53")?;
+    Ok(format!("change {}", xml_tag(&body, "Status").unwrap_or("submitted")))
+}
+
+fn azure(http: &dyn Http, e: &Entry, rtype: &str, ip: &str) -> Result<String> {
+    let rid = e.secret.trim().trim_end_matches('/');
+    let sub = rid.strip_prefix("/subscriptions/").and_then(|r| r.split('/').next()).filter(|s| !s.is_empty());
+    let sub = sub.ok_or_else(|| anyhow!("the resource ID must start with /subscriptions/"))?;
+    let tenant = if e.extra.trim().is_empty() {
+        // An unauthenticated request names the subscription's tenant:
+        // WWW-Authenticate: Bearer authorization_uri="https://login.windows.net/<tenant>", ...
+        let h = http.www_auth(format!("https://management.azure.com/subscriptions/{}?api-version=2022-12-01", enc(sub)))?;
+        h.split("authorization_uri=\"")
+            .nth(1)
+            .and_then(|s| s.split('"').next())
+            .and_then(|u| u.trim_end_matches('/').rsplit('/').next())
+            .filter(|t| !t.is_empty())
+            .map(String::from)
+            .ok_or_else(|| anyhow!("Azure: no tenant found for subscription {sub}; enter the tenant ID"))?
+    } else {
+        e.extra.trim().to_string()
+    };
+    let form = format!(
+        "grant_type=client_credentials&client_id={}&client_secret={}&scope={}",
+        enc(&e.username),
+        enc(&e.password),
+        enc("https://management.azure.com/.default")
+    );
+    let r = Req {
+        method: "POST",
+        url: format!("https://login.microsoftonline.com/{}/oauth2/v2.0/token", enc(&tenant)),
+        headers: vec![("Content-Type".into(), "application/x-www-form-urlencoded".into())],
+        body: Some(form),
+    };
+    let (st, body) = http.send(r)?;
+    let Some(token) = parse_json(&body)["access_token"].as_str().map(String::from) else {
+        bail!("Azure sign-in: HTTP {st} {}", api_msg(&body));
+    };
+    let (list, field) = if rtype == "AAAA" { ("AAAARecords", "ipv6Address") } else { ("ARecords", "ipv4Address") };
+    let mut rec = serde_json::Map::new();
+    rec.insert(field.into(), json!(ip));
+    let mut props = serde_json::Map::new();
+    props.insert("TTL".into(), json!(60));
+    props.insert(list.into(), json!([Value::Object(rec)]));
+    let url = format!("https://management.azure.com{rid}/{rtype}/{}?api-version=2018-05-01", enc(rel(&e.host)));
+    let (st, body) = http.send(Req::json("PUT", url, json!({"properties": Value::Object(props)})).with("Authorization", format!("Bearer {token}")))?;
+    ok2xx(st, &body, "Azure DNS")?;
+    Ok("updated".into())
+}
+
+fn dnsimple(http: &dyn Http, e: &Entry, rtype: &str, ip: &str) -> Result<String> {
+    let base = format!("https://api.dnsimple.com/v2/{}/zones/{}/records", enc(&e.username), enc(&e.domain));
+    let name = if e.host == "@" { "" } else { e.host.as_str() };
+    let auth = |r: Req| r.with("Authorization", format!("Bearer {}", e.password));
+    let (st, body) = http.send(auth(Req::get(format!("{base}?name={}&type={rtype}", enc(name)))))?;
+    ok2xx(st, &body, "DNSimple")?;
+    let (st, body) = match parse_json(&body)["data"][0]["id"].as_u64() {
+        Some(id) => http.send(auth(Req::json("PATCH", format!("{base}/{id}"), json!({"content": ip}))))?,
+        None => http.send(auth(Req::json("POST", base.clone(), json!({"name": name, "type": rtype, "content": ip, "ttl": 300}))))?,
+    };
+    ok2xx(st, &body, "DNSimple")?;
+    Ok("updated".into())
+}
+
+fn cloudns(http: &dyn Http, e: &Entry, rtype: &str, ip: &str) -> Result<String> {
+    const API: &str = "https://api.cloudns.net/dns";
+    let who = match e.username.strip_prefix("sub-") {
+        Some(id) => format!("sub-auth-id={}", enc(id)),
+        None => format!("auth-id={}", enc(&e.username)),
+    };
+    let auth = format!("{who}&auth-password={}&domain-name={}", enc(&e.password), enc(&e.domain));
+    let host = if e.host == "@" { "" } else { e.host.as_str() };
+    let check = |st: u16, body: &str| -> Result<Value> {
+        let v = parse_json(body);
+        if v["status"] == "Failed" || !(200..300).contains(&st) {
+            bail!("ClouDNS: {}", api_msg(body));
+        }
+        Ok(v)
+    };
+    let (st, body) = http.send(Req::get(format!("{API}/records.json?{auth}&host={}&type={rtype}", enc(host))))?;
+    let v = check(st, &body)?;
+    let id = v.as_object().and_then(|m| m.iter().find(|(_, r)| r["host"] == host && r["type"] == rtype).map(|(k, _)| k.clone()));
+    let url = match id {
+        Some(id) => format!("{API}/mod-record.json?{auth}&record-id={}&host={}&record={}&ttl=60", enc(&id), enc(host), enc(ip)),
+        None => format!("{API}/add-record.json?{auth}&record-type={rtype}&host={}&record={}&ttl=60", enc(host), enc(ip)),
+    };
+    let (st, body) = http.send(Req::get(url))?;
+    let v = check(st, &body)?;
+    if v["status"] == "Success" { Ok(api_msg(&body)) } else { bail!("ClouDNS: {}", api_msg(&body)) }
+}
+
+fn namecom(http: &dyn Http, e: &Entry, rtype: &str, ip: &str) -> Result<String> {
+    let base = format!("https://api.name.com/v4/domains/{}/records", enc(&e.domain));
+    let host = if e.host == "@" { "" } else { e.host.as_str() };
+    let (st, body) = http.send(Req::get(format!("{base}?perPage=1000")).basic(&e.username, &e.password))?;
+    ok2xx(st, &body, "Name.com")?;
+    let v = parse_json(&body);
+    let id = v["records"].as_array().into_iter().flatten().find(|r| r["host"].as_str().unwrap_or("") == host && r["type"] == rtype).and_then(|r| r["id"].as_u64());
+    let rec = json!({"host": host, "type": rtype, "answer": ip, "ttl": 300});
+    let r = match id {
+        Some(id) => Req::json("PUT", format!("{base}/{id}"), rec),
+        None => Req::json("POST", base.clone(), rec),
+    };
+    let (st, body) = http.send(r.basic(&e.username, &e.password))?;
+    ok2xx(st, &body, "Name.com")?;
+    Ok("updated".into())
+}
+
 // ---------------------------------------------------------------- addresses
 
 fn is_public_v6(a: &std::net::Ipv6Addr) -> bool {
@@ -673,6 +992,11 @@ pub fn run(policy_path: &Path, once: bool) -> Result<()> {
     eprintln!("Dynamic DNS: {} record(s).", st.len());
     loop {
         let t = now();
+        let forced = Path::new(FORCE).symlink_metadata().is_ok();
+        if forced {
+            eprintln!("Dynamic DNS: update requested.");
+            web_cache.clear();
+        }
         let mut addr_of: HashMap<(String, bool), Result<String, String>> = HashMap::new();
         for (i, e) in policy.entries.iter().enumerate() {
             let v6 = e.v6();
@@ -704,7 +1028,9 @@ pub fn run(policy_path: &Path, once: bool) -> Result<()> {
             };
             s.address = ip.clone();
             let due = s.published != ip || t.saturating_sub(s.last_ok) > REFRESH_SECS;
-            if !due || t < next_try[i] {
+            // Update now: every record, except one tried in the last 30 seconds.
+            let force_now = forced && t.saturating_sub(s.last_try) >= 30;
+            if !force_now && (!due || t < next_try[i]) {
                 continue;
             }
             s.last_try = t;
@@ -727,6 +1053,9 @@ pub fn run(policy_path: &Path, once: bool) -> Result<()> {
             }
         }
         write_status(&st);
+        if forced {
+            let _ = std::fs::remove_file(FORCE);
+        }
         if once {
             let failed = st.iter().filter(|s| !s.error.is_empty()).count();
             if failed > 0 {
@@ -734,7 +1063,12 @@ pub fn run(policy_path: &Path, once: bool) -> Result<()> {
             }
             return Ok(());
         }
-        std::thread::sleep(Duration::from_secs(CHECK_SECS));
+        for _ in 0..CHECK_SECS {
+            if Path::new(FORCE).symlink_metadata().is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
     }
 }
 
@@ -763,6 +1097,10 @@ mod tests {
             let auth: Vec<String> = r.headers.iter().filter(|(k, _)| k != "Content-Type").map(|(k, v)| format!("{k}={v}")).collect();
             self.seen.borrow_mut().push(format!("{} {} [{}] {}", r.method, r.url, auth.join(","), r.body.unwrap_or_default()));
             Ok(self.replies.borrow_mut().pop().expect("unexpected request"))
+        }
+        fn www_auth(&self, url: String) -> Result<String> {
+            self.seen.borrow_mut().push(format!("AUTH {url}"));
+            Ok(self.replies.borrow_mut().pop().expect("unexpected request").1)
         }
     }
 
@@ -885,12 +1223,103 @@ mod tests {
     }
 
     #[test]
+    fn aws_signature() {
+        // AWS Signature Version 4 test suite, get-vanilla.
+        let a = sigv4("GET", "/", "", &[("host", "example.amazonaws.com"), ("x-amz-date", "20150830T123600Z")], "", "AKIDEXAMPLE",
+            "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", "us-east-1", "service");
+        assert_eq!(a, "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31");
+        assert_eq!(amz_date(1440938160), "20150830T123600Z");
+        assert_eq!(amz_date(951782400), "20000229T000000Z");
+        let f = Fake::new(&[(200, "<ChangeResourceRecordSetsResponse><ChangeInfo><Status>PENDING</Status></ChangeInfo></ChangeResourceRecordSetsResponse>")]);
+        let mut r = e("route53", "home", "example.com");
+        r.secret = "/hostedzone/Z0123ABC".into();
+        assert_eq!(update(&f, &r, "203.0.113.5").unwrap(), "change PENDING");
+        let s = &f.seen()[0];
+        assert!(s.starts_with("POST https://route53.amazonaws.com/2013-04-01/hostedzone/Z0123ABC/rrset/ "), "{s}");
+        assert!(s.contains("Authorization=AWS4-HMAC-SHA256 Credential=u/") && s.contains("SignedHeaders=content-type;host;x-amz-date"));
+        assert!(s.contains("<Name>home.example.com</Name><Type>A</Type>") && s.contains("<Value>203.0.113.5</Value>"));
+        let f = Fake::new(&[(403, "<ErrorResponse><Error><Code>SignatureDoesNotMatch</Code><Message>The signature does not match</Message></Error></ErrorResponse>")]);
+        assert_eq!(update(&f, &r, "203.0.113.5").unwrap_err().to_string(), "Route 53: HTTP 403 The signature does not match");
+    }
+
+    #[test]
+    fn azure_finds_tenant() {
+        let f = Fake::new(&[
+            (401, r#"Bearer authorization_uri="https://login.windows.net/tenant-1", error="invalid_token""#),
+            (200, r#"{"access_token":"tok"}"#),
+            (201, "{}"),
+        ]);
+        let mut a = e("azure", "home", "example.com");
+        a.secret = "/subscriptions/sub-9/resourceGroups/rg/providers/Microsoft.Network/dnszones/example.com".into();
+        a.record = "AAAA".into();
+        update(&f, &a, "2001:db8::5").unwrap();
+        let s = f.seen();
+        assert_eq!(s[0], "AUTH https://management.azure.com/subscriptions/sub-9?api-version=2022-12-01");
+        assert!(s[1].starts_with("POST https://login.microsoftonline.com/tenant-1/oauth2/v2.0/token [] grant_type=client_credentials&client_id=u&client_secret=p%20w&scope="));
+        assert_eq!(s[2], r#"PUT https://management.azure.com/subscriptions/sub-9/resourceGroups/rg/providers/Microsoft.Network/dnszones/example.com/AAAA/home?api-version=2018-05-01 [Authorization=Bearer tok] {"properties":{"AAAARecords":[{"ipv6Address":"2001:db8::5"}],"TTL":60}}"#);
+        let f = Fake::new(&[(400, r#"{"error":"invalid_client","error_description":"AADSTS7000215: Invalid client secret provided.\r\nTrace ID: x"}"#)]);
+        a.extra = "tenant-2".into();
+        let err = update(&f, &a, "2001:db8::5").unwrap_err().to_string();
+        assert_eq!(err, "Azure sign-in: HTTP 400 AADSTS7000215: Invalid client secret provided.");
+    }
+
+    #[test]
+    fn more_rest_apis() {
+        let f = Fake::new(&[(200, r#"{"data":[]}"#), (201, "{}")]);
+        update(&f, &e("dnsimple", "@", "example.com"), "203.0.113.5").unwrap();
+        assert_eq!(f.seen()[0], "GET https://api.dnsimple.com/v2/u/zones/example.com/records?name=&type=A [Authorization=Bearer p w] ");
+        assert!(f.seen()[1].ends_with(r#"{"content":"203.0.113.5","name":"","ttl":300,"type":"A"}"#));
+        let f = Fake::new(&[(200, r#"{"7":{"id":"7","host":"home","type":"A","record":"1.1.1.1"}}"#), (200, r#"{"status":"Success","statusDescription":"The record was modified successfully."}"#)]);
+        let mut c = e("cloudns", "home", "example.com");
+        c.username = "sub-42".into();
+        assert_eq!(update(&f, &c, "203.0.113.5").unwrap(), "The record was modified successfully.");
+        assert_eq!(f.seen()[1], "GET https://api.cloudns.net/dns/mod-record.json?sub-auth-id=42&auth-password=p%20w&domain-name=example.com&record-id=7&host=home&record=203.0.113.5&ttl=60 [] ");
+        let err = update(&Fake::new(&[(200, r#"{"status":"Failed","statusDescription":"Invalid authentication, incorrect auth-id or auth-password."}"#)]), &c, "1.2.3.4").unwrap_err();
+        assert_eq!(err.to_string(), "ClouDNS: Invalid authentication, incorrect auth-id or auth-password.");
+        let f = Fake::new(&[(200, r#"{"records":[{"id":3,"host":"home","type":"A"}]}"#), (200, "{}")]);
+        update(&f, &e("namecom", "home", "example.com"), "203.0.113.5").unwrap();
+        assert!(f.seen()[1].starts_with("PUT https://api.name.com/v4/domains/example.com/records/3 [Authorization=Basic"));
+        let f = Fake::new(&[(200, r#"{"message":"1 record updated"}"#)]);
+        assert_eq!(update(&f, &e("mythic", "@", "example.com"), "203.0.113.5").unwrap(), "1 record updated");
+        assert!(f.seen()[0].starts_with("PUT https://api.mythic-beasts.com/dns/v2/zones/example.com/records/%40/A "));
+    }
+
+    #[test]
+    fn more_update_urls() {
+        let f = Fake::new(&[(200, r#"{"code":0,"message":"Success"}"#)]);
+        update(&f, &e("dnsexit", "h.example.com", ""), "203.0.113.5").unwrap();
+        assert_eq!(f.seen()[0], "GET https://api.dnsexit.com/dns/ud/?apikey=p%20w&host=h.example.com&ip=203.0.113.5 [] ");
+        assert!(update(&Fake::new(&[(200, r#"{"code":2,"message":"Invalid API Key"}"#)]), &e("dnsexit", "h.example.com", ""), "1.2.3.4").is_err());
+        let mut m = e("dnsmadeeasy", "h.example.com", "");
+        m.extra = "12345".into();
+        let f = Fake::new(&[(200, "success")]);
+        update(&f, &m, "203.0.113.5").unwrap();
+        assert!(f.seen()[0].contains("&id=12345&ip=203.0.113.5"));
+        assert!(update(&Fake::new(&[(200, "error-auth")]), &m, "1.2.3.4").is_err());
+        let f = Fake::new(&[(200, r#"<SUCCESS CODE="200" TEXT="Update succeeded." ZONE="example.com" IP="203.0.113.5">"#)]);
+        assert_eq!(update(&f, &e("zoneedit", "h.example.com", ""), "203.0.113.5").unwrap(), "Update succeeded.");
+        let err = update(&Fake::new(&[(200, r#"<ERROR CODE="708" TEXT="Failed Login: u" ZONE="example.com">"#)]), &e("zoneedit", "h.example.com", ""), "1.2.3.4").unwrap_err();
+        assert_eq!(err.to_string(), "ZoneEdit: Failed Login: u");
+        let mut g = e("glesys", "h.example.com", "");
+        g.extra = "991".into();
+        let f = Fake::new(&[(200, "{}")]);
+        update(&f, &g, "203.0.113.5").unwrap();
+        assert!(f.seen()[0].ends_with(r#"{"data":"203.0.113.5","recordid":991}"#));
+        let f = Fake::new(&[(200, r#"{"status":200,"message":"record updated"}"#)]);
+        update(&f, &e("njalla", "h.example.com", ""), "203.0.113.5").unwrap();
+        assert_eq!(f.seen()[0], "GET https://njal.la/update/?h=h.example.com&k=p%20w&a=203.0.113.5 [] ");
+        let f = Fake::new(&[(200, "good 203.0.113.5")]);
+        update(&f, &e("loopia", "h.example.se", ""), "203.0.113.5").unwrap();
+        assert!(f.seen()[0].starts_with("GET https://dyndns.loopia.se/?hostname=h.example.se&myip="));
+    }
+
+    #[test]
     fn custom_url() {
         let f = Fake::new(&[(200, "Updated ok")]);
         let mut c = e("custom", "home", "example.com");
         c.username.clear();
         c.secret = "https://x.example/up?h=%HOST%.%DOMAIN%&ip=%IP%&k=%PASS%".into();
-        c.match_text = "ok".into();
+        c.extra = "ok".into();
         update(&f, &c, "203.0.113.5").unwrap();
         assert_eq!(f.seen()[0], "GET https://x.example/up?h=home.example.com&ip=203.0.113.5&k=p%20w [] ");
         assert!(update(&Fake::new(&[(200, "nope")]), &c, "203.0.113.5").is_err());

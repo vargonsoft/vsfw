@@ -325,7 +325,7 @@
 			<enable></enable>
 		</dyndns>
 		<dyndns>
-			<type>route53</type>
+			<type>googledomains</type>
 			<host>aws</host>
 			<domainname>example.test</domainname>
 			<password>x</password>

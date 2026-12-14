@@ -6,8 +6,8 @@ vsfw keeps one config file (`/etc/vsfw/config.toml`) and generates the system
 files that implement it: nftables (firewall and NAT), systemd-networkd
 (interfaces, DHCP client, IPv6 prefix delegation), dnsmasq (DNS, DHCP, DHCPv6,
 router advertisements), chrony (NTP) and miniupnpd (UPnP/NAT-PMP). Dynamic
-DNS is built in (28 services, including Namecheap, Cloudflare, Duck DNS,
-No-IP, the dyndns2 protocol and a custom URL).
+DNS is built in (46 services, including Namecheap, Cloudflare, Route 53,
+Azure DNS, Duck DNS, No-IP, the dyndns2 protocol and a custom URL).
 It can import a pfSense `config.xml` and reports anything it can't carry over.
 
 ## Status

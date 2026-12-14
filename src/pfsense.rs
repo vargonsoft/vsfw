@@ -1071,6 +1071,21 @@ fn pf_ddns_type(t: &str) -> Option<(&'static str, bool)> {
         "all-inkl" => "all-inkl",
         "easydns" => "easydns",
         "custom" => "custom",
+        "route53" => "route53",
+        "azure" => "azure",
+        "dnsimple" => "dnsimple",
+        "cloudns" => "cloudns",
+        "name.com" | "namecom" => "namecom",
+        "mythicbeasts" => "mythic",
+        "dnsexit" => "dnsexit",
+        "dnsmadeeasy" => "dnsmadeeasy",
+        "zoneedit" => "zoneedit",
+        "glesys" => "glesys",
+        "loopia" => "loopia",
+        "opendns" => "opendns",
+        "eurodns" => "eurodns",
+        "citynetwork" => "citynetwork",
+        "he-net-tunnelbroker" => "he-tunnel",
         _ => return None,
     };
     Some((id, v6))
@@ -1096,6 +1111,14 @@ fn import_ddns(root: Node, c: &mut Config, n: &mut Notes) {
         }
         // pfSense publishes the external address when the interface's own is private.
         let private_wan = c.iface(&iface).and_then(|i| parse_cidr4(&i.ipv4)).is_some_and(|(ip, _)| ip.is_private());
+        // pfSense keeps the zone ID (Route 53, Azure) in zoneid, and the record ID
+        // (DNS Made Easy, GleSYS) in the host field.
+        let secret = if matches!(provider.as_str(), "route53" | "azure") { text(e, "zoneid") } else { text(e, "updateurl") };
+        let extra = match provider.as_str() {
+            "custom" => text(e, "resultmatch"),
+            "dnsmadeeasy" | "glesys" => text(e, "host"),
+            _ => String::new(),
+        };
         let d = Ddns {
             enabled: has(e, "enable") && mapped.is_some(),
             provider,
@@ -1103,8 +1126,8 @@ fn import_ddns(root: Node, c: &mut Config, n: &mut Notes) {
             domain,
             username: text(e, "username"),
             password: maybe_b64(&text(e, "password")),
-            secret: text(e, "updateurl"),
-            match_text: text(e, "resultmatch"),
+            secret,
+            extra,
             record: if v6 { "AAAA".into() } else { "A".into() },
             interface: iface,
             ip_source: if private_wan { "web".into() } else { "interface".into() },
@@ -1363,7 +1386,7 @@ pub(crate) mod tests {
         assert!(c.ddns[0].enabled);
         assert!(!c.ddns_enabled, "imports leave Dynamic DNS off overall");
         assert_eq!((c.ddns[2].provider.as_str(), c.ddns[2].record.as_str(), c.ddns[2].enabled), ("cloudflare", "AAAA", true));
-        assert_eq!((c.ddns[3].provider.as_str(), c.ddns[3].enabled), ("route53", false), "unsupported types stay disabled");
+        assert_eq!((c.ddns[3].provider.as_str(), c.ddns[3].enabled), ("googledomains", false), "unsupported types stay disabled");
         assert_eq!(pf_ddns_type("easydnsv6"), Some(("easydns", true)));
         assert_eq!(pf_ddns_type("dynv6"), Some(("dynv6", false)));
         assert_eq!(pf_ddns_type("dynv6-v6"), Some(("dynv6", true)));

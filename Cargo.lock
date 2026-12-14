@@ -1160,6 +1160,7 @@ dependencies = [
  "bcrypt",
  "clap",
  "maud",
+ "ring",
  "roxmltree",
  "rustls",
  "serde",

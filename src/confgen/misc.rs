@@ -35,7 +35,7 @@ pub fn ddns_policy(c: &Config) -> String {
             username: d.username.clone(),
             password: d.password.clone(),
             secret: d.secret.clone(),
-            match_text: d.match_text.clone(),
+            extra: d.extra.clone(),
             record: d.record.clone(),
             device: if d.ip_source == "web" { String::new() } else { c.iface(&d.interface).map(|i| i.device.clone()).unwrap_or_default() },
             description: d.description.clone(),
@@ -94,7 +94,7 @@ mod tests {
     #[test]
     fn ddns_policy_lists_enabled_records() {
         let p: crate::ddns::Policy = serde_json::from_str(&ddns_policy(&sample())).unwrap();
-        assert_eq!(p.entries.len(), 3, "the unsupported route53 entry is imported disabled");
+        assert_eq!(p.entries.len(), 3, "the unsupported googledomains entry is imported disabled");
         assert_eq!((p.entries[0].provider.as_str(), p.entries[0].device.as_str()), ("namecheap", "ens18"));
     }
 

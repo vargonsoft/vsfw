@@ -17,9 +17,11 @@ run against a real ISP.
   - legacy BIOS boot (only UEFI now), and testing on real hardware and Proxmox;
   - optional appliance-style updates (A/B root partitions, no apt).
 - **Dynamic DNS (built in).** Only Namecheap has run against the real
-  service; the other 27 are built from their documented APIs and tested
-  against recorded replies. Also: an "Update now" button, more providers
-  (Route 53, Azure, DNSimple, ClouDNS and others pfSense has).
+  service; the other 45 are built from their documented APIs and tested
+  against recorded replies. Not carried over from pfSense: services that
+  have shut down (Google Domains, Yandex, DHS, DyNS, GratisDNS) and those
+  pfSense drives through their web login (Hover, one.com); an RFC 2136
+  (nsupdate) client.
 - **Routing leftovers.** Static routes through a DHCP-assigned gateway
   (pfSense's "WAN_DHCP" routes are skipped on import); choosing the default
   gateway among several WANs.

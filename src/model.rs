@@ -575,8 +575,9 @@ pub struct Ddns {
     pub password: String,
     /// Update URL (custom, other dyndns2 service).
     pub secret: String,
-    /// Custom URL: text the reply must contain.
-    pub match_text: String,
+    /// A further value: success text (custom URL), tenant ID (Azure), record ID.
+    #[serde(alias = "match_text")]
+    pub extra: String,
     /// A (IPv4) or AAAA (IPv6)
     pub record: String,
     /// WAN interface id whose address is published.
@@ -596,7 +597,7 @@ impl Default for Ddns {
             username: String::new(),
             password: String::new(),
             secret: String::new(),
-            match_text: String::new(),
+            extra: String::new(),
             record: "A".into(),
             interface: "wan".into(),
             ip_source: "interface".into(),
@@ -1243,7 +1244,8 @@ pub fn validate_ddns(d: &Ddns) -> Vec<String> {
     if needs_host && d.host.is_empty() {
         e.push("a host is required.".into());
     }
-    if !d.host.is_empty() && d.host != "@" && !is_hostname(&d.host) && !is_domain(&d.host) {
+    // OpenDNS: a network label, which may contain spaces.
+    if !d.host.is_empty() && d.host != "@" && d.provider != "opendns" && !is_hostname(&d.host) && !is_domain(&d.host) {
         e.push("the host must be a name or @.".into());
     }
     if p.zone.is_some() && !is_domain(&d.domain) {
@@ -1259,10 +1261,30 @@ pub fn validate_ddns(d: &Ddns) -> Vec<String> {
     if d.password.is_empty() && !optional_auth {
         e.push(format!("{} is required.", p.pass));
     }
-    if p.secret.is_some() && !(d.secret.starts_with("https://") || d.secret.starts_with("http://")) {
-        e.push("the update URL must start with https://.".into());
+    match p.kind {
+        crate::ddns::Kind::Route53 => {
+            let z = d.secret.trim().trim_start_matches("/hostedzone/");
+            if z.is_empty() || !z.chars().all(|c| c.is_ascii_alphanumeric()) {
+                e.push("the hosted zone ID must be letters and digits (Z0123456789ABC).".into());
+            }
+        }
+        crate::ddns::Kind::Azure => {
+            let r = d.secret.trim();
+            if !r.starts_with("/subscriptions/") || !r.to_lowercase().contains("/dnszones/") || r.contains(['?', '#', ' ']) {
+                e.push("the resource ID must look like /subscriptions/…/providers/Microsoft.Network/dnszones/<zone>.".into());
+            }
+        }
+        _ if p.secret.is_some() && !(d.secret.starts_with("https://") || d.secret.starts_with("http://")) => {
+            e.push("the update URL must start with https://.".into());
+        }
+        _ => {}
     }
-    if [&d.username, &d.password, &d.secret, &d.match_text].iter().any(|s| s.contains('\n') || s.contains('\r')) {
+    if let Some(label) = p.extra.filter(|l| !l.contains("(optional)")) {
+        if d.extra.trim().is_empty() {
+            e.push(format!("{label} is required."));
+        }
+    }
+    if [&d.username, &d.password, &d.secret, &d.extra].iter().any(|s| s.contains('\n') || s.contains('\r')) {
         e.push("values must not contain line breaks.".into());
     }
     e
