@@ -213,6 +213,8 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
             protocol: r.protocol.clone(),
             format: r.format.clone(),
             sources: r.sources.clone(),
+            source_dev: c.iface(&r.source).map(|i| i.device.clone()).unwrap_or_default(),
+            ca_file: r.ca_file.clone(),
         };
         files.push(GenFile {
             path: crate::syslog::POLICY.into(),

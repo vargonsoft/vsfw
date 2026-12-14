@@ -388,7 +388,7 @@
 		<dhcp></dhcp>
 		<vpn></vpn>
 		<format>rfc5424</format>
-		<sourceip></sourceip>
+		<sourceip>lan</sourceip>
 		<ipproto>ipv4</ipproto>
 	</syslog>
 </pfsense>

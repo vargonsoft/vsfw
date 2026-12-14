@@ -74,6 +74,7 @@ fn import_remote_syslog(sl: Node, c: &mut Config, n: &mut Notes) {
     if servers.is_empty() {
         return;
     }
+    let has_sip = c.iface(&text(sl, "sourceip")).is_some();
     let r = &mut c.logging.remote;
     r.servers = servers;
     r.format = if text(sl, "format") == "rfc5424" { "rfc5424" } else { "rfc3164" }.into();
@@ -102,8 +103,13 @@ fn import_remote_syslog(sl: Node, c: &mut Config, n: &mut Notes) {
     if has(sl, "enable") && r.sources.is_empty() {
         n.warn("Logging", "Remote syslog is enabled in pfSense with no log chosen; imported disabled.");
     }
-    if !text(sl, "sourceip").is_empty() {
-        n.skip("Logging", "Remote syslog: the source address setting is not imported; the address of the interface toward the server is used.");
+    let sip = text(sl, "sourceip");
+    if !sip.is_empty() {
+        if has_sip {
+            r.source = sip;
+        } else {
+            n.skip("Logging", format!("Remote syslog: the source address '{sip}' is not an interface here; the address of the interface toward the server is used."));
+        }
     }
     let bad = crate::model::validate_remote_syslog(r);
     if !bad.is_empty() {
@@ -200,6 +206,10 @@ pub fn import(xml: &str, opts: &ImportOptions) -> Result<(Config, Vec<Note>)> {
 
     import_system(root, &mut c, &mut n);
     import_interfaces(root, &mut c, &mut n, opts);
+    // After the interfaces: the source address names one.
+    if let Some(sl) = root.children().find(|x| x.has_tag_name("syslog")) {
+        import_remote_syslog(sl, &mut c, &mut n);
+    }
     import_aliases(root, &mut c, &mut n);
     import_gateways(root, &mut c, &mut n);
     import_ntp(root, &mut c, &mut n);
@@ -241,7 +251,6 @@ fn import_system(root: Node, c: &mut Config, n: &mut Notes) {
     if let Some(sl) = root.children().find(|n| n.has_tag_name("syslog")) {
         c.logging.default_deny = !has(sl, "nologdefaultblock");
         c.logging.protect = !(has(sl, "nologbogons") && has(sl, "nologprivatenets"));
-        import_remote_syslog(sl, c, n);
     }
     // pfSense: "Allow DNS server list to be overridden by DHCP/PPP on WAN".
     c.system.isp_dns = has(sys, "dnsallowoverride");
@@ -1616,6 +1625,7 @@ pub(crate) mod tests {
         assert_eq!(r.servers, ["192.0.2.50", "logs.example.net:5140"]);
         assert_eq!((r.protocol.as_str(), r.format.as_str()), ("udp", "rfc5424"));
         assert_eq!(r.sources, ["firewall", "dhcp"]);
+        assert_eq!(r.source, "lan");
         assert!(notes.iter().any(|n| n.msg.contains("VPN events")));
     }
 

@@ -761,8 +761,12 @@ fn logging_form(c: &Config, errs: &[String]) -> Markup {
                 (check_field("Enable", "remote_enabled", l.remote.enabled, "Send logs to remote syslog servers", ""))
                 (textarea_field("Servers", "remote_servers", &l.remote.servers.join("\n"), 3,
                     "One per line, at most 4: a host name or IP address, with :port when not 514. IPv6 with a port: [2001:db8::5]:514. Every server receives every entry."))
-                (select_field("Protocol", "remote_protocol", &l.remote.protocol, &[("udp", "UDP"), ("tcp", "TCP")],
-                    "UDP: entries are lost when the server cannot be reached. TCP: entries are lost only while the connection is down; messages are framed by octet counting (RFC 6587)."))
+                (select_field("Protocol", "remote_protocol", &l.remote.protocol, &[("udp", "UDP"), ("tcp", "TCP"), ("tls", "TLS (RFC 5425)")],
+                    "UDP: entries are lost when the server cannot be reached. TCP: entries are lost only while the connection is down; messages are framed by octet counting (RFC 6587). TLS: as TCP, encrypted, and the server's certificate is checked; the default port is 6514."))
+                (text_field("CA file", "remote_ca_file", &l.remote.ca_file, "TLS with a private CA only: a PEM file on the firewall with the CA that signed the servers' certificates. Blank: the system's CAs."))
+                @let srcs: Vec<(String, String)> = std::iter::once((String::new(), "Automatic (by the routing table)".to_string())).chain(c.active().map(|i| (i.id.clone(), i.label()))).collect();
+                (select_field("Source address", "remote_source", &l.remote.source, &as_opts(&srcs),
+                    "Entries are sent from this interface's address, e.g. the LAN address to reach a server through a VPN."))
                 (select_field("Format", "remote_format", &l.remote.format, &[("rfc3164", "BSD (RFC 3164)"), ("rfc5424", "syslog (RFC 5424)")],
                     "RFC 5424 carries the year, microseconds and the time zone."))
                 div.form-row {
@@ -811,6 +815,8 @@ pub async fn logging_save(State(st): State<S>, Extension(s): Extension<Sess>, Fo
                 protocol: fget(&f, "remote_protocol").to_string(),
                 format: fget(&f, "remote_format").to_string(),
                 sources: crate::logs::SOURCES.iter().filter(|s| fon(&f, &format!("remote_src_{}", s.id))).map(|s| s.id.to_string()).collect(),
+                source: fget(&f, "remote_source").to_string(),
+                ca_file: fget(&f, "remote_ca_file").to_string(),
             };
             e.extend(validate_remote_syslog(&remote));
             if !e.is_empty() {

@@ -1,6 +1,6 @@
 //! Remote syslog (`vsfw syslog-forward`, run as vsfw-syslog.service): follows
 //! the system journal and sends the chosen logs to remote syslog servers, as
-//! RFC 3164 (BSD) or RFC 5424 messages over UDP or TCP.
+//! RFC 3164 (BSD) or RFC 5424 messages over UDP, TCP or TLS (RFC 5425).
 //!
 //! The logs are chosen by the categories of Status > Logs (crate::logs::SOURCES);
 //! "system" sends everything. The journal position is saved, so a restart
@@ -26,32 +26,47 @@ pub struct Policy {
     pub hostname: String,
     /// host, host:port, [IPv6]:port or an IPv6 address; port 514 when not given.
     pub servers: Vec<String>,
-    /// "udp" or "tcp".
+    /// "udp", "tcp" or "tls".
     pub protocol: String,
     /// "rfc3164" or "rfc5424".
     pub format: String,
     /// Log source ids (crate::logs::SOURCES).
     pub sources: Vec<String>,
+    /// Device whose address entries are sent from; "" = chosen by the routing table.
+    pub source_dev: String,
+    /// TLS: a PEM file with the CA of the servers; "" = the system's CAs.
+    pub ca_file: String,
+}
+
+/// The port when a server gives none: 6514 for TLS (RFC 5425), else 514.
+pub fn default_port(protocol: &str) -> u16 {
+    if protocol == "tls" { 6514 } else { 514 }
+}
+
+/// Split a server into host and port (514 when not given).
+#[cfg(test)]
+fn host_port(s: &str) -> Option<(String, u16)> {
+    host_port_or(s, 514)
 }
 
 /// Split a server into host and port.
-pub fn host_port(s: &str) -> Option<(String, u16)> {
+pub fn host_port_or(s: &str, default: u16) -> Option<(String, u16)> {
     let s = s.trim();
     if let Some(rest) = s.strip_prefix('[') {
         let (h, p) = rest.split_once(']')?;
         let port = match p.strip_prefix(':') {
             Some(p) => p.parse().ok().filter(|p| *p > 0)?,
-            None if p.is_empty() => 514,
+            None if p.is_empty() => default,
             None => return None,
         };
         return h.parse::<std::net::Ipv6Addr>().ok().map(|_| (h.to_string(), port));
     }
     if s.matches(':').count() > 1 {
-        return s.parse::<std::net::Ipv6Addr>().ok().map(|_| (s.to_string(), 514));
+        return s.parse::<std::net::Ipv6Addr>().ok().map(|_| (s.to_string(), default));
     }
     let (h, port) = match s.split_once(':') {
         Some((h, p)) => (h, p.parse().ok().filter(|p| *p > 0)?),
-        None => (s, 514),
+        None => (s, default),
     };
     if h.is_empty() || !h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_') {
         return None;
@@ -203,23 +218,46 @@ struct Dest {
     name: String,
     host: String,
     port: u16,
-    tcp: bool,
+    /// "udp", "tcp" or "tls"
+    proto: String,
+    source_dev: String,
+    ca_file: String,
     udp: Option<(UdpSocket, SocketAddr)>,
-    stream: Option<TcpStream>,
+    stream: Option<Box<dyn Write>>,
     retry_at: Instant,
     failing: bool,
 }
 
 impl Dest {
     fn connect(&mut self) -> Result<()> {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
         let addr = (self.host.as_str(), self.port).to_socket_addrs()?.next().context("no address")?;
-        if self.tcp {
-            let s = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
-            s.set_write_timeout(Some(Duration::from_secs(5)))?;
-            self.stream = Some(s);
+        let from = match self.source_dev.as_str() {
+            "" if addr.is_ipv6() => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+            "" => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            dev => crate::ddns::source_for(dev, &addr)?,
+        };
+        if self.proto == "udp" {
+            self.udp = Some((UdpSocket::bind(SocketAddr::new(from, 0))?, addr));
+            return Ok(());
+        }
+        let s = socket2::Socket::new(socket2::Domain::for_address(addr), socket2::Type::STREAM, None)?;
+        s.bind(&SocketAddr::new(from, 0).into())?;
+        s.connect_timeout(&addr.into(), Duration::from_secs(5))?;
+        let s: TcpStream = s.into();
+        s.set_write_timeout(Some(Duration::from_secs(5)))?;
+        s.set_read_timeout(Some(Duration::from_secs(5)))?;
+        if self.proto == "tls" {
+            let name = rustls::pki_types::ServerName::try_from(self.host.clone()).map_err(|e| anyhow::anyhow!("{}: {e}", self.host))?;
+            let mut conn = rustls::ClientConnection::new(crate::notify::tls_config(&self.ca_file)?, name)?;
+            let mut s = s;
+            // Finish the handshake now, so a certificate problem shows here.
+            while conn.is_handshaking() {
+                conn.complete_io(&mut s)?;
+            }
+            self.stream = Some(Box::new(rustls::StreamOwned::new(conn, s)));
         } else {
-            let bind: SocketAddr = if addr.is_ipv6() { "[::]:0".parse()? } else { "0.0.0.0:0".parse()? };
-            self.udp = Some((UdpSocket::bind(bind)?, addr));
+            self.stream = Some(Box::new(s));
         }
         Ok(())
     }
@@ -237,8 +275,8 @@ impl Dest {
         let r = if let Some((sock, addr)) = &self.udp {
             sock.send_to(msg.as_bytes(), *addr).map(|_| ())
         } else if let Some(s) = &mut self.stream {
-            // RFC 6587 octet counting: the length, a space, the message.
-            s.write_all(format!("{} {msg}", msg.len()).as_bytes())
+            // RFC 6587 / RFC 5425 octet counting: the length, a space, the message.
+            s.write_all(format!("{} {msg}", msg.len()).as_bytes()).and_then(|()| s.flush())
         } else {
             Ok(())
         };
@@ -283,16 +321,28 @@ pub fn run(policy: &std::path::Path) -> Result<()> {
         .servers
         .iter()
         .filter_map(|s| {
-            let (host, port) = host_port(s)?;
-            Some(Dest { name: s.clone(), host, port, tcp: p.protocol == "tcp", udp: None, stream: None, retry_at: Instant::now(), failing: false })
+            let (host, port) = host_port_or(s, default_port(&p.protocol))?;
+            Some(Dest {
+                name: s.clone(),
+                host,
+                port,
+                proto: p.protocol.clone(),
+                source_dev: p.source_dev.clone(),
+                ca_file: p.ca_file.clone(),
+                udp: None,
+                stream: None,
+                retry_at: Instant::now(),
+                failing: false,
+            })
         })
         .collect();
     anyhow::ensure!(!dests.is_empty(), "no remote servers");
     eprintln!(
-        "Sending {} to {} over {} ({}).",
+        "Sending {} to {} over {}{} ({}).",
         p.sources.join(", "),
         p.servers.join(", "),
         p.protocol.to_uppercase(),
+        if p.source_dev.is_empty() { String::new() } else { format!(" from {}", p.source_dev) },
         if p.format == "rfc5424" { "RFC 5424" } else { "RFC 3164" }
     );
     follow(CURSOR, |e| {
@@ -353,6 +403,8 @@ mod tests {
         assert_eq!(host_port("bad host"), None);
         assert_eq!(host_port("h:0"), None);
         assert_eq!(host_port("[::1]x"), None);
+        assert_eq!(host_port_or("logs.example.com", default_port("tls")), Some(("logs.example.com".into(), 6514)));
+        assert_eq!(host_port_or("[2001:db8::1]", 6514), Some(("2001:db8::1".into(), 6514)));
     }
 
     #[test]

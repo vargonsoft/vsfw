@@ -250,7 +250,7 @@ impl<S: Read + Write> Smtp<S> {
     }
 }
 
-fn tls_config(ca_file: &str) -> Result<std::sync::Arc<rustls::ClientConfig>> {
+pub(crate) fn tls_config(ca_file: &str) -> Result<std::sync::Arc<rustls::ClientConfig>> {
     use rustls::pki_types::{CertificateDer, pem::PemObject};
     let file = if ca_file.is_empty() { "/etc/ssl/certs/ca-certificates.crt" } else { ca_file };
     let mut roots = rustls::RootCertStore::empty();

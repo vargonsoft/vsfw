@@ -327,17 +327,21 @@ pub struct RemoteSyslog {
     pub enabled: bool,
     /// host, host:port, [IPv6]:port; port 514 when not given.
     pub servers: Vec<String>,
-    /// "udp" or "tcp".
+    /// "udp", "tcp" or "tls".
     pub protocol: String,
     /// "rfc3164" (BSD) or "rfc5424".
     pub format: String,
     /// Log source ids of Status > Logs; "system" is everything.
     pub sources: Vec<String>,
+    /// Interface id whose address entries are sent from; "" = by the routing table.
+    pub source: String,
+    /// TLS: a PEM file with the servers' CA; "" = the system's CAs.
+    pub ca_file: String,
 }
 
 impl Default for RemoteSyslog {
     fn default() -> Self {
-        RemoteSyslog { enabled: false, servers: vec![], protocol: "udp".into(), format: "rfc3164".into(), sources: vec!["system".into()] }
+        RemoteSyslog { enabled: false, servers: vec![], protocol: "udp".into(), format: "rfc3164".into(), sources: vec!["system".into()], source: String::new(), ca_file: String::new() }
     }
 }
 
@@ -353,12 +357,24 @@ pub fn validate_remote_syslog(r: &RemoteSyslog) -> Vec<String> {
         e.push("At most 4 remote servers.".into());
     }
     for s in &r.servers {
-        if crate::syslog::host_port(s).is_none() {
+        if crate::syslog::host_port_or(s, crate::syslog::default_port(&r.protocol)).is_none() {
             e.push(format!("'{s}' is not a host name or IP address with an optional port."));
         }
     }
-    if !["udp", "tcp"].contains(&r.protocol.as_str()) {
+    if !["udp", "tcp", "tls"].contains(&r.protocol.as_str()) {
         e.push(format!("Unknown protocol '{}'.", r.protocol));
+    }
+    if r.protocol == "tls" {
+        for s in &r.servers {
+            if let Some((h, _)) = crate::syslog::host_port_or(s, 6514)
+                && rustls::pki_types::ServerName::try_from(h.as_str()).is_err()
+            {
+                e.push(format!("'{s}' cannot be checked against a certificate."));
+            }
+        }
+    }
+    if !r.ca_file.is_empty() && !r.ca_file.starts_with('/') {
+        e.push("The CA file must be an absolute path.".into());
     }
     if !["rfc3164", "rfc5424"].contains(&r.format.as_str()) {
         e.push(format!("Unknown message format '{}'.", r.format));
@@ -1871,6 +1887,10 @@ pub fn validate(c: &Config) -> Vec<String> {
     }
     for m in validate_remote_syslog(&c.logging.remote) {
         e.push(format!("Remote syslog: {m}"));
+    }
+    let rs = &c.logging.remote;
+    if rs.enabled && !rs.source.is_empty() && c.iface(&rs.source).is_none_or(|i| !i.enabled) {
+        e.push(format!("Remote syslog: the source interface '{}' does not exist or is disabled.", rs.source));
     }
     let gm = &c.gateway_monitor;
     if gm.latency_high == 0 || gm.latency_high >= gm.latency_down {

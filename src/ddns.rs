@@ -1272,7 +1272,7 @@ fn any_addr(json_text: &str, v6: bool) -> Option<std::net::IpAddr> {
 }
 
 /// The address to send from, on `dev`, in the family of `to`.
-fn source_for(dev: &str, to: &std::net::SocketAddr) -> Result<std::net::IpAddr> {
+pub(crate) fn source_for(dev: &str, to: &std::net::SocketAddr) -> Result<std::net::IpAddr> {
     let fam = if to.is_ipv6() { "-6" } else { "-4" };
     let o = std::process::Command::new("ip").args(["-j", fam, "addr", "show", "dev", dev]).output()?;
     any_addr(&String::from_utf8_lossy(&o.stdout), to.is_ipv6())
