@@ -365,12 +365,142 @@ pub struct Management {
     pub wan_allow_from: Vec<String>,
     /// Web interface sessions end after this many minutes without a request.
     pub session_minutes: u32,
+    /// The web interface's TLS certificate.
+    pub certificate: Certificate,
 }
 
 impl Default for Management {
     fn default() -> Self {
-        Management { ssh: true, webui_port: 443, wan_allow_from: vec![], session_minutes: 240 }
+        Management { ssh: true, webui_port: 443, wan_allow_from: vec![], session_minutes: 240, certificate: Certificate::default() }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Certificate {
+    /// self (generated, self-signed) | upload | acme
+    pub source: String,
+    pub acme: Acme,
+}
+
+impl Default for Certificate {
+    fn default() -> Self {
+        Certificate { source: "self".into(), acme: Acme::default() }
+    }
+}
+
+/// A certificate from an ACME CA (Let's Encrypt, or a private one such as step-ca).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Acme {
+    /// DNS names; the first is the subject. "*.example.com" needs a DNS challenge.
+    pub names: Vec<String>,
+    /// Contact address for expiry notices (optional).
+    pub email: String,
+    /// letsencrypt | letsencrypt-staging | a directory URL
+    pub server: String,
+    /// PEM file with the CA certificate of a private ACME server's HTTPS ("" = public CAs).
+    pub ca_file: String,
+    /// http (HTTP-01 on port 80 of the WAN) | rfc2136 | cloudflare (DNS-01)
+    pub challenge: String,
+    /// RFC 2136: server[:port], key name, algorithm, base64 secret, zone ("" = found).
+    pub dns_server: String,
+    pub key_name: String,
+    pub key_algorithm: String,
+    pub key_secret: String,
+    pub zone: String,
+    /// Cloudflare: an API token with Zone.DNS edit permission.
+    pub api_token: String,
+    /// Seconds to wait after publishing the DNS record, for secondaries to have it.
+    pub dns_wait: u32,
+}
+
+impl Default for Acme {
+    fn default() -> Self {
+        Acme {
+            names: vec![],
+            email: String::new(),
+            server: "letsencrypt".into(),
+            ca_file: String::new(),
+            challenge: "http".into(),
+            dns_server: String::new(),
+            key_name: String::new(),
+            key_algorithm: "hmac-sha256".into(),
+            key_secret: String::new(),
+            zone: String::new(),
+            api_token: String::new(),
+            dns_wait: 30,
+        }
+    }
+}
+
+/// Whether a port spec ("80", "8000-8100", a port alias, several separated by spaces or
+/// commas) includes `port`.
+pub fn port_spec_has(c: &Config, spec: &str, port: u16, depth: u8) -> bool {
+    spec.split([' ', ',']).filter(|t| !t.is_empty()).any(|t| {
+        if let Some(a) = c.alias(t).filter(|a| a.kind == "port") {
+            return depth < 4 && a.entries.iter().any(|e| port_spec_has(c, e, port, depth + 1));
+        }
+        let (lo, hi) = t.split_once(['-', ':']).unwrap_or((t, t));
+        matches!((lo.parse::<u16>(), hi.parse::<u16>()), (Ok(l), Ok(h)) if (l..=h).contains(&port))
+    })
+}
+
+pub fn validate_certificate(c: &Config) -> Vec<String> {
+    let cert = &c.management.certificate;
+    let mut e = vec![];
+    if !["self", "upload", "acme"].contains(&cert.source.as_str()) {
+        e.push(format!("Certificate: unknown source '{}'.", cert.source));
+    }
+    if cert.source != "acme" {
+        return e;
+    }
+    let a = &cert.acme;
+    if a.names.is_empty() {
+        e.push("Certificate: enter at least one DNS name.".into());
+    }
+    for n in &a.names {
+        let base = n.strip_prefix("*.").unwrap_or(n);
+        if !is_domain(base) || !base.contains('.') {
+            e.push(format!("Certificate: '{n}' is not a DNS name."));
+        } else if n.starts_with("*.") && a.challenge == "http" {
+            e.push(format!("Certificate: the wildcard name '{n}' needs a DNS challenge (RFC 2136 or Cloudflare)."));
+        }
+    }
+    if !a.email.is_empty() && (!a.email.contains('@') || a.email.contains(char::is_whitespace)) {
+        e.push(format!("Certificate: '{}' is not an email address.", a.email));
+    }
+    if !["letsencrypt", "letsencrypt-staging"].contains(&a.server.as_str()) && !a.server.starts_with("https://") {
+        e.push("Certificate: the ACME server must be Let's Encrypt or an https:// directory URL.".into());
+    }
+    match a.challenge.as_str() {
+        "http" => {
+            if c.nat.port_forwards.iter().any(|p| p.enabled && c.iface(&p.interface).is_some_and(|i| i.is_wan()) && p.protocol.contains("tcp") && port_spec_has(c, &p.dest_port, 80, 0)) {
+                e.push("Certificate: a port forward uses TCP port 80 on the WAN, which HTTP-01 validation needs; use a DNS challenge.".into());
+            }
+        }
+        "rfc2136" => {
+            if crate::ddns::server_addr(&a.dns_server).is_none() {
+                e.push("Certificate: enter the DNS server for RFC 2136 updates.".into());
+            }
+            if a.key_name.is_empty() || crate::ddns::tsig_secret(&a.key_secret).is_none() {
+                e.push("Certificate: enter the TSIG key name and its base64 secret.".into());
+            }
+            if !crate::ddns::TSIG_ALGORITHMS.contains(&a.key_algorithm.as_str()) {
+                e.push(format!("Certificate: unknown key algorithm '{}'.", a.key_algorithm));
+            }
+        }
+        "cloudflare" => {
+            if a.api_token.trim().is_empty() {
+                e.push("Certificate: enter the Cloudflare API token.".into());
+            }
+        }
+        x => e.push(format!("Certificate: unknown challenge '{x}'.")),
+    }
+    if a.dns_wait > 600 {
+        e.push("Certificate: the DNS wait must be at most 600 seconds.".into());
+    }
+    e
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1673,6 +1803,7 @@ pub fn validate(c: &Config) -> Vec<String> {
             }
         }
     }
+    e.extend(validate_certificate(c));
     for q in &c.sqm {
         e.extend(validate_sqm(c, q));
     }

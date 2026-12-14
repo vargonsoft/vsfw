@@ -1,3 +1,4 @@
+mod acme;
 mod apply;
 mod confgen;
 mod ddns;

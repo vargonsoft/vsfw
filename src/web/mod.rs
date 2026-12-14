@@ -3,6 +3,7 @@
 mod firewall;
 mod pages;
 mod services;
+mod cert;
 mod shaper;
 mod backup;
 mod diag;
@@ -72,6 +73,10 @@ pub struct AppState {
     traffic: Mutex<crate::traffic::Traffic>,
     /// The last two-factor time step used by each user (a code works once).
     totp_last: Mutex<HashMap<String, u64>>,
+    /// The HTTPS server's certificate, replaced in place (System > Certificate).
+    tls: std::sync::OnceLock<axum_server::tls_rustls::RustlsConfig>,
+    /// One ACME request at a time.
+    acme_lock: tokio::sync::Mutex<()>,
 }
 
 pub type S = Arc<AppState>;
@@ -95,6 +100,60 @@ pub struct Sess {
 }
 
 impl AppState {
+    /// The certificate in use: the configured source's files when present, else the
+    /// self-signed one. Returns (source, (cert, key)).
+    pub fn tls_files(&self, c: &Config) -> (&'static str, (PathBuf, PathBuf)) {
+        let src = match c.management.certificate.source.as_str() {
+            "upload" => "upload",
+            "acme" => "acme",
+            _ => "self",
+        };
+        let (cert, key) = crate::acme::files(&self.state_dir, src);
+        if src != "self" && cert.exists() && key.exists() {
+            return (src, (cert, key));
+        }
+        ("self", crate::acme::files(&self.state_dir, "self"))
+    }
+
+    /// Serve the certificate the configuration names (no restart needed).
+    pub async fn reload_tls(&self) {
+        let c = self.config().await;
+        let (src, (cert, key)) = self.tls_files(&c);
+        if let Some(tls) = self.tls.get() {
+            if let Err(e) = tls.reload_from_pem_file(&cert, &key).await {
+                eprintln!("Loading the {src} certificate failed: {e}");
+            }
+        }
+    }
+
+    /// Request an ACME certificate when one is due (or `force`), then serve it.
+    pub async fn renew(&self, force: bool) -> anyhow::Result<()> {
+        let _g = self.acme_lock.lock().await;
+        let c = self.config().await;
+        if c.management.certificate.source != "acme" {
+            return Ok(());
+        }
+        let a = c.management.certificate.acme.clone();
+        let state = self.state_dir.clone();
+        let r = tokio::task::spawn_blocking(move || if force || crate::acme::due(&state, &a) { crate::acme::issue(&state, &a).map(|_| true) } else { Ok(false) })
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        if r? {
+            self.reload_tls().await;
+        }
+        Ok(())
+    }
+
+    /// Start an ACME request in the background.
+    pub fn renew_soon(self: &Arc<Self>) {
+        let st = self.clone();
+        tokio::spawn(async move {
+            if let Err(e) = st.renew(false).await {
+                eprintln!("ACME: {e:#}");
+            }
+        });
+    }
+
     pub async fn config(&self) -> Config {
         self.cfg.read().await.clone()
     }
@@ -479,6 +538,9 @@ fn router(st: S) -> Router {
         .route("/status/routes", get(routing::status_routes))
         .route("/status/leases", get(leases::view))
         .route("/login/code", get(login_code_get).post(login_code_post))
+        .route("/system/certificate", get(cert::view).post(cert::save))
+        .route("/system/certificate/upload", post(cert::upload))
+        .route("/system/certificate/acme", post(cert::acme_now))
         .route("/system/users", get(users::list))
         .route("/system/users/settings", post(users::settings))
         .route("/system/users/new", get(users::new_form).post(users::save_new))
@@ -616,6 +678,8 @@ pub async fn serve(cfg_path: PathBuf, state_dir: PathBuf, listen: Option<String>
         scheme: if dev_http { "http" } else { "https" },
         traffic: Mutex::new(crate::traffic::Traffic::load(&state_dir_for_traffic)),
         totp_last: Mutex::new(HashMap::new()),
+        tls: std::sync::OnceLock::new(),
+        acme_lock: tokio::sync::Mutex::new(()),
     });
     // Sample the interface counters; keep the day and month history on disk every 5 minutes.
     {
@@ -651,12 +715,34 @@ pub async fn serve(cfg_path: PathBuf, state_dir: PathBuf, listen: Option<String>
         axum::serve(listener, router(st).into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
         return Ok(());
     }
-    let (cert, key) = ensure_cert(&st.state_dir.join("tls"), &hostname)?;
+    ensure_cert(&st.state_dir.join("tls"), &hostname)?;
     // ring keeps the binary small and needs no C toolchain; rustls marks it deprecated
     // only because it lacks post-quantum key exchange.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key).await?;
+    let (src, (cert, key)) = st.tls_files(&st.config().await);
+    let tls = match axum_server::tls_rustls::RustlsConfig::from_pem_file(&cert, &key).await {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("The {src} certificate cannot be used ({e}); serving the self-signed one.");
+            let (c, k) = crate::acme::files(&st.state_dir, "self");
+            axum_server::tls_rustls::RustlsConfig::from_pem_file(c, k).await?
+        }
+    };
+    let _ = st.tls.set(tls.clone());
+    // ACME renewal: shortly after start, then every 6 hours.
+    {
+        let st = st.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+            loop {
+                if let Err(e) = st.renew(false).await {
+                    eprintln!("ACME: {e:#}");
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
+            }
+        });
+    }
     eprintln!("vsfw web UI on https://{sock}");
     axum_server::bind_rustls(sock, tls).serve(router(st).into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
     Ok(())

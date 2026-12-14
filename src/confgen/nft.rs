@@ -337,6 +337,10 @@ pub fn generate(c: &Config) -> String {
             if i.ipv6 == "dhcp6" {
                 l!("\t\tip6 saddr fe80::/10 udp sport 547 udp dport 546 accept comment \"DHCPv6 client\"");
             }
+            let cert = &c.management.certificate;
+            if cert.source == "acme" && cert.acme.challenge == "http" {
+                l!("\t\ttcp dport 80 accept comment \"ACME HTTP-01 validation (answered only while a certificate is requested)\"");
+            }
             if !mgmt4.is_empty() {
                 l!("\t\tip saddr @mgmt_v4 tcp dport {ports} accept comment \"Management access from WAN\"");
             }

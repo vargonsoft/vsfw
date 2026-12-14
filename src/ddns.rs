@@ -1393,6 +1393,41 @@ fn rfc2136(e: &Entry, rtype: &str, ip: &str, t: u64) -> Result<String> {
     }
 }
 
+/// Add (or delete) one TXT record by RFC 2136 with a TSIG key, as for an ACME DNS-01 challenge.
+/// `server` "host[:port]", `zone` "" = found from the server's SOA.
+#[allow(clippy::too_many_arguments)]
+pub fn rfc2136_txt(server: &str, key_name: &str, alg: &str, secret: &str, zone: &str, name: &str, value: &str, add: bool) -> Result<()> {
+    let server = server_addr(server).ok_or_else(|| anyhow!("invalid server '{server}'"))?;
+    let key = tsig_secret(secret).ok_or_else(|| anyhow!("the key secret is not base64"))?;
+    let alg = if alg.is_empty() { "hmac-sha256" } else { alg };
+    let name = name.trim_end_matches('.');
+    let zone = match zone.trim().trim_end_matches('.') {
+        "" => find_zone(&server, name)?,
+        z => z.to_string(),
+    };
+    let t = now();
+    let id = (t as u16) ^ (std::process::id() as u16) ^ 0x7a7a;
+    let mut m = header(id, 5 << 11, [1, 0, 1, 0]);
+    put_name(&mut m, &zone)?;
+    m.extend(6u16.to_be_bytes());
+    m.extend(1u16.to_be_bytes());
+    put_name(&mut m, name)?;
+    m.extend(16u16.to_be_bytes()); // TXT
+    // Add: class IN with a TTL; delete one record: class NONE, TTL 0 (RFC 2136 2.5.4).
+    m.extend(if add { 1u16 } else { 254u16 }.to_be_bytes());
+    m.extend(if add { 60u32 } else { 0 }.to_be_bytes());
+    anyhow::ensure!(value.len() < 256, "TXT value too long");
+    m.extend(((value.len() + 1) as u16).to_be_bytes());
+    m.push(value.len() as u8);
+    m.extend_from_slice(value.as_bytes());
+    let mac = tsig_sign(&mut m, key_name, alg, &key, t)?;
+    let r = exchange(&server, &m)?;
+    if r[3] & 0x0f != 0 {
+        bail!("{}: {}", server.0, rcode_msg(&r));
+    }
+    tsig_verify(&r, &mac, key_name, alg, &key, now()).map_err(|x| anyhow!("{}: {x}", server.0))
+}
+
 // ---------------------------------------------------------------- addresses
 
 fn is_public_v6(a: &std::net::Ipv6Addr) -> bool {

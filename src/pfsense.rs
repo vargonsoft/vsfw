@@ -299,7 +299,7 @@ fn import_system(root: Node, c: &mut Config, n: &mut Notes) {
         n.skip("System", "FreeBSD NIC offload settings do not apply to Linux; not imported.");
     }
     if child(root, "cert").is_some() {
-        n.skip("System", "Certificates are not imported. The web interface generates its own self-signed certificate.");
+        n.skip("System", "Certificates are not imported. The web interface uses a self-signed certificate; upload one or request one by ACME in System > Certificate.");
     }
     if child(root, "sshdata").is_some() {
         n.warn("System", "SSH host keys are not imported. SSH clients will report a changed host key.");
