@@ -15,7 +15,11 @@ It can import a pfSense `config.xml` and reports anything it can't carry over.
 
 - Working: importer, generators, web UI; any number of WAN/LAN interfaces,
   VLANs, and host/network/port aliases; live apply with automatic rollback;
-  firewall, service and login logs.
+  firewall, service and login logs, and remote syslog (UDP or TCP, RFC 3164
+  or 5424); traffic graphs (last hour, day and 30 days); Status > Services
+  (start, stop, restart); Diagnostics: ARP and NDP tables, ping, traceroute,
+  DNS lookup, TCP port test, packet capture (pcap download) and the connection
+  states (view, reset).
 - Not yet: see [TODO.md](TODO.md).
 
 ## Install

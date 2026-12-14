@@ -365,4 +365,17 @@
 			</config>
 		</miniupnpd>
 	</installedpackages>
+	<syslog>
+		<filterdescriptions>1</filterdescriptions>
+		<enable></enable>
+		<remoteserver>192.0.2.50</remoteserver>
+		<remoteserver2>logs.example.net:5140</remoteserver2>
+		<remoteserver3></remoteserver3>
+		<filter></filter>
+		<dhcp></dhcp>
+		<vpn></vpn>
+		<format>rfc5424</format>
+		<sourceip></sourceip>
+		<ipproto>ipv4</ipproto>
+	</syslog>
 </pfsense>

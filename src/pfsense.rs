@@ -68,6 +68,50 @@ impl Notes {
     }
 }
 
+/// pfSense Status > System Logs > Settings > Remote Logging.
+fn import_remote_syslog(sl: Node, c: &mut Config, n: &mut Notes) {
+    let servers: Vec<String> = ["remoteserver", "remoteserver2", "remoteserver3"].iter().map(|k| text(sl, k)).filter(|s| !s.is_empty()).collect();
+    if servers.is_empty() {
+        return;
+    }
+    let r = &mut c.logging.remote;
+    r.servers = servers;
+    r.format = if text(sl, "format") == "rfc5424" { "rfc5424" } else { "rfc3164" }.into();
+    r.protocol = "udp".into();
+    let mut src: Vec<&str> = vec![];
+    if has(sl, "logall") {
+        src.push("system");
+    } else {
+        // pfSense's categories and the closest vsfw logs.
+        for (k, id) in [("filter", "firewall"), ("dhcp", "dhcp"), ("resolver", "dhcp"), ("auth", "auth"), ("portalauth", "auth"), ("dpinger", "network"), ("routing", "network"), ("ppp", "network"), ("system", "services")] {
+            if has(sl, k) && !src.contains(&id) {
+                src.push(id);
+            }
+        }
+        for (k, what) in [("vpn", "VPN"), ("hostapd", "wireless"), ("ntpd", "NTP")] {
+            if has(sl, k) {
+                n.skip("Logging", format!("Remote syslog: {what} events have no log of their own here; choose System to send every entry."));
+            }
+        }
+        if has(sl, "system") {
+            n.info("Logging", "Remote syslog: pfSense's System events are sent as the Services log (starts, stops and failures of the firewall's services).");
+        }
+    }
+    r.sources = src.iter().map(|s| s.to_string()).collect();
+    r.enabled = has(sl, "enable") && !r.sources.is_empty();
+    if has(sl, "enable") && r.sources.is_empty() {
+        n.warn("Logging", "Remote syslog is enabled in pfSense with no log chosen; imported disabled.");
+    }
+    if !text(sl, "sourceip").is_empty() {
+        n.skip("Logging", "Remote syslog: the source address setting is not imported; the address of the interface toward the server is used.");
+    }
+    let bad = crate::model::validate_remote_syslog(r);
+    if !bad.is_empty() {
+        n.warn("Logging", format!("Remote syslog imported disabled: {}", bad.join(" ")));
+        r.enabled = false;
+    }
+}
+
 // ---------- XML helpers ----------
 
 fn child<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
@@ -193,6 +237,7 @@ fn import_system(root: Node, c: &mut Config, n: &mut Notes) {
     if let Some(sl) = root.children().find(|n| n.has_tag_name("syslog")) {
         c.logging.default_deny = !has(sl, "nologdefaultblock");
         c.logging.protect = !(has(sl, "nologbogons") && has(sl, "nologprivatenets"));
+        import_remote_syslog(sl, c, n);
     }
     // pfSense: "Allow DNS server list to be overridden by DHCP/PPP on WAN".
     c.system.isp_dns = has(sys, "dnsallowoverride");
@@ -1457,6 +1502,17 @@ pub(crate) mod tests {
         assert!(r[0].enabled && validate_ddns(r[0]).is_empty(), "{:?}", validate_ddns(r[0]));
         assert_eq!(pf_ddns_type("dynv6"), Some(("dynv6", false)));
         assert_eq!(pf_ddns_type("dynv6-v6"), Some(("dynv6", true)));
+    }
+
+    #[test]
+    fn remote_syslog() {
+        let (c, notes) = run();
+        let r = &c.logging.remote;
+        assert!(r.enabled);
+        assert_eq!(r.servers, ["192.0.2.50", "logs.example.net:5140"]);
+        assert_eq!((r.protocol.as_str(), r.format.as_str()), ("udp", "rfc5424"));
+        assert_eq!(r.sources, ["firewall", "dhcp"]);
+        assert!(notes.iter().any(|n| n.msg.contains("VPN events")));
     }
 
     #[test]

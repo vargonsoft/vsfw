@@ -125,12 +125,67 @@ pub struct Logging {
     pub rate: u32,
     /// Most disk space the system journal may use, in MB.
     pub journal_mb: u32,
+    /// Sending logs to remote syslog servers.
+    pub remote: RemoteSyslog,
 }
 
 impl Default for Logging {
     fn default() -> Self {
-        Logging { default_deny: true, protect: true, rate: 10, journal_mb: 64 }
+        Logging { default_deny: true, protect: true, rate: 10, journal_mb: 64, remote: RemoteSyslog::default() }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RemoteSyslog {
+    pub enabled: bool,
+    /// host, host:port, [IPv6]:port; port 514 when not given.
+    pub servers: Vec<String>,
+    /// "udp" or "tcp".
+    pub protocol: String,
+    /// "rfc3164" (BSD) or "rfc5424".
+    pub format: String,
+    /// Log source ids of Status > Logs; "system" is everything.
+    pub sources: Vec<String>,
+}
+
+impl Default for RemoteSyslog {
+    fn default() -> Self {
+        RemoteSyslog { enabled: false, servers: vec![], protocol: "udp".into(), format: "rfc3164".into(), sources: vec!["system".into()] }
+    }
+}
+
+pub fn validate_remote_syslog(r: &RemoteSyslog) -> Vec<String> {
+    let mut e = vec![];
+    if !r.enabled {
+        return e;
+    }
+    if r.servers.is_empty() {
+        e.push("At least one remote server is needed.".into());
+    }
+    if r.servers.len() > 4 {
+        e.push("At most 4 remote servers.".into());
+    }
+    for s in &r.servers {
+        if crate::syslog::host_port(s).is_none() {
+            e.push(format!("'{s}' is not a host name or IP address with an optional port."));
+        }
+    }
+    if !["udp", "tcp"].contains(&r.protocol.as_str()) {
+        e.push(format!("Unknown protocol '{}'.", r.protocol));
+    }
+    if !["rfc3164", "rfc5424"].contains(&r.format.as_str()) {
+        e.push(format!("Unknown message format '{}'.", r.format));
+    }
+    if r.sources.is_empty() {
+        e.push("Choose at least one log to send.".into());
+    }
+    for s in &r.sources {
+        if crate::logs::source(s).is_none() {
+            e.push(format!("Unknown log '{s}'."));
+        }
+    }
+    e
 }
 
 impl Default for Config {
@@ -1350,6 +1405,9 @@ pub fn validate(c: &Config) -> Vec<String> {
             Some(i) => e.push(format!("NTP: time cannot be served on the WAN interface {}.", i.label())),
             None => e.push(format!("NTP: interface '{id}' does not exist.")),
         }
+    }
+    for m in validate_remote_syslog(&c.logging.remote) {
+        e.push(format!("Remote syslog: {m}"));
     }
     let gm = &c.gateway_monitor;
     if gm.latency_high == 0 || gm.latency_high >= gm.latency_down {

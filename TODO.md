@@ -42,12 +42,8 @@ run against a real ISP.
 
 ## Useful soon
 
-- **Diagnostics.** Ping, traceroute, DNS lookup, test TCP port, packet capture
-  (tcpdump with pcap download), connection table (conntrack) view and reset.
-- **Traffic graphs.** Per-interface throughput on the dashboard and a history
-  (small RRD-like ring buffer in the state directory; 256 MB RAM limit).
-- **Remote syslog.** Send logs to another host (pfSense Status > System Logs
-  > Settings).
+- **Remote syslog extras.** TLS (RFC 5425) and a chosen source address
+  (pfSense's source address setting is not imported).
 - **Notifications.** Email or webhook alerts on gateway down, apply rollback,
   failed logins, Dynamic DNS failure.
 - **Users.** More than one administrator, password change in the UI, session

@@ -2,6 +2,7 @@ mod apply;
 mod confgen;
 mod ddns;
 mod diag;
+mod syslog;
 mod traffic;
 mod dnsq;
 mod console;
@@ -105,6 +106,11 @@ enum Cmd {
         #[arg(long)]
         once: bool,
     },
+    /// Send logs to remote syslog servers (the vsfw-syslog service). Needs root.
+    SyslogForward {
+        #[arg(long, default_value = syslog::POLICY)]
+        policy: PathBuf,
+    },
     /// Monitor the WAN gateways (the vsfw-gwmon service).
     Gwmon {
         #[arg(long, default_value = gwmon::POLICY)]
@@ -166,6 +172,7 @@ fn main() -> Result<()> {
         }
         Cmd::Rollback { dir } => apply::rollback(&dir),
         Cmd::Gwmon { policy } => gwmon::run(&policy),
+        Cmd::SyslogForward { policy } => syslog::run(&policy),
         Cmd::Ddns { policy, once } => ddns::run(&policy, once),
         Cmd::Service { action, unit } => diag::service(&action, &unit),
         Cmd::Capture { device, count, seconds, filter } => diag::capture(&device, count, seconds, &filter),

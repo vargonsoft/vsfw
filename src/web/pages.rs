@@ -20,10 +20,11 @@ const SERVICES: &[(&str, &str)] = &[
     ("vsfw-chrony", "Time (NTP)"),
     ("vsfw-ddns", "Dynamic DNS"),
     ("vsfw-miniupnpd", "UPnP and NAT-PMP"),
+    ("vsfw-syslog", "Remote syslog"),
     ("ssh", "SSH"),
 ];
 
-const UNIT_NAMES: &[&str] = &["systemd-networkd", "nftables", "vsfw-dnsmasq", "vsfw-dnswatch", "vsfw-gwmon", "vsfw-chrony", "vsfw-ddns", "vsfw-miniupnpd", "ssh"];
+const UNIT_NAMES: &[&str] = &["systemd-networkd", "nftables", "vsfw-dnsmasq", "vsfw-dnswatch", "vsfw-gwmon", "vsfw-chrony", "vsfw-ddns", "vsfw-miniupnpd", "vsfw-syslog", "ssh"];
 
 /// running | off (not used by the configuration) | not installed | stopped | failed
 fn service_state(unit: &str, active: &str) -> &'static str {
@@ -746,6 +747,28 @@ fn logging_form(c: &Config, errs: &[String]) -> Markup {
                 (number_field("Disk space (MB)", "journal_mb", l.journal_mb,
                     "Most disk space the system log may use. The oldest entries are removed first. Range: 16-4096."))
             }))
+            (panel("Remote Syslog", html! {
+                (check_field("Enable", "remote_enabled", l.remote.enabled, "Send logs to remote syslog servers", ""))
+                (textarea_field("Servers", "remote_servers", &l.remote.servers.join("\n"), 3,
+                    "One per line, at most 4: a host name or IP address, with :port when not 514. IPv6 with a port: [2001:db8::5]:514. Every server receives every entry."))
+                (select_field("Protocol", "remote_protocol", &l.remote.protocol, &[("udp", "UDP"), ("tcp", "TCP")],
+                    "UDP: entries are lost when the server cannot be reached. TCP: entries are lost only while the connection is down; messages are framed by octet counting (RFC 6587)."))
+                (select_field("Format", "remote_format", &l.remote.format, &[("rfc3164", "BSD (RFC 3164)"), ("rfc5424", "syslog (RFC 5424)")],
+                    "RFC 5424 carries the year, microseconds and the time zone."))
+                div.form-row {
+                    span.label { "Logs to send" }
+                    div.field {
+                        @for src in crate::logs::SOURCES {
+                            label.check {
+                                input type="checkbox" name={ "remote_src_" (src.id) } checked[l.remote.sources.iter().any(|s| s == src.id)];
+                                " " (src.title)
+                            }
+                            div.help { (src.about) }
+                        }
+                        div.help { "The categories of Status > Logs. System is every entry, so the others add nothing to it." }
+                    }
+                }
+            }))
             (save_bar(""))
         }
     }
@@ -772,7 +795,18 @@ pub async fn logging_save(State(st): State<S>, Extension(s): Extension<Sess>, Fo
             if !e.is_empty() {
                 return Err(e);
             }
-            c.logging = Logging { default_deny: fon(&f, "default_deny"), protect: fon(&f, "protect"), rate, journal_mb: mb };
+            let remote = RemoteSyslog {
+                enabled: fon(&f, "remote_enabled"),
+                servers: fget(&f, "remote_servers").lines().map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect(),
+                protocol: fget(&f, "remote_protocol").to_string(),
+                format: fget(&f, "remote_format").to_string(),
+                sources: crate::logs::SOURCES.iter().filter(|s| fon(&f, &format!("remote_src_{}", s.id))).map(|s| s.id.to_string()).collect(),
+            };
+            e.extend(validate_remote_syslog(&remote));
+            if !e.is_empty() {
+                return Err(e);
+            }
+            c.logging = Logging { default_deny: fon(&f, "default_deny"), protect: fon(&f, "protect"), rate, journal_mb: mb, remote };
             Ok(())
         })
         .await;

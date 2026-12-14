@@ -30,6 +30,7 @@ pub const UNITS: &[(&str, &str)] = &[
     ("vsfw-chrony", "/usr/sbin/chronyd"),
     ("vsfw-dnsmasq", "/usr/sbin/dnsmasq"),
     ("vsfw-ddns", crate::VSFW_BIN),
+    ("vsfw-syslog", crate::VSFW_BIN),
     ("vsfw-miniupnpd", "/usr/sbin/miniupnpd"),
 ];
 

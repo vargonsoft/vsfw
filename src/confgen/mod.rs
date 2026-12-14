@@ -181,6 +181,30 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
             secret: false,
         });
     }
+    if c.logging.remote.enabled && !c.logging.remote.servers.is_empty() {
+        let r = &c.logging.remote;
+        let policy = crate::syslog::Policy {
+            hostname: c.system.hostname.clone(),
+            servers: r.servers.clone(),
+            protocol: r.protocol.clone(),
+            format: r.format.clone(),
+            sources: r.sources.clone(),
+        };
+        files.push(GenFile {
+            path: crate::syslog::POLICY.into(),
+            mode: 0o644,
+            content: serde_json::to_string_pretty(&policy).unwrap_or_default() + "\n",
+            purpose: "Remote syslog servers and the logs sent to them".into(),
+            secret: false,
+        });
+        files.push(GenFile {
+            path: "/etc/systemd/system/vsfw-syslog.service".into(),
+            mode: 0o644,
+            content: misc::unit("remote syslog (vsfw-syslog)", &format!("{} syslog-forward --policy {}", crate::VSFW_BIN, crate::syslog::POLICY)),
+            purpose: "Service that sends logs to the remote syslog servers".into(),
+            secret: false,
+        });
+    }
     if c.upnp.enabled {
         files.push(GenFile {
             path: format!("{GEN_DIR}/miniupnpd.conf"),
