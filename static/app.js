@@ -44,3 +44,10 @@ document.addEventListener("keydown", (e) => {
   };
   const timer = setInterval(tick, 1000);
 })();
+
+// Times recorded by the server (UTC) in the browser's time zone.
+document.querySelectorAll("time[data-ts]").forEach((t) => {
+  const d = new Date(Number(t.dataset.ts) * 1000);
+  t.title = t.textContent;
+  t.textContent = d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" });
+});

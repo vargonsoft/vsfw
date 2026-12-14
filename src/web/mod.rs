@@ -3,6 +3,7 @@
 mod firewall;
 mod pages;
 mod services;
+mod backup;
 mod leases;
 mod logs;
 mod ntp;
@@ -59,6 +60,17 @@ pub struct AppState {
 
 pub type S = Arc<AppState>;
 
+/// Who is making the current request, for the configuration history.
+#[derive(Clone)]
+struct Actor {
+    user: String,
+    change: String,
+}
+
+tokio::task_local! {
+    static ACTOR: Actor;
+}
+
 /// The logged-in session, added to each request by the auth middleware.
 #[derive(Clone)]
 pub struct Sess {
@@ -80,6 +92,10 @@ impl AppState {
         let mut next = cur.clone();
         f(&mut next)?;
         next.save(&self.cfg_path).map_err(|e| vec![format!("Failed to save the configuration: {e:#}")])?;
+        let a = ACTOR.try_with(|a| a.clone()).unwrap_or_else(|_| Actor { user: String::new(), change: "web interface".into() });
+        if let Err(e) = crate::history::record(&self.state_dir, &next.to_toml().unwrap_or_default(), &a.user, &a.change) {
+            eprintln!("Saving the configuration history failed: {e:#}");
+        }
         *cur = next;
         Ok(())
     }
@@ -266,8 +282,9 @@ async fn auth(State(st): State<S>, mut req: Request, next: Next) -> Response {
     });
     match found {
         Some(s) => {
+            let actor = Actor { user: s.user.clone(), change: req.uri().path().to_string() };
             req.extensions_mut().insert(s);
-            let mut resp = next.run(req).await;
+            let mut resp = ACTOR.scope(actor, next.run(req)).await;
             resp.headers_mut().insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
             resp
         }
@@ -335,6 +352,12 @@ fn router(st: S) -> Router {
         .route("/", get(pages::dashboard))
         .route("/system/general", get(pages::general).post(pages::general_save))
         .route("/system/logging", get(pages::logging).post(pages::logging_save))
+        .route("/system/backup", get(backup::view))
+        .route("/system/backup/download", get(backup::download_current))
+        .route("/system/backup/restore", post(backup::restore_upload))
+        .route("/system/backup/history/{id}", get(backup::version))
+        .route("/system/backup/history/{id}/download", get(backup::download_version))
+        .route("/system/backup/history/{id}/restore", post(backup::restore_version))
         .route("/system/routing", get(routing::gateways).post(routing::thresholds_save))
         .route("/system/routing/gateway/{iface}", get(routing::gateway_edit).post(routing::gateway_save))
         .route("/system/routing/routes", get(routing::routes))
@@ -429,6 +452,12 @@ pub async fn serve(cfg_path: PathBuf, state_dir: PathBuf, listen: Option<String>
         Config::default()
     };
     std::fs::create_dir_all(&state_dir).with_context(|| format!("creating {}", state_dir.display()))?;
+    // The configuration as found at startup (also after a manual edit or a console change).
+    if cfg_path.exists() {
+        if let Err(e) = crate::history::record(&state_dir, &cfg.to_toml()?, "", "configuration at startup") {
+            eprintln!("Saving the configuration history failed: {e:#}");
+        }
+    }
     let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim().to_string();
     let addr = listen.unwrap_or_else(|| format!("0.0.0.0:{}", cfg.management.webui_port));
     let sock: std::net::SocketAddr = addr.parse().with_context(|| format!("bad listen address {addr}"))?;

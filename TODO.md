@@ -6,20 +6,14 @@ run against a real ISP.
 
 ## Needed before replacing pfSense
 
-- **Install and packaging.** A .deb or install script that:
-  - creates a `vsfw` service user, a `vsfw.service` web UI unit and a sudoers
-    rule for `vsfw` (with `!syslog` and `!pam_session`, so log views do not
-    fill the journal with sudo session lines);
-  - installs the binary at `/usr/local/sbin/vsfw`;
-  - removes or disables conflicting packages (dhcpcd, isc-dhcp-client,
-    ifupdown's stanzas).
+- **Packaging leftovers.** The .deb (`packaging/build-deb.sh`) does not yet
+  take interfaces over from ifupdown (`/etc/network/interfaces` stanzas),
+  dhcpcd or NetworkManager; on a stock Debian install the first Apply has two
+  network managers configuring the same ports. Also: an apt repository or
+  release builds, and upgrade testing between versions.
 - **Console recovery.** A text menu on the console, like pfSense's: assign
   interfaces, reset the admin password, restore a previous config, roll back
   the last apply, reboot.
-- **Config backup and history.** Download and restore `config.toml`; keep the
-  last N saved versions with who/when, a diff view and one-click revert.
-- **Hostname applied.** The hostname is saved but not yet set on the system
-  (`hostnamectl`, `/etc/hosts`).
 - **Routing leftovers.** Static routes through a DHCP-assigned gateway
   (pfSense's "WAN_DHCP" routes are skipped on import); choosing the default
   gateway among several WANs.
@@ -30,16 +24,11 @@ run against a real ISP.
   - the delegated prefix and WAN IPv6 state shown on the dashboard;
   - RA options (priority, interval, router lifetime) and DNS in RA;
   - behaviour when the delegated prefix changes (renumbering).
-- **NAT reflection (hairpin).** LAN clients reaching a port forward through
-  the WAN address. pfSense has it per forward; many home setups rely on it.
 - **Services status.** Status > Services: each service's state, uptime,
   restart count and last failure, with start/stop/restart buttons.
-- **DHCP leases.** Status > DHCP Leases (IPv4 and IPv6) with online/offline,
-  and an "add static mapping" button per lease. Static mappings exist in the
-  model; check that the UI covers add/edit/delete fully.
 - **ARP/NDP table.** Diagnostics > ARP Table and NDP Table.
 - **NTP extras.** NTS (authenticated time, supported by Cloudflare) per
-  server; the installer must pull in chrony.
+  server.
 
 ## Useful soon
 

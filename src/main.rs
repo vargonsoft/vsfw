@@ -2,6 +2,7 @@ mod apply;
 mod confgen;
 mod dnswatch;
 mod gwmon;
+mod history;
 mod logs;
 mod model;
 mod pfsense;

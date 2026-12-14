@@ -614,15 +614,15 @@ impl Default for Upnp {
 impl Config {
     pub fn load(path: &Path) -> Result<Config> {
         let s = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        let c: Config = toml::from_str(&s)
-            .with_context(|| format!("parsing {} (a config from an older vsfw needs to be imported again)", path.display()))?;
-        anyhow::ensure!(
-            c.version == CONFIG_VERSION,
-            "{} is config version {}; this vsfw reads version {}",
-            path.display(),
-            c.version,
-            CONFIG_VERSION
-        );
+        Self::parse(&s).with_context(|| format!("loading {}", path.display()))
+    }
+
+    /// Parse a configuration file's text (config.toml, a backup or a history version).
+    pub fn parse(s: &str) -> Result<Config> {
+        let raw: toml::Table = toml::from_str(s).context("not a TOML file")?;
+        anyhow::ensure!(raw.contains_key("version") && raw.contains_key("interfaces"), "not a vsfw configuration file");
+        let c: Config = toml::from_str(s).context("not a valid vsfw configuration (a config from an older vsfw needs to be imported again)")?;
+        anyhow::ensure!(c.version == CONFIG_VERSION, "config version {}; this vsfw reads version {}", c.version, CONFIG_VERSION);
         Ok(c)
     }
 
