@@ -20,7 +20,7 @@ pub const SOURCES: &[Source] = &[
     Source { id: "dhcp", title: "DHCP & DNS", about: "DHCP leases and DNS forwarder messages (dnsmasq).", args: &["-u", "vsfw-dnsmasq"] },
     Source { id: "ddns", title: "Dynamic DNS", about: "Dynamic DNS updates (ddclient).", args: &["-u", "vsfw-ddclient"] },
     Source { id: "upnp", title: "UPnP", about: "UPnP and NAT-PMP port mappings (miniupnpd).", args: &["-u", "vsfw-miniupnpd"] },
-    Source { id: "network", title: "Network", about: "Interface, address and route changes (systemd-networkd), and upstream DNS server changes.", args: &["-u", "systemd-networkd", "-u", "vsfw-dnswatch"] },
+    Source { id: "network", title: "Network", about: "Interface, address and route changes (systemd-networkd), gateway status changes and upstream DNS server changes.", args: &["-u", "systemd-networkd", "-u", "vsfw-gwmon", "-u", "vsfw-dnswatch"] },
     Source { id: "services", title: "Services", about: "Starts, stops, restarts and failures of the vsfw services and the web interface.", args: &["-u", "vsfw*", "-u", "nftables", "-u", "systemd-networkd"] },
     Source { id: "auth", title: "Logins", about: "SSH and web interface logins, successful and failed.", args: &["--grep", "^(Accepted |Failed (password|publickey|none) |Invalid user |vsfw-auth: )"] },
     Source { id: "system", title: "System", about: "All messages from all programs and the kernel.", args: &[] },

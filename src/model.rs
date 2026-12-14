@@ -38,6 +38,80 @@ pub struct Config {
     pub users: Vec<User>,
     pub ddns: Vec<Ddns>,
     pub logging: Logging,
+    pub routes: Vec<StaticRoute>,
+    pub gateway_monitor: GatewayMonitor,
+    pub ntp: Ntp,
+}
+
+/// Time synchronization (chrony): the servers to follow and the interfaces served.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Ntp {
+    /// Synchronize the system clock.
+    pub enabled: bool,
+    pub servers: Vec<NtpServer>,
+    /// Interface ids whose clients may query the firewall's clock (empty = none).
+    pub serve: Vec<String>,
+}
+
+impl Default for Ntp {
+    fn default() -> Self {
+        Ntp { enabled: true, servers: vec![NtpServer { address: "2.debian.pool.ntp.org".into(), enabled: true, pool: true }], serve: vec![] }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct NtpServer {
+    /// Hostname or IP address.
+    pub address: String,
+    pub enabled: bool,
+    /// The name resolves to several servers (a pool); several of them are used.
+    pub pool: bool,
+}
+
+impl Default for NtpServer {
+    fn default() -> Self {
+        NtpServer { address: String::new(), enabled: true, pool: false }
+    }
+}
+
+/// A route to a network through a gateway other than the default.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct StaticRoute {
+    pub enabled: bool,
+    /// Destination network in CIDR notation (IPv4 or IPv6).
+    pub network: String,
+    /// Next hop; blank = the network is directly reachable on the interface.
+    pub gateway: String,
+    /// Interface id the route leaves through.
+    pub interface: String,
+    pub description: String,
+}
+
+impl Default for StaticRoute {
+    fn default() -> Self {
+        StaticRoute { enabled: true, network: String::new(), gateway: String::new(), interface: "lan".into(), description: String::new() }
+    }
+}
+
+/// Thresholds for gateway monitoring (pfSense: System > Routing > Gateways > Advanced).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct GatewayMonitor {
+    /// Milliseconds of average latency at which a gateway is degraded, and down.
+    pub latency_high: u32,
+    pub latency_down: u32,
+    /// Percent packet loss at which a gateway is degraded, and down.
+    pub loss_high: u32,
+    pub loss_down: u32,
+}
+
+impl Default for GatewayMonitor {
+    fn default() -> Self {
+        GatewayMonitor { latency_high: 200, latency_down: 500, loss_high: 10, loss_down: 20 }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -65,6 +139,9 @@ impl Default for Config {
             version: CONFIG_VERSION,
             ddns_enabled: false,
             logging: Logging::default(),
+            routes: vec![],
+            gateway_monitor: GatewayMonitor::default(),
+            ntp: Ntp::default(),
             system: System::default(),
             management: Management::default(),
             nat: Nat::default(),
@@ -173,6 +250,13 @@ pub struct Interface {
     /// dhcp | none | a.b.c.d/nn
     pub ipv4: String,
     pub gateway4: String,
+    /// Static IPv6 only: the upstream gateway.
+    pub gateway6: String,
+    /// WAN: ping the gateway to measure latency and loss.
+    pub monitor: bool,
+    /// Addresses pinged in place of the gateway (blank = the gateway itself).
+    pub monitor_ip4: String,
+    pub monitor_ip6: String,
     pub dhcp_hostname: String,
     /// DHCP servers whose offers are ignored (e.g. a modem handing out 10.0.0.x).
     pub dhcp_reject_from: Vec<String>,
@@ -205,6 +289,10 @@ impl Default for Interface {
             vlan_tag: 0,
             ipv4: "none".into(),
             gateway4: String::new(),
+            gateway6: String::new(),
+            monitor: true,
+            monitor_ip4: String::new(),
+            monitor_ip6: String::new(),
             dhcp_hostname: String::new(),
             dhcp_reject_from: vec![],
             ipv6: "none".into(),
@@ -630,8 +718,15 @@ impl Config {
         if n > 0 {
             r.push(format!("{n} port forwards"));
         }
+        let n = self.routes.iter().filter(|x| x.interface == id).count();
+        if n > 0 {
+            r.push(format!("{n} static routes"));
+        }
         if self.dhcp4.iter().any(|d| d.interface == id) {
             r.push("its DHCP server".into());
+        }
+        if self.ntp.serve.iter().any(|x| x == id) {
+            r.push("the NTP server".into());
         }
         if self.dhcp6.iter().any(|d| d.interface == id) {
             r.push("its DHCPv6 server".into());
@@ -863,6 +958,11 @@ pub fn is_duid(s: &str) -> bool {
     parts.len() >= 4 && parts.iter().all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
+/// A host name with or without domain (letters, digits, hyphens, dots), or an IP address.
+pub fn is_hostname_or_ip(s: &str) -> bool {
+    is_ipv4(s) || is_ipv6(s) || is_domain(s) || is_hostname(s)
+}
+
 pub fn is_hostname(s: &str) -> bool {
     !s.is_empty() && s.len() <= 63 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !s.starts_with('-') && !s.ends_with('-')
 }
@@ -927,6 +1027,15 @@ pub fn validate_interface(c: &Config, i: &Interface) -> Vec<String> {
     }
     if !i.gateway4.is_empty() && !is_ipv4(&i.gateway4) {
         e.push(format!("{name}: gateway must be an IPv4 address."));
+    }
+    if !i.gateway6.is_empty() && !is_ipv6(&i.gateway6) {
+        e.push(format!("{name}: IPv6 gateway must be an IPv6 address."));
+    }
+    if !i.monitor_ip4.is_empty() && !is_ipv4(&i.monitor_ip4) {
+        e.push(format!("{name}: IPv4 monitor address must be an IPv4 address."));
+    }
+    if !i.monitor_ip6.is_empty() && !is_ipv6(&i.monitor_ip6) {
+        e.push(format!("{name}: IPv6 monitor address must be an IPv6 address."));
     }
     for r in &i.dhcp_reject_from {
         if !is_ipv4(r) {
@@ -1076,8 +1185,51 @@ pub fn validate_dhcp4(c: &Config, d: &Dhcp4) -> Vec<String> {
 }
 
 /// Whole-config checks the generators rely on.
+/// Problems with one static route (empty when it is valid).
+pub fn validate_route(c: &Config, r: &StaticRoute) -> Vec<String> {
+    let mut e = vec![];
+    let v4 = is_cidr4(&r.network);
+    let v6 = is_cidr6(&r.network);
+    if !v4 && !v6 {
+        e.push(format!("Network '{}' must be in CIDR notation. Example: 10.20.0.0/16.", r.network));
+    }
+    if !r.gateway.is_empty() {
+        if (v4 && !is_ipv4(&r.gateway)) || (v6 && !is_ipv6(&r.gateway)) || (!v4 && !v6 && !is_ipv4(&r.gateway) && !is_ipv6(&r.gateway)) {
+            e.push(format!("Gateway '{}' must be an address of the same family as the network.", r.gateway));
+        }
+    }
+    if c.iface(&r.interface).is_none() {
+        e.push(format!("Interface '{}' does not exist.", r.interface));
+    }
+    e
+}
+
 pub fn validate(c: &Config) -> Vec<String> {
     let mut e = vec![];
+    for r in c.routes.iter().filter(|r| r.enabled) {
+        for m in validate_route(c, r) {
+            e.push(format!("Static route {}: {m}", r.network));
+        }
+    }
+    for s in &c.ntp.servers {
+        if !is_hostname_or_ip(&s.address) {
+            e.push(format!("NTP server '{}' is not a hostname or IP address.", s.address));
+        }
+    }
+    for id in &c.ntp.serve {
+        match c.iface(id) {
+            Some(i) if !i.is_wan() => {}
+            Some(i) => e.push(format!("NTP: time cannot be served on the WAN interface {}.", i.label())),
+            None => e.push(format!("NTP: interface '{id}' does not exist.")),
+        }
+    }
+    let gm = &c.gateway_monitor;
+    if gm.latency_high == 0 || gm.latency_high >= gm.latency_down {
+        e.push("Gateway monitoring: the degraded latency must be above 0 and below the down latency.".into());
+    }
+    if gm.loss_high == 0 || gm.loss_high >= gm.loss_down || gm.loss_down > 100 {
+        e.push("Gateway monitoring: the degraded loss must be above 0 and below the down loss, which is at most 100.".into());
+    }
     if c.wans().next().is_none() {
         e.push("At least one enabled WAN interface is needed.".into());
     }

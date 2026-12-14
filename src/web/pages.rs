@@ -26,6 +26,7 @@ pub async fn dashboard(State(st): State<S>, Extension(s): Extension<Sess>) -> Re
     let mem_used = si.mem_total_kb.saturating_sub(si.mem_avail_kb);
     let mem_pct = if si.mem_total_kb > 0 { mem_used as f64 * 100.0 / si.mem_total_kb as f64 } else { 0.0 };
     let disk_pct = if si.disk_total_kb > 0 { si.disk_used_kb as f64 * 100.0 / si.disk_total_kb as f64 } else { 0.0 };
+    let gw_rows = { let c = cfg.clone(); tokio::task::spawn_blocking(move || super::routing::gateway_rows(&c)).await.unwrap_or_default() };
     let role = |name: &str| cfg.interfaces.iter().find(|i| i.enabled && i.device == name).map(|i| i.label());
 
     let body = html! {
@@ -69,12 +70,7 @@ pub async fn dashboard(State(st): State<S>, Extension(s): Extension<Sess>) -> Re
                         }
                     }
                 }))
-                (panel_flush("Gateways", html! {
-                    table.table.kv {
-                        tr { th { "IPv4" } td.mono { (si.gateway4.as_deref().unwrap_or("none")) } }
-                        tr { th { "IPv6" } td.mono { (si.gateway6.as_deref().unwrap_or("none")) } }
-                    }
-                }))
+                (panel_flush("Gateways", super::routing::gateway_table(&gw_rows, false)))
                 (panel_flush("Services", html! {
                     table.table {
                         tbody {
@@ -557,6 +553,7 @@ fn iface_form(c: &Config, i: &Interface, ifs: &[sysinfo::IfInfo], errs: &[String
                 (select_field("IPv6 configuration", "ipv6_mode", mode6, v6_modes, ""))
                 (text_field("IPv6 address", "ipv6_static", if mode6 == "static" { &i.ipv6 } else { "" }, "Address in CIDR notation. Example: 2001:db8:1::1/64."))
                 @if i.is_wan() {
+                    (text_field("IPv6 gateway", "gateway6", &i.gateway6, "Upstream IPv6 gateway. Used only with a static IPv6 address."))
                     (number_field("Delegated prefix length", "pd_length", i.pd_length, "Delegated prefix length requested from the ISP. Example: 56. 0 disables prefix delegation."))
                     (check_field("Prefix only", "ipv6_prefix_only", i.ipv6_prefix_only, "Request a delegated prefix only (no interface address)", ""))
                 } @else {
@@ -620,6 +617,7 @@ fn iface_from_form(f: &F, old: &Interface) -> Result<Interface, Vec<String>> {
     };
     if old.is_wan() {
         i.gateway4 = fget(f, "gateway4");
+        i.gateway6 = fget(f, "gateway6");
         i.dhcp_hostname = fget(f, "dhcp_hostname");
         i.dhcp_reject_from = flist(f, "dhcp_reject_from");
         i.pd_length = fnum(f, "pd_length").unwrap_or(999).min(255) as u8;

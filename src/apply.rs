@@ -26,6 +26,8 @@ const TIMER_UNIT: &str = "vsfw-rollback";
 /// Services vsfw may run, with the program each one needs.
 const UNITS: &[(&str, &str)] = &[
     ("vsfw-dnswatch", crate::VSFW_BIN),
+    ("vsfw-gwmon", crate::VSFW_BIN),
+    ("vsfw-chrony", "/usr/sbin/chronyd"),
     ("vsfw-dnsmasq", "/usr/sbin/dnsmasq"),
     ("vsfw-ddclient", "/usr/bin/ddclient"),
     ("vsfw-miniupnpd", "/usr/sbin/miniupnpd"),
@@ -305,6 +307,11 @@ fn system_settings(log: &mut Log) {
 /// Start the vsfw services whose unit files exist; stop the others.
 fn units(log: &mut Log) {
     log.run("systemctl", &["daemon-reload"]);
+    // vsfw's chrony owns the clock: the distribution's time services would fight it
+    // (or keep syncing when NTP is disabled here).
+    if exists("/usr/sbin/chronyd") {
+        log.quiet("systemctl", &["disable", "--now", "chrony.service", "systemd-timesyncd.service"]);
+    }
     for (unit, program) in UNITS {
         let file = format!("/etc/systemd/system/{unit}.service");
         if exists(&file) {
@@ -320,7 +327,35 @@ fn units(log: &mut Log) {
     }
 }
 
+/// Persistent unit that rolls back at boot when the system restarted while a change was
+/// unconfirmed (the transient timer does not survive a reboot).
+const BOOT_UNIT: &str = "/etc/systemd/system/vsfw-rollback-boot.service";
+
+fn boot_unit(exe: &str, dir: &Path) -> String {
+    let d = dir.display();
+    format!(
+        "# Written by vsfw while a change waits for confirmation; removed when it is confirmed or rolled back.
+[Unit]
+Description=vsfw: roll back a change left unconfirmed by a restart
+ConditionPathExists={d}/pending.json
+After=local-fs.target systemd-networkd.service
+Before=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart={exe} rollback --dir {d}
+
+[Install]
+WantedBy=multi-user.target
+"
+    )
+}
+
 fn disarm(log: &mut Log) {
+    if exists(BOOT_UNIT) {
+        log.quiet("systemctl", &["disable", "vsfw-rollback-boot.service"]);
+        let _ = std::fs::remove_file(BOOT_UNIT);
+    }
     log.quiet("systemctl", &["stop", &format!("{TIMER_UNIT}.timer")]);
     log.quiet("systemctl", &["reset-failed", &format!("{TIMER_UNIT}.service"), &format!("{TIMER_UNIT}.timer")]);
 }
@@ -396,7 +431,13 @@ pub fn apply(staged: &Path, dir: &Path, hash: &str, confirm_secs: u64) -> Result
         log.save(dir);
         bail!("Could not arm the rollback timer; nothing was changed.");
     }
-    log.info(format!("Rollback armed: {confirm_secs} seconds."));
+    if std::fs::write(BOOT_UNIT, boot_unit(&exe, dir)).is_ok() {
+        log.quiet("systemctl", &["daemon-reload"]);
+        log.quiet("systemctl", &["enable", "vsfw-rollback-boot.service"]);
+    } else {
+        log.error("Could not install the boot-time rollback unit; a restart before confirmation keeps the change.".to_string());
+    }
+    log.info(format!("Rollback armed: {confirm_secs} seconds (also at the next boot if not confirmed)."));
 
     // Install.
     for old in installed.iter().filter(|o| !files.contains(o)) {

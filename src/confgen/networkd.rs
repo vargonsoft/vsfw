@@ -135,6 +135,25 @@ fn network(c: &Config, i: &Interface) -> String {
         l!("Metric={metric}");
         l!("");
     }
+    if i.is_wan() && static6 && !i.gateway6.is_empty() {
+        l!("[Route]");
+        l!("Gateway={}", i.gateway6);
+        l!("Metric={metric}");
+        l!("");
+    }
+    for r in c.routes.iter().filter(|r| r.enabled && r.interface == i.id) {
+        l!("[Route]");
+        if !r.description.is_empty() {
+            l!("# {}", r.description.replace('\n', " "));
+        }
+        l!("Destination={}", r.network);
+        if r.gateway.is_empty() {
+            l!("Scope=link");
+        } else {
+            l!("Gateway={}", r.gateway);
+        }
+        l!("");
+    }
     if dhcp4 {
         l!("[DHCPv4]");
         l!("# Identify by MAC address, as pfSense's DHCP client does, so the upstream server keeps the lease.");
@@ -241,5 +260,22 @@ mod tests {
         let f = files(&c);
         assert!(file(&f, "20-vsfw-wan.network").contains("RouteMetric=1024"));
         assert!(file(&f, "20-vsfw-opt4.network").contains("RouteMetric=1124"));
+    }
+
+    #[test]
+    fn static_routes() {
+        let mut c = Config::default();
+        c.interfaces[1].ipv4 = "10.0.0.1/24".into();
+        c.routes.push(StaticRoute { network: "10.20.0.0/16".into(), gateway: "10.0.0.2".into(), interface: "lan".into(), ..Default::default() });
+        c.routes.push(StaticRoute { network: "10.30.0.0/16".into(), interface: "lan".into(), ..Default::default() });
+        c.routes.push(StaticRoute { enabled: false, network: "10.40.0.0/16".into(), gateway: "10.0.0.3".into(), interface: "lan".into(), ..Default::default() });
+        let lan = c.interfaces[1].clone();
+        let s = network(&c, &lan);
+        assert!(s.contains("[Route]\nDestination=10.20.0.0/16\nGateway=10.0.0.2\n"));
+        assert!(s.contains("[Route]\nDestination=10.30.0.0/16\nScope=link\n"));
+        assert!(!s.contains("10.40.0.0"));
+        assert!(validate_route(&c, &c.routes[0]).is_empty());
+        let bad = StaticRoute { network: "10.20.0.0/16".into(), gateway: "2001:db8::1".into(), interface: "nope".into(), ..Default::default() };
+        assert_eq!(validate_route(&c, &bad).len(), 2);
     }
 }

@@ -103,6 +103,10 @@ pub fn generate(c: &Config) -> String {
         if !d4.domain.is_empty() && d4.domain != *domain {
             l!("dhcp-option=tag:{id},option:domain-name,{}", d4.domain);
         }
+        if c.ntp.enabled && c.ntp.serve.iter().any(|s| *s == d4.interface) {
+            l!("# The firewall serves time on this interface (0.0.0.0 = this address).");
+            l!("dhcp-option=tag:{id},option:ntp-server,0.0.0.0");
+        }
         if !d4.domain_search.is_empty() {
             l!("dhcp-option=tag:{id},option:domain-search,{}", d4.domain_search.join(","));
         }

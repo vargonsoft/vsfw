@@ -1,6 +1,7 @@
 mod apply;
 mod confgen;
 mod dnswatch;
+mod gwmon;
 mod logs;
 mod model;
 mod pfsense;
@@ -84,6 +85,11 @@ enum Cmd {
         #[arg(long, default_value = "")]
         filter: String,
     },
+    /// Monitor the WAN gateways (the vsfw-gwmon service).
+    Gwmon {
+        #[arg(long, default_value = gwmon::POLICY)]
+        policy: PathBuf,
+    },
     /// Run the web UI.
     Serve {
         #[arg(short, long, default_value = "/etc/vsfw/config.toml")]
@@ -116,6 +122,7 @@ fn main() -> Result<()> {
             if once { dnswatch::sync(&policy) } else { dnswatch::watch(&policy, 15) }
         }
         Cmd::Rollback { dir } => apply::rollback(&dir),
+        Cmd::Gwmon { policy } => gwmon::run(&policy),
         Cmd::Logs { source, lines, filter } => {
             print!("{}", logs::read(&source, lines, &filter)?);
             Ok(())

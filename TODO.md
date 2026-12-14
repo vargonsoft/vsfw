@@ -20,11 +20,9 @@ run against a real ISP.
   last N saved versions with who/when, a diff view and one-click revert.
 - **Hostname applied.** The hostname is saved but not yet set on the system
   (`hostnamectl`, `/etc/hosts`).
-- **Routing.**
-  - Status > Routes: the IPv4 and IPv6 routing tables (`ip -j route`).
-  - Static routes, editable (the importer skips pfSense's today).
-  - Gateways: list, default gateway, gateway monitoring (ping latency and
-    loss, like dpinger) with status on the dashboard.
+- **Routing leftovers.** Static routes through a DHCP-assigned gateway
+  (pfSense's "WAN_DHCP" routes are skipped on import); choosing the default
+  gateway among several WANs.
 - **IPv6 end to end (built, untested).** WAN DHCPv6 with prefix delegation,
   WAN router advertisement acceptance, LAN router advertisements (SLAAC,
   stateless DHCPv6, managed, RA only) and RDNSS are generated. Still needed:
@@ -40,8 +38,8 @@ run against a real ISP.
   and an "add static mapping" button per lease. Static mappings exist in the
   model; check that the UI covers add/edit/delete fully.
 - **ARP/NDP table.** Diagnostics > ARP Table and NDP Table.
-- **NTP.** Time sync status (systemd-timesyncd or chrony) and, optionally,
-  an NTP server for the LAN.
+- **NTP extras.** NTS (authenticated time, supported by Cloudflare) per
+  server; the installer must pull in chrony.
 
 ## Useful soon
 

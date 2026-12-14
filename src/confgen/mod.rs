@@ -5,6 +5,7 @@
 
 mod dnsmasq;
 mod misc;
+pub mod ntp;
 mod networkd;
 mod nft;
 
@@ -94,6 +95,39 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
         purpose: "Size limit of the system log".into(),
         secret: false,
     });
+    if c.ntp.enabled && c.ntp.servers.iter().any(|s| s.enabled) {
+        files.push(GenFile {
+            path: ntp::CONF.into(),
+            mode: 0o644,
+            content: ntp::chrony_conf(c),
+            purpose: "Time synchronization (chrony)".into(),
+            secret: false,
+        });
+        files.push(GenFile {
+            path: "/etc/systemd/system/vsfw-chrony.service".into(),
+            mode: 0o644,
+            content: ntp::unit(),
+            purpose: "Service for time synchronization".into(),
+            secret: false,
+        });
+    }
+    let gw = crate::gwmon::policy(c);
+    if !gw.targets.is_empty() {
+        files.push(GenFile {
+            path: crate::gwmon::POLICY.into(),
+            mode: 0o644,
+            content: serde_json::to_string_pretty(&gw).unwrap_or_default() + "\n",
+            purpose: "Gateways to monitor and the thresholds".into(),
+            secret: false,
+        });
+        files.push(GenFile {
+            path: "/etc/systemd/system/vsfw-gwmon.service".into(),
+            mode: 0o644,
+            content: misc::unit("gateway monitoring (vsfw-gwmon)", &format!("{} gwmon", crate::VSFW_BIN)),
+            purpose: "Service that pings the WAN gateways".into(),
+            secret: false,
+        });
+    }
     files.push(GenFile {
         path: crate::dnswatch::POLICY.into(),
         mode: 0o644,

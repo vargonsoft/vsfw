@@ -337,6 +337,9 @@ pub fn generate(c: &Config) -> String {
             if c.has_ipv6_prefix(i) && c.dhcp6_for(id).is_some_and(|d| d.enabled) {
                 l!("\t\tudp dport 547 accept comment \"DHCPv6 server\"");
             }
+            if c.ntp.enabled && c.ntp.serve.iter().any(|s| s == id) {
+                l!("\t\tudp dport 123 accept comment \"NTP server\"");
+            }
         }
         if protect {
             l!("\t\tjump protect_{id}");

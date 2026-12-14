@@ -8,7 +8,7 @@ use anyhow::{Result, bail};
 use base64::Engine;
 use roxmltree::{Document, Node};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Level {
@@ -157,6 +157,8 @@ pub fn import(xml: &str, opts: &ImportOptions) -> Result<(Config, Vec<Note>)> {
     import_system(root, &mut c, &mut n);
     import_interfaces(root, &mut c, &mut n, opts);
     import_aliases(root, &mut c, &mut n);
+    import_gateways(root, &mut c, &mut n);
+    import_ntp(root, &mut c, &mut n);
     let assoc = import_filter(root, &mut c, &mut n);
     import_nat(root, &mut c, &mut n, &assoc);
     import_dhcp4(root, &mut c, &mut n);
@@ -439,6 +441,95 @@ fn import_interfaces(root: Node, c: &mut Config, n: &mut Notes, opts: &ImportOpt
 fn gateway_addr(root: Node, name: &str) -> Option<String> {
     let gws = child(root, "gateways")?;
     kids(gws, "gateway_item").into_iter().find(|g| text(*g, "name") == name).map(|g| text(g, "gateway")).filter(|g| is_ipv4(g))
+}
+
+/// Time servers (System > General Setup) and the NTP server (Services > NTP).
+fn import_ntp(root: Node, c: &mut Config, n: &mut Notes) {
+    let ntpd = child(root, "ntpd");
+    let pools: Vec<String> = ntpd.map(|x| split_list(&text(x, "ispool"))).unwrap_or_default();
+    let names: Vec<String> = path(root, "system").map(|s| text(s, "timeservers")).unwrap_or_default().split_whitespace().map(String::from).collect();
+    if !names.is_empty() {
+        c.ntp.servers = names
+            .into_iter()
+            .map(|a| NtpServer { pool: pools.contains(&a) || a.contains("pool.ntp.org"), address: a, enabled: true })
+            .collect();
+    }
+    // pfSense's ntpd serves every interface unless limited or disabled.
+    let off = ntpd.map(|x| text(x, "enable") == "disabled").unwrap_or(false);
+    if !off {
+        let only = ntpd.map(|x| split_list(&text(x, "interface"))).unwrap_or_default();
+        c.ntp.serve = c.interfaces.iter().filter(|i| i.enabled && !i.is_wan() && (only.is_empty() || only.contains(&i.id))).map(|i| i.id.clone()).collect();
+        if !c.ntp.serve.is_empty() {
+            n.info("NTP", format!("The firewall serves time on {}, as pfSense does.", c.ntp.serve.join(", ")));
+        }
+    }
+}
+
+/// Gateway monitoring settings and static routes.
+fn import_gateways(root: Node, c: &mut Config, n: &mut Notes) {
+    let items: Vec<Node> = child(root, "gateways").map(|g| kids(g, "gateway_item")).unwrap_or_default();
+    // Monitoring: per interface and family in pfSense, per interface here.
+    let mut seen: HashMap<String, (bool, bool)> = HashMap::new(); // id -> (any item, any monitored)
+    for g in &items {
+        let id = text(*g, "interface");
+        let Some(i) = c.interfaces.iter_mut().find(|i| i.id == id && i.is_wan()) else { continue };
+        let v6 = text(*g, "ipprotocol") == "inet6";
+        let mon = text(*g, "monitor");
+        if !mon.is_empty() {
+            if v6 && is_ipv6(&mon) {
+                i.monitor_ip6 = mon;
+            } else if !v6 && is_ipv4(&mon) {
+                i.monitor_ip4 = mon;
+            }
+        }
+        let gw = text(*g, "gateway");
+        if v6 && is_ipv6(&gw) && is_cidr6(&i.ipv6) {
+            i.gateway6 = gw;
+        }
+        let e = seen.entry(id).or_default();
+        e.0 = true;
+        e.1 |= !has(*g, "monitor_disable");
+    }
+    for (id, (_, monitored)) in &seen {
+        if let Some(i) = c.interfaces.iter_mut().find(|i| &i.id == id) {
+            i.monitor = *monitored;
+            if !monitored {
+                n.info("Gateways", format!("Gateway monitoring is disabled on {}, as in pfSense.", i.label()));
+            }
+        }
+    }
+
+    let Some(sr) = child(root, "staticroutes") else { return };
+    for r in kids(sr, "route") {
+        let network = text(r, "network");
+        let gwname = text(r, "gateway");
+        let descr = text(r, "descr");
+        let Some(g) = items.iter().find(|g| text(**g, "name") == gwname) else {
+            n.skip("Static routes", format!("Route to {network}: gateway '{gwname}' is not defined; not imported."));
+            continue;
+        };
+        let addr = text(*g, "gateway");
+        if addr == "dynamic" {
+            n.skip("Static routes", format!("Route to {network} uses the DHCP-assigned gateway {gwname}, which static routes cannot name yet; not imported."));
+            continue;
+        }
+        let route = StaticRoute {
+            enabled: !has(r, "disabled"),
+            network: network.clone(),
+            gateway: addr,
+            interface: text(*g, "interface"),
+            description: descr,
+        };
+        let errs = validate_route(c, &route);
+        if errs.is_empty() {
+            c.routes.push(route);
+        } else {
+            n.skip("Static routes", format!("Route to {network}: {}; not imported.", errs.join(" ")));
+        }
+    }
+    if !c.routes.is_empty() {
+        n.info("Static routes", format!("{} static route(s) imported.", c.routes.len()));
+    }
 }
 
 fn import_aliases(root: Node, c: &mut Config, n: &mut Notes) {
@@ -1063,7 +1154,6 @@ fn import_packages(root: Node, c: &mut Config, n: &mut Notes) {
 fn import_unsupported(root: Node, n: &mut Notes) {
     let count = |p: &str, item: &str| path(root, p).map(|x| kids(x, item).len()).unwrap_or(0);
     let checks = [
-        ("staticroutes", "route", "static routes"),
         ("virtualip", "vip", "virtual IPs"),
         ("gateways", "gateway_group", "gateway groups (failover/load balancing)"),
         ("bridges", "bridged", "bridges"),
@@ -1124,6 +1214,18 @@ pub(crate) mod tests {
         // vtnet2 wasn't mapped to a Linux device.
         assert!(notes.iter().any(|n| n.msg.contains("'vtnet2' is not mapped")));
         assert!(notes.iter().any(|n| n.msg.contains("OpenVPN")));
+    }
+
+    #[test]
+    fn gateways_and_static_routes() {
+        let (c, notes) = run();
+        let wan = c.iface("wan").unwrap();
+        assert!(wan.monitor);
+        assert_eq!(wan.monitor_ip4, "192.0.2.53");
+        assert_eq!(c.routes.len(), 1);
+        let r = &c.routes[0];
+        assert_eq!((r.network.as_str(), r.gateway.as_str(), r.interface.as_str(), r.description.as_str()), ("10.50.0.0/16", "10.20.30.2", "lan", "Lab network"));
+        assert!(notes.iter().any(|n| n.msg.contains("198.51.100.0/24") && n.msg.contains("DHCP-assigned")));
     }
 
     #[test]

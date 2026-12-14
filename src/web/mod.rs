@@ -4,6 +4,8 @@ mod firewall;
 mod pages;
 mod services;
 mod logs;
+mod ntp;
+mod routing;
 mod status;
 mod ui;
 
@@ -329,6 +331,12 @@ fn router(st: S) -> Router {
         .route("/", get(pages::dashboard))
         .route("/system/general", get(pages::general).post(pages::general_save))
         .route("/system/logging", get(pages::logging).post(pages::logging_save))
+        .route("/system/routing", get(routing::gateways).post(routing::thresholds_save))
+        .route("/system/routing/gateway/{iface}", get(routing::gateway_edit).post(routing::gateway_save))
+        .route("/system/routing/routes", get(routing::routes))
+        .route("/system/routing/routes/edit/{idx}", get(routing::route_edit).post(routing::route_save))
+        .route("/system/routing/routes/{idx}/{op}", post(routing::route_op))
+        .route("/status/routes", get(routing::status_routes))
         .route("/interfaces", get(pages::assignments).post(pages::iface_add))
         .route("/interfaces/{iface}", get(pages::interface).post(pages::interface_save))
         .route("/interfaces/{iface}/delete", post(pages::iface_delete))
@@ -364,6 +372,9 @@ fn router(st: S) -> Router {
         .route("/services/ddns/edit/{idx}", get(services::ddns_edit).post(services::ddns_save))
         .route("/services/ddns/{idx}/{op}", post(services::ddns_op))
         .route("/services/upnp", get(services::upnp).post(services::upnp_save))
+        .route("/services/ntp", get(ntp::ntp).post(ntp::ntp_save))
+        .route("/services/ntp/server/add", post(ntp::server_add))
+        .route("/services/ntp/server/{op}", post(ntp::server_op))
         .route("/status/generated", get(status::generated))
         .route("/apply", post(status::apply))
         .route("/apply/confirm", post(status::apply_confirm))

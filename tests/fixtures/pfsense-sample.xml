@@ -98,7 +98,33 @@
 			<url>https://example.test/list.txt</url>
 		</alias>
 	</aliases>
-	<staticroutes></staticroutes>
+	<gateways>
+		<gateway_item>
+			<interface>wan</interface>
+			<gateway>dynamic</gateway>
+			<name>WAN_DHCP</name>
+			<ipprotocol>inet</ipprotocol>
+			<monitor>192.0.2.53</monitor>
+		</gateway_item>
+		<gateway_item>
+			<interface>lan</interface>
+			<gateway>10.20.30.2</gateway>
+			<name>LAB_GW</name>
+			<ipprotocol>inet</ipprotocol>
+			<monitor_disable></monitor_disable>
+		</gateway_item>
+	</gateways>
+	<staticroutes>
+		<route>
+			<network>10.50.0.0/16</network>
+			<gateway>LAB_GW</gateway>
+			<descr><![CDATA[Lab network]]></descr>
+		</route>
+		<route>
+			<network>198.51.100.0/24</network>
+			<gateway>WAN_DHCP</gateway>
+		</route>
+	</staticroutes>
 	<dhcpd>
 		<lan>
 			<enable></enable>
