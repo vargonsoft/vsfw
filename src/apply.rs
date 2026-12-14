@@ -61,6 +61,9 @@ pub struct Pending {
     pub ifupdown_devs: Vec<String>,
     /// Devices configured by systemd-networkd after this change.
     pub networkd_devs: Vec<String>,
+    /// Devices whose networkd files this change altered: the only ones reconfigured, on
+    /// apply and on rollback. None (a change recorded by an older vsfw): all of them.
+    pub reconfigured: Option<Vec<String>>,
     /// Virtual devices (VLANs) this change created.
     pub new_netdevs: Vec<String>,
     /// Other network managers' services this change stopped (e.g. dhcpcd.service).
@@ -273,6 +276,36 @@ fn copy_file(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Two regular files with the same content and permissions.
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &Path| std::fs::symlink_metadata(p).ok().filter(|m| m.is_file()).map(|m| m.permissions().mode() & 0o7777);
+    mode(a).is_some() && mode(a) == mode(b) && matches!((std::fs::read(a), std::fs::read(b)), (Ok(x), Ok(y)) if x == y)
+}
+
+/// A listed ruleset without the rules in miniupnpd's chains: nft lists them in a form it
+/// cannot read back (`@nh,72,8 0x11 th dport ...`), which fails the whole restore. The
+/// chains stay; miniupnpd, restarted after the restore, adds its mappings again.
+fn without_upnp_rules(ruleset: &str) -> String {
+    let mut out = String::new();
+    let mut in_upnp = false;
+    for line in ruleset.lines() {
+        let t = line.trim();
+        if in_upnp {
+            if t == "}" {
+                in_upnp = false;
+            } else {
+                continue;
+            }
+        } else if let Some(name) = t.strip_prefix("chain ").and_then(|r| r.strip_suffix(" {")) {
+            in_upnp = matches!(name, "upnp_forward" | "upnp_prerouting" | "upnp_postrouting");
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
 fn backup_path(dir: &Path, p: &str) -> PathBuf {
     dir.join("backup").join(p.trim_start_matches('/'))
 }
@@ -282,24 +315,71 @@ fn networkd_devices(files: &[String], root: &Path) -> (Vec<String>, Vec<String>)
     let (mut nets, mut netdevs) = (BTreeSet::new(), BTreeSet::new());
     for f in files.iter().filter(|f| f.starts_with(NETWORKD_DIR)) {
         let Ok(s) = std::fs::read_to_string(root.join(f.trim_start_matches('/'))) else { continue };
-        let mut section = "";
-        for line in s.lines().map(str::trim) {
-            if line.starts_with('[') {
-                section = if line == "[Match]" { "match" } else if line == "[NetDev]" { "netdev" } else { "" };
-            } else if let Some(v) = line.strip_prefix("Name=") {
-                match section {
-                    "match" if f.ends_with(".network") => {
-                        nets.insert(v.to_string());
-                    }
-                    "netdev" => {
-                        netdevs.insert(v.to_string());
-                    }
-                    _ => {}
+        names_in(f, &s, &mut nets, &mut netdevs);
+    }
+    (nets.into_iter().collect(), netdevs.into_iter().collect())
+}
+
+/// Add the devices one networkd file names to `nets` (.network `[Match] Name=`) and
+/// `netdevs` (.netdev `[NetDev] Name=`).
+fn names_in(path: &str, text: &str, nets: &mut BTreeSet<String>, netdevs: &mut BTreeSet<String>) {
+    let mut section = "";
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            section = if line == "[Match]" { "match" } else if line == "[NetDev]" { "netdev" } else { "" };
+        } else if let Some(v) = line.strip_prefix("Name=") {
+            match section {
+                "match" if path.ends_with(".network") => {
+                    nets.extend(v.split_whitespace().map(String::from));
                 }
+                "netdev" => {
+                    netdevs.extend(v.split_whitespace().map(String::from));
+                }
+                _ => {}
             }
         }
     }
-    (nets.into_iter().collect(), netdevs.into_iter().collect())
+}
+
+/// A networkd file as it is on disk, or as a change leaves it: its text, a symlink's
+/// target (masks are links to /dev/null), or None when there is no file.
+#[derive(Debug, Clone, PartialEq)]
+enum NetFile {
+    Text(String),
+    Link(String),
+}
+
+fn net_file_now(p: &str) -> Option<NetFile> {
+    if let Ok(t) = std::fs::read_link(p) {
+        return Some(NetFile::Link(t.to_string_lossy().into_owned()));
+    }
+    std::fs::read_to_string(p).ok().map(NetFile::Text)
+}
+
+/// Devices named by networkd files that differ between before and after, in either
+/// version. Reconfiguring a device restarts its DHCP client and drops its lease (and
+/// with it, on a WAN, every masqueraded connection), so only these are reconfigured.
+fn changed_devices(files: &[(String, Option<NetFile>, Option<NetFile>)]) -> Vec<String> {
+    let mut devs = BTreeSet::new();
+    let mut netdevs = BTreeSet::new();
+    for (path, before, after) in files.iter().filter(|(p, b, a)| p.starts_with(NETWORKD_DIR) && b != a) {
+        for v in [before, after] {
+            match v {
+                Some(NetFile::Text(t)) => names_in(path, t, &mut devs, &mut netdevs),
+                // A mask names no device; the masked file's old text does (read above).
+                Some(NetFile::Link(_)) | None => {}
+            }
+        }
+    }
+    devs.extend(netdevs);
+    devs.into_iter().collect()
+}
+
+/// The vsfw devices an apply reconfigures: those whose files changed and those taken over
+/// from ifupdown, or every one of them when `all` (systemd-networkd was not running, or
+/// another DHCP client was stopped).
+fn devices_to_reconfigure(networkd_devs: &[String], changed: &[String], ifupdown_devs: &[String], all: bool) -> Vec<String> {
+    networkd_devs.iter().filter(|d| all || changed.contains(d) || ifupdown_devs.contains(d)).cloned().collect()
 }
 
 /// Devices configured in /etc/network/interfaces (other than lo).
@@ -385,7 +465,7 @@ fn check(staged: &Path, files: &[String]) -> Result<()> {
 }
 
 /// Bring the running system in line with the files now on disk.
-fn activate(log: &mut Log, networkd_devs: &[String]) {
+fn activate(log: &mut Log, networkd_devs: &[String], reconfigure: &[String]) {
     if exists("/etc/sysctl.d/90-vsfw.conf") {
         log.run("sysctl", &["-q", "-p", "/etc/sysctl.d/90-vsfw.conf"]);
     }
@@ -396,9 +476,13 @@ fn activate(log: &mut Log, networkd_devs: &[String]) {
     if !networkd_devs.is_empty() {
         log.run("systemctl", &["enable", "--now", "systemd-networkd"]);
         log.run("networkctl", &["reload"]);
-        let mut args = vec!["reconfigure"];
-        args.extend(networkd_devs.iter().map(String::as_str));
-        log.run("networkctl", &args);
+        if reconfigure.is_empty() {
+            log.info("Network: no device's settings changed; none reconfigured.");
+        } else {
+            let mut args = vec!["reconfigure"];
+            args.extend(reconfigure.iter().map(String::as_str));
+            log.run("networkctl", &args);
+        }
     }
     let nft = format!("{}/nftables.nft", crate::confgen::GEN_DIR);
     if exists(&nft) {
@@ -610,11 +694,30 @@ fn apply(staged: &Path, dir: &Path, hash: &str, confirm_secs: u64) -> Result<()>
     ifupdown_devs.sort();
     ifupdown_devs.dedup();
     // A standalone DHCP client service configures every device it sees.
+    // Devices whose networkd files change. All of them while systemd-networkd is not
+    // running yet (it configures every device when it starts) or when devices are taken
+    // over from ifupdown or another DHCP client.
+    let net_files: Vec<(String, Option<NetFile>, Option<NetFile>)> = touched
+        .iter()
+        .filter(|p| p.starts_with(NETWORKD_DIR))
+        .map(|p| {
+            let after = if masks.contains(p) {
+                Some(NetFile::Link("/dev/null".into()))
+            } else if files.contains(p) {
+                std::fs::read_to_string(staged.join(p.trim_start_matches('/'))).ok().map(NetFile::Text)
+            } else {
+                None
+            };
+            (p.clone(), net_file_now(p), after)
+        })
+        .collect();
+    let changed = changed_devices(&net_files);
     let stopped_units: Vec<String> = if networkd_devs.is_empty() {
         vec![]
     } else {
         ["dhcpcd.service"].iter().filter(|u| is_enabled(u) || is_active(u)).map(|u| u.to_string()).collect()
     };
+    let reconfigure = devices_to_reconfigure(&networkd_devs, &changed, &ifupdown_devs, !stopped_units.is_empty() || !is_active("systemd-networkd"));
 
     let p = Pending {
         deadline: now() + confirm_secs,
@@ -627,10 +730,12 @@ fn apply(staged: &Path, dir: &Path, hash: &str, confirm_secs: u64) -> Result<()>
         nftables_was_enabled: is_enabled("nftables"),
         ifupdown_devs: ifupdown_devs.clone(),
         networkd_devs: networkd_devs.clone(),
+        reconfigured: Some(reconfigure.clone()),
         new_netdevs,
         stopped_units: stopped_units.clone(),
         symlinks: symlinks.clone(),
     };
+
     // Record and arm before changing anything, so a failure part-way still rolls back.
     write_json(&dir.join("pending.json"), &p, 0o644)?;
     run_space(&mut log);
@@ -676,6 +781,11 @@ fn apply(staged: &Path, dir: &Path, hash: &str, confirm_secs: u64) -> Result<()>
         }
         let from = staged.join(f.trim_start_matches('/'));
         let mode = std::fs::metadata(&from).map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o7777).unwrap_or(0o644);
+        // An unchanged file is left alone: `networkctl reload` reconfigures a device whose
+        // .network file was rewritten, even with the same text.
+        if same_file(&from, Path::new(f)) {
+            continue;
+        }
         let text = std::fs::read_to_string(&from)?;
         crate::write_file(Path::new(f), &text, mode)?;
         log.info(format!("Installed {f}"));
@@ -712,7 +822,7 @@ fn apply(staged: &Path, dir: &Path, hash: &str, confirm_secs: u64) -> Result<()>
     for f in competing_network_files() {
         log.info(format!("Warning: {f} sorts before vsfw's .network files and may configure the same devices."));
     }
-    activate(&mut log, &networkd_devs);
+    activate(&mut log, &networkd_devs, &reconfigure);
 
     if log.errors > 0 {
         log.info("Errors occurred; rolling back now.");
@@ -749,7 +859,13 @@ pub fn rollback(dir: &Path) -> Result<()> {
 
     for f in &p.touched {
         if p.existed.contains(f) {
-            if let Err(e) = copy_file(&backup_path(dir, f), Path::new(f)) {
+            let backup = backup_path(dir, f);
+            // Unchanged files are left alone, as on apply (networkd reconfigures a device
+            // whose rewritten .network file it reloads).
+            if same_file(&backup, Path::new(f)) {
+                continue;
+            }
+            if let Err(e) = copy_file(&backup, Path::new(f)) {
                 log.error(format!("{e:#}"));
             }
         } else if std::fs::remove_file(f).is_ok() {
@@ -771,7 +887,7 @@ pub fn rollback(dir: &Path) -> Result<()> {
     // Firewall: the exact ruleset from before.
     let saved = std::fs::read_to_string(dir.join("ruleset.nft")).unwrap_or_default();
     let restore = dir.join("ruleset-restore.nft");
-    if std::fs::write(&restore, format!("flush ruleset\n{saved}")).is_ok() {
+    if std::fs::write(&restore, format!("flush ruleset\n{}", without_upnp_rules(&saved))).is_ok() {
         log.run("nft", &["-f", &restore.to_string_lossy()]);
     }
     if !p.nftables_was_enabled {
@@ -796,10 +912,14 @@ pub fn rollback(dir: &Path) -> Result<()> {
     }
     if !p.networkd_was_enabled {
         log.run("systemctl", &["disable", "--now", "systemd-networkd", "systemd-networkd.socket"]);
-    } else if !now_devs.is_empty() {
-        let mut args = vec!["reconfigure"];
-        args.extend(now_devs.iter().map(String::as_str));
-        log.run("networkctl", &args);
+    } else {
+        // The devices the change reconfigured get their old settings back; the others kept theirs.
+        let back: Vec<&String> = now_devs.iter().filter(|d| p.reconfigured.as_ref().is_none_or(|r| r.contains(d))).collect();
+        if !back.is_empty() {
+            let mut args = vec!["reconfigure"];
+            args.extend(back.iter().map(|d| d.as_str()));
+            log.run("networkctl", &args);
+        }
     }
     for d in &p.ifupdown_devs {
         log.run("ifup", &[d]);
@@ -821,6 +941,109 @@ mod tests {
     use super::*;
 
     const IFS: &str = "source /etc/network/interfaces.d/*\n\nauto lo\niface lo inet loopback\n\nallow-hotplug ens18\niface ens18 inet dhcp\n    hostname fw\n\nauto ens20\niface ens20 inet manual\n";
+
+    fn nf(path: &str, before: Option<&str>, after: Option<&str>) -> (String, Option<NetFile>, Option<NetFile>) {
+        let t = |v: Option<&str>| v.map(|x| if let Some(l) = x.strip_prefix("->") { NetFile::Link(l.into()) } else { NetFile::Text(x.into()) });
+        (format!("{NETWORKD_DIR}/{path}"), t(before), t(after))
+    }
+
+    const WAN: &str = "[Match]\nName=ens19\n\n[Network]\nDHCP=yes\n";
+    const LAN: &str = "[Match]\nName=ens18\n\n[Network]\nAddress=192.168.50.1/24\n";
+
+    #[test]
+    fn unchanged_files_reconfigure_nothing() {
+        let files = [nf("20-vsfw-wan.network", Some(WAN), Some(WAN)), nf("20-vsfw-lan.network", Some(LAN), Some(LAN))];
+        assert!(changed_devices(&files).is_empty());
+    }
+
+    #[test]
+    fn only_the_changed_device_is_reconfigured() {
+        let lan2 = LAN.replace("/24", "/23");
+        let files = [nf("20-vsfw-wan.network", Some(WAN), Some(WAN)), nf("20-vsfw-lan.network", Some(LAN), Some(&lan2))];
+        assert_eq!(changed_devices(&files), vec!["ens18"]);
+    }
+
+    #[test]
+    fn renamed_device_reconfigures_old_and_new() {
+        let lan = LAN.replace("ens18", "ens20");
+        assert_eq!(changed_devices(&[nf("20-vsfw-lan.network", Some(LAN), Some(&lan))]), vec!["ens18", "ens20"]);
+    }
+
+    #[test]
+    fn new_vlan_reconfigures_parent_and_vlan() {
+        let parent = format!("{LAN}VLAN=ens18.10\n");
+        let files = [
+            nf("20-vsfw-lan.network", Some(LAN), Some(&parent)),
+            nf("10-vsfw-ens18.10.netdev", None, Some("[NetDev]\nName=ens18.10\nKind=vlan\n")),
+            nf("20-vsfw-opt1.network", None, Some("[Match]\nName=ens18.10\n")),
+            nf("20-vsfw-wan.network", Some(WAN), Some(WAN)),
+        ];
+        assert_eq!(changed_devices(&files), vec!["ens18", "ens18.10"]);
+    }
+
+    #[test]
+    fn mask_reconfigures_the_device_the_masked_file_named() {
+        let netplan = "[Match]\nName=ens19\n\n[Network]\nDHCP=ipv4\n";
+        let files = [nf("10-netplan-ens19.network", Some(netplan), Some("->/dev/null"))];
+        assert_eq!(changed_devices(&files), vec!["ens19"]);
+        let files = [nf("10-netplan-ens19.network", Some("->/dev/null"), Some("->/dev/null"))];
+        assert!(changed_devices(&files).is_empty());
+    }
+
+    #[test]
+    fn removed_file_and_other_dirs() {
+        assert_eq!(changed_devices(&[nf("20-vsfw-wan.network", Some(WAN), None)]), vec!["ens19"]);
+        let elsewhere = [("/etc/vsfw/generated/x.network".to_string(), Some(NetFile::Text(WAN.into())), None)];
+        assert!(changed_devices(&elsewhere).is_empty());
+    }
+
+    #[test]
+    fn restore_drops_upnp_rules_only() {
+        let listed = "table inet vsfw {\n\tchain upnp_forward {\n\t\tiif \"ens19\" th dport 41641 @nh,128,32 0xc0a83239 @nh,72,8 0x11 accept\n\t}\n\tchain upnp_prerouting {\n\t\tiif \"ens19\" @nh,72,8 0x11 th dport 41641 dnat ip to 192.168.50.57:41641\n\t}\n\tchain upnp_postrouting {\n\t}\n\tchain rules_lan {\n\t\tip saddr 10.0.0.0/8 accept\n\t}\n}\n";
+        let r = without_upnp_rules(listed);
+        assert!(!r.contains("@nh"));
+        assert!(r.contains("\tchain upnp_forward {\n\t}\n\tchain upnp_prerouting {\n\t}\n"));
+        assert!(r.contains("\tchain rules_lan {\n\t\tip saddr 10.0.0.0/8 accept\n\t}\n}\n"));
+        assert_eq!(without_upnp_rules("table ip x {\n}\n"), "table ip x {\n}\n");
+    }
+
+    #[test]
+    fn same_file_compares_content_and_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("vsfw-same-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (a, b) = (d.join("a"), d.join("b"));
+        std::fs::write(&a, "x").unwrap();
+        std::fs::write(&b, "x").unwrap();
+        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(same_file(&a, &b));
+        std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(!same_file(&a, &b));
+        std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(&b, "y").unwrap();
+        assert!(!same_file(&a, &b));
+        assert!(!same_file(&a, &d.join("missing")));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn reconfigure_choice() {
+        let devs = vec!["ens18".to_string(), "ens19".to_string()];
+        let none: Vec<String> = vec![];
+        assert!(devices_to_reconfigure(&devs, &none, &none, false).is_empty());
+        assert_eq!(devices_to_reconfigure(&devs, &["ens18".into()], &none, false), vec!["ens18"]);
+        assert_eq!(devices_to_reconfigure(&devs, &none, &["ens19".into()], false), vec!["ens19"]);
+        assert_eq!(devices_to_reconfigure(&devs, &none, &none, true), devs);
+        // A device no longer configured by vsfw is not reconfigured here (rollback flushes it).
+        assert!(devices_to_reconfigure(&devs, &["ens20".into()], &none, false).is_empty());
+    }
+
+    #[test]
+    fn pending_from_older_vsfw_reconfigures_all() {
+        let p: Pending = serde_json::from_str(r#"{"networkd_devs":["ens18"]}"#).unwrap();
+        assert!(p.reconfigured.is_none());
+    }
 
     #[test]
     fn nm_drop_in() {
