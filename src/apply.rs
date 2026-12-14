@@ -427,8 +427,27 @@ fn system_settings(log: &mut Log) {
     }
 }
 
+/// The smallest size for /run. Debian makes it 10% of RAM (initramfs RUNSIZE), and
+/// systemd refuses daemon-reload with less than 16 MiB free there, so on a small
+/// machine every apply would fail. A tmpfs size is a limit: RAM is used only for
+/// what /run holds.
+const RUN_MIN: u64 = 64 << 20;
+
+fn run_size() -> Option<u64> {
+    let o = Command::new("df").args(["--output=size", "-B1", "/run"]).output().ok()?;
+    String::from_utf8_lossy(&o.stdout).lines().nth(1)?.trim().parse().ok()
+}
+
+/// Raise the /run limit to RUN_MIN when it is lower.
+fn run_space(log: &mut Log) {
+    if run_size().is_some_and(|s| s < RUN_MIN) {
+        log.run("mount", &["-o", &format!("remount,size={}", RUN_MIN), "/run"]);
+    }
+}
+
 /// Start the vsfw services whose unit files exist; stop the others.
 fn units(log: &mut Log) {
+    run_space(log);
     log.run("systemctl", &["daemon-reload"]);
     // The distribution's own services for the programs vsfw runs under its own units
     // start on package installation and would fight vsfw's (ports 53/67, the clock, updates).
@@ -607,6 +626,7 @@ fn apply(staged: &Path, dir: &Path, hash: &str, confirm_secs: u64) -> Result<()>
     };
     // Record and arm before changing anything, so a failure part-way still rolls back.
     write_json(&dir.join("pending.json"), &p, 0o644)?;
+    run_space(&mut log);
     disarm(&mut log);
     let exe = std::env::current_exe()?;
     let exe = exe.to_string_lossy();

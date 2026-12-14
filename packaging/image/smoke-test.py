@@ -82,7 +82,7 @@ try:
     step("applied and kept")
     expect(r"Select: "); send("s\n")
     expect(r"Type exit"); time.sleep(2)
-    send("echo; free -m; df -h / /boot/efi; du -sh /usr; systemctl is-active vsfw vsfw-dnsmasq vsfw-chrony vsfw-gwmon vsfw-dnswatch ssh; "
+    send("echo; free -m; df -h / /boot/efi /run; du -sh /usr; systemctl is-active vsfw vsfw-dnsmasq vsfw-chrony vsfw-gwmon vsfw-dnswatch ssh; "
          "systemctl --failed --no-legend; ip -br addr; nft list tables; echo END-OF-CHECKS\n")
     m = expect(r"echo END-OF-CHECKS\r?\n(.*?)END-OF-CHECKS", 120)
     print(m.group(1).replace("\r", ""))

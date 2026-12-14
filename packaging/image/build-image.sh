@@ -45,7 +45,7 @@ less,nano-tiny
 
 mmdebstrap --variant=apt --mode=root --components=main --include="$PACKAGES" "$@" \
   --essential-hook='mkdir -p "$1/etc/initramfs-tools/conf.d" "$1/etc/kernel"' \
-  --essential-hook='printf "MODULES=list\nCOMPRESS=zstd\n" > "$1/etc/initramfs-tools/conf.d/vsfw.conf"' \
+  --essential-hook='printf "MODULES=list\nCOMPRESS=zstd\n# /run: a limit, not a reservation; systemd needs 16 MiB free there.\nRUNSIZE=64M\n" > "$1/etc/initramfs-tools/conf.d/vsfw.conf"' \
   --essential-hook='cp packaging/image/initramfs-modules "$1/etc/initramfs-tools/modules"' \
   --essential-hook="echo 'root=PARTUUID=$ROOT_UUID rw quiet console=tty0 console=ttyS0,115200' > \"\$1/etc/kernel/cmdline\"" \
   --essential-hook='echo debian > "$1/etc/kernel/entry-token"' \
