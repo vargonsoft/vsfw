@@ -757,26 +757,105 @@ fn conv_port(raw: &str, c: &Config) -> Result<String, String> {
 }
 
 /// Returns the ids of filter rules that belong to port forwards.
+/// pfSense schedule names may hold '-'; here they are identifiers.
+fn schedule_name(s: &str) -> String {
+    let mut o: String = s.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).take(32).collect();
+    if !o.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        o = format!("s_{o}").chars().take(32).collect();
+    }
+    o
+}
+
+fn import_schedules(root: Node, c: &mut Config, n: &mut Notes) {
+    let Some(all) = child(root, "schedules") else { return };
+    for s in kids(all, "schedule") {
+        let name = schedule_name(&text(s, "name"));
+        let mut sc = Schedule { name: name.clone(), description: text(s, "descr"), ranges: vec![] };
+        for t in kids(s, "timerange") {
+            let pos = text(t, "position");
+            if pos.is_empty() {
+                n.skip("Firewall", format!("Schedule {name}: a range on calendar dates ({}) is not supported; only weekly ranges are imported.", text(t, "rangedescr")));
+                continue;
+            }
+            let days: Vec<u8> = pos.split(',').filter_map(|d| d.trim().parse().ok()).filter(|d| (1..=7).contains(d)).collect();
+            let hm = |x: &str| -> String {
+                let (h, m) = x.split_once(':').unwrap_or((x, "00"));
+                if h == "23" && m == "59" { "24:00".into() } else { format!("{:0>2}:{:0>2}", h, m) }
+            };
+            let hour = text(t, "hour");
+            let Some((a, b)) = hour.split_once('-') else { continue };
+            sc.ranges.push(TimeRange { days, start: hm(a.trim()), end: hm(b.trim()) });
+        }
+        let bad = validate_schedule(&sc);
+        if bad.is_empty() {
+            n.info("Firewall", format!("Schedule {name} imported: {}.", sc.ranges.iter().map(TimeRange::text).collect::<Vec<_>>().join("; ")));
+            c.schedules.push(sc);
+        } else {
+            n.skip("Firewall", format!("Schedule {name} not imported: {}", bad.join(" ")));
+        }
+    }
+}
+
+/// pfSense separator colors.
+fn separator_color(s: &str) -> &'static str {
+    match s {
+        "bg-info" => "blue",
+        "bg-success" => "green",
+        "bg-warning" => "yellow",
+        "bg-danger" => "red",
+        _ => "gray",
+    }
+}
+
 fn import_filter(root: Node, c: &mut Config, n: &mut Notes) -> HashSet<String> {
     let mut assoc = HashSet::new();
+    import_schedules(root, c, n);
     let Some(f) = child(root, "filter") else { return assoc };
+    // For separators: per interface, how many rules were imported before each pfSense rule.
+    let mut before: HashMap<String, Vec<usize>> = HashMap::new();
     for r in kids(f, "rule") {
         let descr = text(r, "descr");
         let label = if descr.is_empty() { "(no description)".to_string() } else { format!("'{descr}'") };
+        let floating = has(r, "floating");
+        let key = if floating { FLOATING.to_string() } else { text(r, "interface") };
+        let count = c.rules.iter().filter(|x| x.interface == key).count();
+        before.entry(key).or_default().push(count);
         let aid = text(r, "associated-rule-id");
         if !aid.is_empty() {
             assoc.insert(aid);
             continue; // recreated from the port forward
         }
-        if has(r, "floating") {
-            n.skip("Firewall", format!("Floating rule {label} is not supported yet."));
-            continue;
-        }
-        let iface = text(r, "interface");
-        if c.iface(&iface).is_none() {
-            n.skip("Firewall", format!("Rule {label} is on interface '{iface}', which is not imported."));
-            continue;
-        }
+        let mut ifaces = vec![];
+        let mut direction = "in".to_string();
+        let iface = if floating {
+            if text(r, "quick").is_empty() {
+                n.skip("Firewall", format!("Floating rule {label} is not 'quick' (it would apply only when no later rule matches); not imported."));
+                continue;
+            }
+            let listed: Vec<String> = text(r, "interface").split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
+            ifaces = listed.iter().filter(|i| c.iface(i).is_some()).cloned().collect();
+            if !listed.is_empty() && ifaces.is_empty() {
+                n.skip("Firewall", format!("Floating rule {label} is on interfaces that are not imported."));
+                continue;
+            }
+            if ifaces.len() < listed.len() {
+                n.warn("Firewall", format!("Floating rule {label}: interfaces that are not imported were dropped from it."));
+            }
+            direction = match text(r, "direction").as_str() {
+                "out" => "out",
+                "any" => "any",
+                _ => "in",
+            }
+            .into();
+            FLOATING.to_string()
+        } else {
+            let iface = text(r, "interface");
+            if c.iface(&iface).is_none() {
+                n.skip("Firewall", format!("Rule {label} is on interface '{iface}', which is not imported."));
+                continue;
+            }
+            iface
+        };
         let action = text(r, "type");
         if !["pass", "block", "reject"].contains(&action.as_str()) {
             n.skip("Firewall", format!("Rule {label} has action '{action}', which is not supported."));
@@ -813,13 +892,40 @@ fn import_filter(root: Node, c: &mut Config, n: &mut Notes) -> HashSet<String> {
                 continue;
             }
         };
-        for (k, what) in [("gateway", "policy routing gateway"), ("sched", "schedule"), ("tag", "tag"), ("statetype", "state type")] {
+        for (k, what) in [("gateway", "policy routing gateway"), ("tag", "tag"), ("statetype", "state type"), ("max-src-nodes", "source address limit")] {
             let v = text(r, k);
             if !v.is_empty() && !(k == "statetype" && v == "keep state") {
                 n.warn("Firewall", format!("Rule {label}: {what} '{v}' ignored."));
             }
         }
+        let sched = text(r, "sched");
+        let schedule = if sched.is_empty() {
+            String::new()
+        } else if c.schedules.iter().any(|s| s.name == schedule_name(&sched)) {
+            schedule_name(&sched)
+        } else {
+            n.warn("Firewall", format!("Rule {label}: schedule '{sched}' was not imported; the rule applies at all times."));
+            String::new()
+        };
+        let num = |k: &str| text(r, k).parse::<u32>().unwrap_or(0);
+        // pfSense limits states per source; here, connections per source.
+        let max_src_conn = [num("max-src-conn"), num("max-src-states")].into_iter().filter(|x| *x > 0).min().unwrap_or(0);
+        let max_src_rate = match (num("max-src-conn-rate"), num("max-src-conn-rates")) {
+            (a, b) if a > 0 && b > 0 => format!("{a}/{b}"),
+            _ => String::new(),
+        };
+        let limited = max_src_conn > 0 || num("max") > 0 || !max_src_rate.is_empty();
+        if limited && action != "pass" {
+            n.warn("Firewall", format!("Rule {label}: connection limits on a {action} rule ignored."));
+        }
         c.rules.push(Rule {
+            schedule,
+            max_src_conn: if action == "pass" { max_src_conn } else { 0 },
+            max_src_rate: if action == "pass" { max_src_rate } else { String::new() },
+            max_states: if action == "pass" { num("max") } else { 0 },
+            interfaces: ifaces,
+            direction,
+            color: String::new(),
             enabled: !has(r, "disabled"),
             action,
             interface: iface,
@@ -834,7 +940,45 @@ fn import_filter(root: Node, c: &mut Config, n: &mut Notes) -> HashSet<String> {
         });
     }
     n.info("Firewall", format!("{} firewall rules imported.", c.rules.len()));
+    import_separators(f, c, n, &before);
     assoc
+}
+
+/// pfSense separators: <separator><lan><sep0><row>fr2</row><text>..</text><color>bg-info</color>.
+fn import_separators(f: Node, c: &mut Config, n: &mut Notes, before: &HashMap<String, Vec<usize>>) {
+    let Some(seps) = child(f, "separator") else { return };
+    let mut add: Vec<(usize, Rule)> = vec![];
+    for group in seps.children().filter(|x| x.is_element()) {
+        let key = match group.tag_name().name() {
+            "floatingrules" => FLOATING.to_string(),
+            k => k.to_string(),
+        };
+        if key != FLOATING && c.iface(&key).is_none() {
+            continue;
+        }
+        for s in group.children().filter(|x| x.is_element()) {
+            let txt = text(s, "text");
+            if txt.is_empty() {
+                continue;
+            }
+            // "frN": before pfSense's N-th rule of the interface.
+            let pf: usize = text(s, "row").trim_start_matches("fr").parse().unwrap_or(0);
+            let ours = before.get(&key).and_then(|v| v.get(pf).copied()).unwrap_or_else(|| c.rules.iter().filter(|x| x.interface == key).count());
+            // The position in the whole list: before the interface's ours-th rule, else after its last.
+            let of_iface: Vec<usize> = (0..c.rules.len()).filter(|&j| c.rules[j].interface == key).collect();
+            let pos = of_iface.get(ours).copied().unwrap_or_else(|| of_iface.last().map(|l| l + 1).unwrap_or(c.rules.len()));
+            add.push((pos, Rule { action: "separator".into(), interface: key.clone(), description: txt, color: separator_color(&text(s, "color")).into(), ..Rule::default() }));
+        }
+    }
+    let count = add.len();
+    add.sort_by_key(|(pos, _)| *pos);
+    // From the back, so earlier positions stay valid; stable for equal positions.
+    for (pos, r) in add.into_iter().rev() {
+        c.rules.insert(pos, r);
+    }
+    if count > 0 {
+        n.info("Firewall", format!("{count} rule separators imported."));
+    }
 }
 
 fn import_nat(root: Node, c: &mut Config, n: &mut Notes, assoc: &HashSet<String>) {
@@ -1546,7 +1690,7 @@ pub(crate) mod tests {
         let (c, notes) = run();
         // Associated port-forward rules fold into the forwards; the BlockList and
         // VPN rules are skipped.
-        let d: Vec<_> = c.rules.iter().map(|r| r.description.as_str()).collect();
+        let d: Vec<_> = c.rules.iter().filter(|r| !r.is_separator() && !r.is_floating()).map(|r| r.description.as_str()).collect();
         assert_eq!(
             d,
             [
@@ -1558,10 +1702,12 @@ pub(crate) mod tests {
                 "Web from trusted"
             ]
         );
+        let by = |d: &str| c.rules.iter().find(|r| r.description == d).unwrap();
         assert_eq!(c.rules[0].source, "lan-net");
-        assert_eq!((c.rules[2].source.as_str(), c.rules[2].destination.as_str()), ("opt1-net", "lan-net"));
-        assert_eq!(c.rules[3].destination, "opt1-address");
-        let web = &c.rules[5];
+        let keep = by("Keep guests out of LAN");
+        assert_eq!((keep.source.as_str(), keep.destination.as_str()), ("opt1-net", "lan-net"));
+        assert_eq!(by("Guest DNS").destination, "opt1-address");
+        let web = by("Web from trusted");
         assert_eq!((web.source.as_str(), web.destination.as_str(), web.destination_port.as_str()), ("Trusted", "Web_Servers", "Web_Ports"));
         assert!(notes.iter().any(|n| n.msg.contains("'Block list'") && n.msg.contains("BlockList")));
         assert_eq!(c.nat.port_forwards.len(), 2);
@@ -1615,6 +1761,26 @@ pub(crate) mod tests {
         assert_eq!(r[0].source, "lan");
         assert_eq!(pf_ddns_type("dynv6"), Some(("dynv6", false)));
         assert_eq!(pf_ddns_type("dynv6-v6"), Some(("dynv6", true)));
+    }
+
+    #[test]
+    fn filter_extras() {
+        let (c, notes) = run();
+        let sc = &c.schedules[0];
+        assert_eq!(sc.name, "Work_hours");
+        assert_eq!(sc.ranges.iter().map(TimeRange::text).collect::<Vec<_>>(), ["Mon-Fri 08:00-17:00", "Sat 10:00-24:00"]);
+        assert!(notes.iter().any(|n| n.msg.contains("calendar dates")));
+        let g = c.rules.iter().find(|r| r.description == "Guests to internet").unwrap();
+        assert_eq!((g.schedule.as_str(), g.max_src_conn, g.max_src_rate.as_str()), ("Work_hours", 50, "20/10"));
+        let f = c.rules.iter().find(|r| r.description == "No outbound SMTP").unwrap();
+        assert!(f.is_floating());
+        assert_eq!((f.interfaces.clone(), f.direction.as_str()), (vec!["wan".to_string()], "out"));
+        assert!(!c.rules.iter().any(|r| r.description == "Not quick"));
+        let opt1: Vec<&str> = c.rules.iter().filter(|r| r.interface == "opt1").map(|r| r.description.as_str()).collect();
+        assert_eq!(opt1, ["Guest rules", "Keep guests out of LAN", "Guest DNS", "Internet", "Guests to internet"]);
+        let fl: Vec<&str> = c.rules.iter().filter(|r| r.is_floating()).map(|r| r.description.as_str()).collect();
+        assert_eq!(fl, ["Mail", "No outbound SMTP"]);
+        assert!(crate::model::validate(&c).is_empty(), "{:?}", crate::model::validate(&c));
     }
 
     #[test]

@@ -149,40 +149,171 @@ fn verdict(action: &str) -> &'static str {
     }
 }
 
-/// One pfSense-style rule becomes one nft rule per address family.
-fn rule_lines(r: &Rule, idx: usize, c: &Config) -> Vec<String> {
+/// What one rule adds to the ruleset.
+#[derive(Default)]
+struct Parts {
+    /// Lines in the rule's chain.
+    lines: Vec<String>,
+    /// Set declarations (connection limits).
+    sets: Vec<String>,
+    /// A scheduled rule's own chain: its name and the lines it holds while active.
+    sched: Option<(String, Vec<String>)>,
+}
+
+/// One pfSense-style rule becomes one nft rule per address family. `prefix` is an
+/// extra match (floating rules: the interfaces), `sfx` keeps names apart.
+fn rule_parts(r: &Rule, idx: usize, c: &Config, prefix: &str, sfx: &str) -> Parts {
     let label = if r.description.is_empty() { format!("rule {}", idx + 1) } else { r.description.clone() };
+    let mut p = Parts::default();
+    if r.is_separator() {
+        return p;
+    }
     if !r.enabled {
-        return vec![format!("# disabled: {}", q(&label))];
+        p.lines.push(format!("# disabled: {}", q(&label)));
+        return p;
     }
     let fams: &[Fam] = match r.family.as_str() {
         "inet6" => &[Fam::V6],
         "inet46" => &[Fam::V4, Fam::V6],
         _ => &[Fam::V4],
     };
-    let mut out = vec![];
+    let mut tail = vec!["counter".to_string()];
+    if r.log {
+        tail.push(format!("log prefix \"vsfw rule {}: \"", idx + 1));
+    }
+    tail.push(verdict(&r.action).into());
+    tail.push(format!("comment \"{}\"", q(&label)));
+    let tail = tail.join(" ");
+    let chain = format!("sched_{}{sfx}", idx + 1);
+    let mut inner = vec![];
     for &fam in fams {
         let (Ok(s), Ok(d)) = (addr_match(&r.source, Dir::Src, fam, c), addr_match(&r.destination, Dir::Dst, fam, c)) else {
             continue; // no address of this family to match
         };
         let mut m = vec![fam.nfproto().to_string()];
+        if !prefix.is_empty() {
+            m.push(prefix.to_string());
+        }
         m.extend(s);
         m.extend(d);
         m.extend(proto_match(&r.protocol, fam).map(String::from));
         m.extend(port_match(&r.source_port, "sport", c));
         m.extend(port_match(&r.destination_port, "dport", c));
-        m.push("counter".into());
-        if r.log {
-            m.push(format!("log prefix \"vsfw rule {}: \"", idx + 1));
+        let m = m.join(" ");
+        // Connection limits: drop new connections over a limit before the rule allows them.
+        let (ip, typ) = (fam.ip(), if fam == Fam::V4 { "ipv4_addr" } else { "ipv6_addr" });
+        let mut limits = vec![];
+        if r.max_src_conn > 0 {
+            let set = format!("lim_{}{sfx}_{}", idx + 1, fam.suffix());
+            p.sets.push(format!("set {set} {{ type {typ}; size 65535; flags dynamic; }}"));
+            limits.push(format!(
+                "{} ct state new add @{set} {{ {ip} saddr ct count over {} }} counter drop comment \"{}: connections per source\"",
+                fam.nfproto(),
+                r.max_src_conn,
+                q(&label)
+            ));
         }
-        m.push(verdict(&r.action).into());
-        m.push(format!("comment \"{}\"", q(&label)));
-        out.push(m.join(" "));
+        if let Some((n, secs)) = parse_rate(&r.max_src_rate) {
+            let set = format!("rate_{}{sfx}_{}", idx + 1, fam.suffix());
+            p.sets.push(format!("set {set} {{ type {typ}; size 65535; flags dynamic,timeout; timeout 1h; }}"));
+            // N per S seconds: a bucket of N refilled at N/S per second.
+            let per_hour = (u64::from(n) * 3600).div_ceil(u64::from(secs)).max(1);
+            limits.push(format!(
+                "{} ct state new update @{set} {{ {ip} saddr limit rate over {per_hour}/hour burst {n} packets }} counter drop comment \"{}: new connections per source\"",
+                fam.nfproto(),
+                q(&label)
+            ));
+        }
+        if r.max_states > 0 {
+            limits.push(format!("ct state new ct count over {} counter drop comment \"{}: connections in total\"", r.max_states, q(&label)));
+        }
+        if r.schedule.is_empty() {
+            for l in &limits {
+                p.lines.push(format!("{m} {l}"));
+            }
+            p.lines.push(format!("{m} {tail}"));
+        } else {
+            p.lines.push(format!("{m} jump {chain} comment \"{} (schedule {})\"", q(&label), r.schedule));
+            inner.extend(limits);
+        }
     }
-    if out.is_empty() {
-        out.push(format!("# skipped (no addresses of this family): {}", q(&label)));
+    if p.lines.is_empty() {
+        p.lines.push(format!("# skipped (no addresses of this family): {}", q(&label)));
+    } else if !r.schedule.is_empty() {
+        inner.push(tail);
+        p.sched = Some((chain, inner));
+    }
+    p
+}
+
+/// Device match for a floating rule's interfaces ("" = every interface).
+fn floating_devs(c: &Config, r: &Rule, io: &str) -> Option<String> {
+    if r.interfaces.is_empty() {
+        return Some(String::new());
+    }
+    let devs: Vec<String> = r.interfaces.iter().filter_map(|id| c.iface(id).filter(|i| i.enabled)).map(|i| i.device.clone()).collect();
+    (!devs.is_empty()).then(|| format!("{io} {}", dev_set(&devs)))
+}
+
+/// Every rule's parts, by chain: (chain, parts).
+fn all_parts(c: &Config) -> Vec<(String, Parts)> {
+    let mut out = vec![];
+    for (n, r) in c.rules.iter().enumerate() {
+        if r.is_floating() {
+            for (dir, io, chain) in [("in", "iifname", "float_in"), ("out", "oifname", "float_out")] {
+                if r.direction != dir && r.direction != "any" {
+                    continue;
+                }
+                let sfx = if dir == "out" { "_out" } else { "" };
+                let parts = match floating_devs(c, r, io) {
+                    Some(pre) => rule_parts(r, n, c, &pre, sfx),
+                    None => Parts { lines: vec![format!("# no enabled interface: {}", q(&r.description))], ..Default::default() },
+                };
+                out.push((chain.to_string(), parts));
+            }
+        } else if c.iface(&r.interface).is_some_and(|i| i.enabled) {
+            out.push((format!("rules_{}", r.interface), rule_parts(r, n, c, "", "")));
+        }
     }
     out
+}
+
+fn has_floating(c: &Config) -> bool {
+    c.rules.iter().any(|r| r.is_floating() && !r.is_separator())
+}
+
+/// The scheduled rules' chains and what each holds while its schedule is active.
+pub fn schedule_chains(c: &Config) -> Vec<crate::schedules::Chain> {
+    let mut out = vec![];
+    for (n, r) in c.rules.iter().enumerate() {
+        if r.schedule.is_empty() {
+            continue;
+        }
+        for p in all_parts_of(c, n, r) {
+            if let Some((chain, lines)) = p.sched {
+                out.push(crate::schedules::Chain { chain, schedule: r.schedule.clone(), lines });
+            }
+        }
+    }
+    out
+}
+
+fn all_parts_of(c: &Config, n: usize, r: &Rule) -> Vec<Parts> {
+    if r.is_floating() {
+        let mut v = vec![];
+        for (dir, io) in [("in", "iifname"), ("out", "oifname")] {
+            if r.direction == dir || r.direction == "any" {
+                if let Some(pre) = floating_devs(c, r, io) {
+                    v.push(rule_parts(r, n, c, &pre, if dir == "out" { "_out" } else { "" }));
+                }
+            }
+        }
+        v
+    } else if c.iface(&r.interface).is_some_and(|i| i.enabled) {
+        vec![rule_parts(r, n, c, "", "")]
+    } else {
+        vec![]
+    }
 }
 
 fn mgmt_ports(c: &Config) -> String {
@@ -277,16 +408,40 @@ pub fn generate(c: &Config) -> String {
     }
     l!("");
 
-    // --- user rules, per interface
-    for i in &active {
-        l!("\t# Firewall > Rules > {}", i.label());
-        l!("\tchain rules_{} {{", i.id);
-        for (n, r) in c.rules.iter().enumerate().filter(|(_, r)| r.interface == i.id) {
-            for line in rule_lines(r, n, c) {
+    // --- user rules: floating, then per interface
+    let parts = all_parts(c);
+    let sets: Vec<&String> = parts.iter().flat_map(|(_, p)| &p.sets).collect();
+    if !sets.is_empty() {
+        l!("\t# Connection limits of rules");
+        for set in sets {
+            l!("\t{set}");
+        }
+        l!("");
+    }
+    let mut chains: Vec<(String, String)> = vec![];
+    if has_floating(c) {
+        chains.push(("float_in".into(), "Firewall > Rules > Floating (inbound)".into()));
+        chains.push(("float_out".into(), "Firewall > Rules > Floating (outbound)".into()));
+    }
+    chains.extend(active.iter().map(|i| (format!("rules_{}", i.id), format!("Firewall > Rules > {}", i.label()))));
+    for (chain, title) in &chains {
+        l!("\t# {title}");
+        l!("\tchain {chain} {{");
+        for (_, p) in parts.iter().filter(|(ch, _)| ch == chain) {
+            for line in &p.lines {
                 l!("\t\t{line}");
             }
         }
         l!("\t}}");
+        l!("");
+    }
+    let sched: Vec<&String> = parts.iter().filter_map(|(_, p)| p.sched.as_ref().map(|(ch, _)| ch)).collect();
+    if !sched.is_empty() {
+        l!("\t# Scheduled rules: vsfw-schedules fills these while their schedule is active.");
+        for ch in sched {
+            l!("\tchain {ch} {{");
+            l!("\t}}");
+        }
         l!("");
     }
 
@@ -404,6 +559,9 @@ pub fn generate(c: &Config) -> String {
         "\t\ticmpv6 type {{ nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, nd-router-solicit, packet-too-big, destination-unreachable, time-exceeded, parameter-problem }} accept comment \"IPv6 essentials\""
     );
     l!("\t\ticmp type {{ destination-unreachable, time-exceeded, parameter-problem }} accept");
+    if has_floating(c) {
+        l!("\t\tjump float_in");
+    }
     for i in &active {
         l!("\t\tiifname \"{}\" jump in_{}", q(&i.device), i.id);
     }
@@ -422,6 +580,10 @@ pub fn generate(c: &Config) -> String {
     if !wan_devs.is_empty() {
         l!("\t\toifname {} tcp flags syn tcp option maxseg size set rt mtu comment \"MSS clamping\"", dev_set(&wan_devs));
     }
+    if has_floating(c) {
+        l!("\t\tjump float_in");
+        l!("\t\tjump float_out");
+    }
     for i in &active {
         l!("\t\tiifname \"{}\" jump fwd_{}", q(&i.device), i.id);
     }
@@ -434,6 +596,10 @@ pub fn generate(c: &Config) -> String {
     l!("");
     l!("\tchain output {{");
     l!("\t\ttype filter hook output priority filter; policy accept;");
+    if has_floating(c) {
+        l!("\t\tct state established,related accept");
+        l!("\t\tjump float_out");
+    }
     l!("\t}}");
     l!("");
 
@@ -507,6 +673,27 @@ pub fn generate(c: &Config) -> String {
 mod tests {
     use super::*;
     use crate::confgen::tests::sample;
+
+    #[test]
+    fn extras() {
+        let c = sample();
+        let s = generate(&c);
+        let n = c.rules.iter().position(|r| r.description == "Guests to internet").unwrap() + 1;
+        // Scheduled: a jump to the rule's chain, which starts empty.
+        assert!(s.contains(&format!("jump sched_{n} comment \"Guests to internet (schedule Work_hours)\"")), "{s}");
+        assert!(s.contains(&format!("\tchain sched_{n} {{\n\t}}")));
+        assert!(s.contains(&format!("set lim_{n}_4 {{ type ipv4_addr; size 65535; flags dynamic; }}")));
+        let ch = schedule_chains(&c);
+        assert_eq!(ch.len(), 1);
+        assert_eq!(ch[0].lines.len(), 3, "{:?}", ch[0].lines);
+        assert!(ch[0].lines[0].contains(&format!("add @lim_{n}_4 {{ ip saddr ct count over 50 }} counter drop")));
+        assert!(ch[0].lines[1].contains("limit rate over 7200/hour burst 20 packets"));
+        assert!(ch[0].lines[2].starts_with("counter accept"));
+        // Floating, outbound on the WAN; separators produce nothing.
+        assert!(s.contains("chain float_out {\n\t\tmeta nfproto ipv4 oifname \"ens18\" meta l4proto tcp th dport 25 counter drop comment \"No outbound SMTP\""), "{s}");
+        assert!(s.contains("\t\tjump float_out\n"));
+        assert!(!s.contains("Guest rules"));
+    }
 
     #[test]
     fn ruleset_shape() {

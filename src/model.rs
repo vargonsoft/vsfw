@@ -33,6 +33,8 @@ pub struct Config {
     pub interfaces: Vec<Interface>,
     pub aliases: Vec<Alias>,
     pub rules: Vec<Rule>,
+    /// Firewall > Schedules: weekly time ranges that rules can be limited to.
+    pub schedules: Vec<Schedule>,
     pub dhcp4: Vec<Dhcp4>,
     pub dhcp6: Vec<Dhcp6>,
     pub users: Vec<User>,
@@ -433,6 +435,7 @@ impl Default for Config {
                 },
             ],
             aliases: vec![],
+            schedules: vec![],
             rules: vec![
                 Rule { interface: "lan".into(), source: "lan-net".into(), description: "Default allow LAN to any rule".into(), ..Rule::default() },
                 Rule {
@@ -796,6 +799,155 @@ pub struct Rule {
     pub destination_port: String,
     pub log: bool,
     pub description: String,
+    /// Schedule name: the rule applies only while the schedule is active.
+    pub schedule: String,
+    /// Pass rules: most concurrent connections per source address (0: no limit).
+    pub max_src_conn: u32,
+    /// Pass rules: most new connections per source address, "N/S" (N per S seconds).
+    pub max_src_rate: String,
+    /// Pass rules: most connections through the rule in total (0: no limit).
+    pub max_states: u32,
+    /// Floating rules (interface "floating"): interface ids; empty: all.
+    pub interfaces: Vec<String>,
+    /// Floating rules: in | out | any
+    pub direction: String,
+    /// Separators (action "separator"): blue | green | yellow | red | gray
+    pub color: String,
+}
+
+/// The pseudo-interface of floating rules.
+pub const FLOATING: &str = "floating";
+
+impl Rule {
+    pub fn is_separator(&self) -> bool {
+        self.action == "separator"
+    }
+    pub fn is_floating(&self) -> bool {
+        self.interface == FLOATING
+    }
+}
+
+/// A weekly schedule.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Schedule {
+    pub name: String,
+    pub description: String,
+    pub ranges: Vec<TimeRange>,
+}
+
+/// Days of the week (1 = Monday ... 7 = Sunday) and a time of day, start
+/// inclusive, end exclusive ("24:00": the end of the day).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct TimeRange {
+    pub days: Vec<u8>,
+    pub start: String,
+    pub end: String,
+}
+
+pub const DAY_NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+/// Minutes since midnight of "HH:MM" (24:00 allowed).
+pub fn hhmm_minutes(s: &str) -> Option<u32> {
+    let (h, m) = s.split_once(':')?;
+    let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+    (m < 60 && (h < 24 || (h == 24 && m == 0)) && s.len() <= 5).then_some(h * 60 + m)
+}
+
+impl TimeRange {
+    /// Whether the range covers this weekday (1-7) and minute of the day.
+    pub fn covers(&self, weekday: u8, minute: u32) -> bool {
+        let (Some(a), Some(b)) = (hhmm_minutes(&self.start), hhmm_minutes(&self.end)) else { return false };
+        self.days.contains(&weekday) && a <= minute && minute < b
+    }
+
+    /// "Mon-Fri 08:00-17:00"
+    pub fn text(&self) -> String {
+        let mut d = self.days.clone();
+        d.sort_unstable();
+        d.dedup();
+        let days = if d.len() == 7 {
+            "Daily".to_string()
+        } else {
+            // Runs of consecutive days as "Mon-Fri".
+            let mut parts = vec![];
+            let mut i = 0;
+            while i < d.len() {
+                let mut j = i;
+                while j + 1 < d.len() && d[j + 1] == d[j] + 1 {
+                    j += 1;
+                }
+                let name = |x: u8| DAY_NAMES.get(usize::from(x).wrapping_sub(1)).copied().unwrap_or("?");
+                parts.push(if j >= i + 2 { format!("{}-{}", name(d[i]), name(d[j])) } else { (i..=j).map(|k| name(d[k])).collect::<Vec<_>>().join(",") });
+                i = j + 1;
+            }
+            parts.join(",")
+        };
+        format!("{days} {}-{}", self.start, self.end)
+    }
+
+    /// Parse "Mon-Fri 08:00-17:00", "Sat,Sun 10:00-14:00" or "Daily 00:00-24:00".
+    pub fn parse(s: &str) -> Result<TimeRange, String> {
+        let (days, times) = s.trim().rsplit_once(char::is_whitespace).ok_or_else(|| format!("'{s}': days and a time range are needed, e.g. Mon-Fri 08:00-17:00."))?;
+        let day = |x: &str| DAY_NAMES.iter().position(|n| n.eq_ignore_ascii_case(x.get(..3).unwrap_or(x))).map(|p| p as u8 + 1);
+        let mut out = vec![];
+        for part in days.split([',', ' ']).filter(|p| !p.is_empty()) {
+            if part.eq_ignore_ascii_case("daily") {
+                out.extend(1..=7);
+            } else if let Some((a, b)) = part.split_once('-') {
+                let (Some(a), Some(b)) = (day(a), day(b)) else { return Err(format!("'{part}' is not a range of days.")) };
+                let mut x = a;
+                loop {
+                    out.push(x);
+                    if x == b {
+                        break;
+                    }
+                    x = x % 7 + 1;
+                }
+            } else {
+                out.push(day(part).ok_or_else(|| format!("'{part}' is not a day."))?);
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        let (start, end) = times.split_once('-').ok_or_else(|| format!("'{times}' is not a time range (HH:MM-HH:MM)."))?;
+        let r = TimeRange { days: out, start: start.trim().into(), end: end.trim().into() };
+        match (hhmm_minutes(&r.start), hhmm_minutes(&r.end)) {
+            (Some(a), Some(b)) if a < b && a < 24 * 60 => Ok(r),
+            (Some(_), Some(_)) => Err(format!("'{times}': the end must be after the start (use two ranges to cross midnight).")),
+            _ => Err(format!("'{times}' is not a time range (HH:MM-HH:MM).")),
+        }
+    }
+}
+
+impl Schedule {
+    pub fn active(&self, weekday: u8, minute: u32) -> bool {
+        self.ranges.iter().any(|r| r.covers(weekday, minute))
+    }
+}
+
+pub fn valid_schedule_name(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 32 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && s.starts_with(|c: char| c.is_ascii_alphabetic())
+}
+
+pub fn validate_schedule(s: &Schedule) -> Vec<String> {
+    let mut e = vec![];
+    if !valid_schedule_name(&s.name) {
+        e.push(format!("'{}' is not a schedule name: letters, digits and _, starting with a letter, at most 32.", s.name));
+    }
+    if s.ranges.is_empty() {
+        e.push("A schedule needs at least one time range.".into());
+    }
+    for r in &s.ranges {
+        if r.days.is_empty() || r.days.iter().any(|d| !(1..=7).contains(d)) {
+            e.push(format!("{}: no valid days.", r.text()));
+        }
+        if !matches!((hhmm_minutes(&r.start), hhmm_minutes(&r.end)), (Some(a), Some(b)) if a < b) {
+            e.push(format!("{}: not a valid time range.", r.text()));
+        }
+    }
+    e
 }
 
 impl Default for Rule {
@@ -812,9 +964,25 @@ impl Default for Rule {
             destination_port: String::new(),
             log: false,
             description: String::new(),
+            schedule: String::new(),
+            max_src_conn: 0,
+            max_src_rate: String::new(),
+            max_states: 0,
+            interfaces: vec![],
+            direction: "in".into(),
+            color: String::new(),
         }
     }
 }
+
+/// "N/S": N connections per S seconds.
+pub fn parse_rate(s: &str) -> Option<(u32, u32)> {
+    let (n, t) = s.split_once('/')?;
+    let (n, t): (u32, u32) = (n.trim().parse().ok()?, t.trim().parse().ok()?);
+    (n > 0 && t > 0 && t <= 86_400).then_some((n, t))
+}
+
+pub const SEPARATOR_COLORS: &[(&str, &str)] = &[("blue", "Blue"), ("green", "Green"), ("yellow", "Yellow"), ("red", "Red"), ("gray", "Gray")];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -1235,6 +1403,10 @@ impl Config {
         if n > 0 {
             r.push(format!("{n} firewall rules"));
         }
+        let n = self.rules.iter().filter(|x| x.is_floating() && x.interfaces.iter().any(|i| i == id)).count();
+        if n > 0 {
+            r.push(format!("{n} floating rules"));
+        }
         let (net, addr) = (format!("{id}-net"), format!("{id}-address"));
         let n = self.rules.iter().filter(|x| [&x.source, &x.destination].iter().any(|s| **s == net || **s == addr)).count();
         if n > 0 {
@@ -1618,11 +1790,42 @@ pub fn validate_alias(c: &Config, a: &Alias) -> Vec<String> {
 /// Validate one firewall rule; returns human-readable problems.
 pub fn validate_rule(c: &Config, r: &Rule) -> Vec<String> {
     let mut e = vec![];
+    if c.iface(&r.interface).is_none() && !r.is_floating() {
+        e.push(format!("Interface '{}' does not exist.", r.interface));
+    }
+    if r.is_separator() {
+        if r.description.trim().is_empty() {
+            e.push("A separator needs a text.".into());
+        }
+        if !SEPARATOR_COLORS.iter().any(|(k, _)| *k == r.color) {
+            e.push(format!("Unknown color '{}'.", r.color));
+        }
+        return e;
+    }
     if !["pass", "block", "reject"].contains(&r.action.as_str()) {
         e.push(format!("Unknown action '{}'.", r.action));
     }
-    if c.iface(&r.interface).is_none() {
-        e.push(format!("Interface '{}' does not exist.", r.interface));
+    if r.is_floating() {
+        for i in &r.interfaces {
+            if c.iface(i).is_none() {
+                e.push(format!("Interface '{i}' does not exist."));
+            }
+        }
+        if !["in", "out", "any"].contains(&r.direction.as_str()) {
+            e.push(format!("Unknown direction '{}'.", r.direction));
+        }
+    } else if !r.interfaces.is_empty() {
+        e.push("Only floating rules have a list of interfaces.".into());
+    }
+    if !r.schedule.is_empty() && !c.schedules.iter().any(|s| s.name == r.schedule) {
+        e.push(format!("Schedule '{}' does not exist.", r.schedule));
+    }
+    let limited = r.max_src_conn > 0 || r.max_states > 0 || !r.max_src_rate.is_empty();
+    if limited && r.action != "pass" {
+        e.push("Connection limits apply to Allow rules only.".into());
+    }
+    if !r.max_src_rate.is_empty() && parse_rate(&r.max_src_rate).is_none() {
+        e.push(format!("'{}' is not a connection rate: N/S, N new connections per S seconds (S at most 86400).", r.max_src_rate));
     }
     if !["inet", "inet6", "inet46"].contains(&r.family.as_str()) {
         e.push(format!("Unknown address family '{}'.", r.family));
@@ -1924,6 +2127,13 @@ pub fn validate(c: &Config) -> Vec<String> {
         if let Err(m) = c.expand_alias(&a.name) {
             e.push(format!("Alias {}: {m}.", a.name));
         }
+    }
+    let mut snames = std::collections::HashSet::new();
+    for s in &c.schedules {
+        if !snames.insert(s.name.as_str()) {
+            e.push(format!("Schedule '{}' is defined twice.", s.name));
+        }
+        e.extend(validate_schedule(s).into_iter().map(|m| format!("Schedule {}: {m}", s.name)));
     }
     for (n, r) in c.rules.iter().enumerate() {
         for m in validate_rule(c, r) {

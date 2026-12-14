@@ -8,10 +8,8 @@ use axum::extract::Path;
 use maud::{Markup, PreEscaped, html};
 
 fn iface_tabs(c: &Config, active: &str) -> Markup {
-    let items: Vec<(String, String)> = c
-        .interfaces
-        .iter()
-        .map(|i| (if i.enabled { i.label() } else { format!("{} (off)", i.label()) }, format!("/firewall/rules/{}", i.id)))
+    let items: Vec<(String, String)> = std::iter::once(("Floating".to_string(), format!("/firewall/rules/{FLOATING}")))
+        .chain(c.interfaces.iter().map(|i| (if i.enabled { i.label() } else { format!("{} (off)", i.label()) }, format!("/firewall/rules/{}", i.id))))
         .collect();
     let refs: Vec<(&str, &str)> = items.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
     tabs(&refs, active)
@@ -59,10 +57,45 @@ fn from_cell(c: &Config, r: &Rule) -> Markup {
 }
 
 fn iface_name(c: &Config, id: &str) -> String {
+    if id == FLOATING {
+        return "Floating".into();
+    }
     c.iface(id).map(|i| i.label()).unwrap_or_else(|| id.to_uppercase())
 }
 
+/// Tags after a rule's description: schedule, limits, floating interfaces.
+fn rule_tags(c: &Config, r: &Rule) -> Markup {
+    let limits: Vec<String> = [
+        (r.max_src_conn > 0).then(|| format!("{} per source", r.max_src_conn)),
+        (!r.max_src_rate.is_empty()).then(|| format!("{}s per source", r.max_src_rate)),
+        (r.max_states > 0).then(|| format!("{} in total", r.max_states)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    html! {
+        @if !r.schedule.is_empty() {
+            @let on = c.schedules.iter().find(|x| x.name == r.schedule).is_some_and(|x| { let (d, m) = crate::syslog::local_week_minute(); x.active(d, m) });
+            " " a.log-tag href="/firewall/schedules" title=(if on { "Schedule active now" } else { "Schedule not active now: the rule does not apply" }) { "⏱ " (r.schedule) @if !on { " (off)" } }
+        }
+        @if !limits.is_empty() { " " span.log-tag title="Connection limits" { "≤ " (limits.join(", ")) } }
+    }
+}
+
+fn floating_where(c: &Config, r: &Rule) -> String {
+    let ifs = if r.interfaces.is_empty() { "any interface".to_string() } else { r.interfaces.iter().map(|i| iface_name(c, i)).collect::<Vec<_>>().join(", ") };
+    let dir = match r.direction.as_str() {
+        "out" => "out",
+        "any" => "in/out",
+        _ => "in",
+    };
+    format!("{dir}: {ifs}")
+}
+
 pub async fn rules(State(st): State<S>, Extension(s): Extension<Sess>, Path(iface): Path<String>) -> Response {
+    if iface == FLOATING {
+        return floating(st, s).await;
+    }
     let ctx = st.ctx(&s).await;
     let c = st.config().await;
     let Some(w) = c.iface(&iface) else { return not_found() };
@@ -104,23 +137,7 @@ pub async fn rules(State(st): State<S>, Extension(s): Extension<Sess>, Path(ifac
                             td { "Automatic: anti-lockout (management access)" } td.actions {} }
                     }
                     @if list.is_empty() { (empty_row(7, "No user-defined rules. Traffic not permitted above is blocked.")) }
-                    @for (pos, (i, r)) in list.iter().enumerate() {
-                        @let href = format!("{base}/edit/{i}");
-                        tr class=[(!r.enabled).then_some("disabled")] data-href=(href) tabindex="0" title="Edit rule" {
-                            td { (switch_btn(&format!("{base}/{i}/toggle"), r.enabled, "this rule", None)) }
-                            td { (action_icon(&r.action, true)) @if r.log { span.log-tag title="Logged" { "log" } } }
-                            td { (from_cell(&c, r)) }
-                            td { (addr_label(&c, &r.destination)) }
-                            td { (service_cell(&c, r)) }
-                            td { (r.description) }
-                            td.actions {
-                                a.icon-btn href=(href) title="Edit" aria-label="Edit" { (PreEscaped(ICON_EDIT)) }
-                                @if pos > 0 { (post_btn(&format!("{base}/{i}/up"), ICON_UP, "Move up", "", None)) } @else { span.icon-btn {} }
-                                @if pos + 1 < list.len() { (post_btn(&format!("{base}/{i}/down"), ICON_DOWN, "Move down", "", None)) } @else { span.icon-btn {} }
-                                (post_btn(&format!("{base}/{i}/delete"), ICON_DELETE, "Delete", "danger", Some("Delete this rule?")))
-                            }
-                        }
-                    }
+                    (rule_rows(&c, &base, &list, false))
                     tr.auto.default-deny { td {} td { (action_icon("block", true)) } td { "any" } td { "any" } td { "Any" }
                         td { "Automatic: default deny (all unmatched traffic)" } td.actions {} }
                 }
@@ -128,20 +145,107 @@ pub async fn rules(State(st): State<S>, Extension(s): Extension<Sess>, Path(ifac
         }))
         div.form-actions {
             a.btn.btn-success href={ (base) "/edit/new" } { (PreEscaped(ICON_ADD)) " Add rule" }
+            a.btn.btn-default href={ (base) "/separator/new" } { "Add separator" }
         }
     };
     html(page(&ctx, &["Firewall", "Rules", &w.label()], body))
 }
 
+/// The user rules of one tab, separators included.
+fn rule_rows(c: &Config, base: &str, list: &[(usize, &Rule)], floating: bool) -> Markup {
+    let cols = 7;
+    html! {
+        @for (pos, (i, r)) in list.iter().enumerate() {
+            @let moves = html! {
+                @if pos > 0 { (post_btn(&format!("{base}/{i}/up"), ICON_UP, "Move up", "", None)) } @else { span.icon-btn {} }
+                @if pos + 1 < list.len() { (post_btn(&format!("{base}/{i}/down"), ICON_DOWN, "Move down", "", None)) } @else { span.icon-btn {} }
+            };
+            @if r.is_separator() {
+                @let href = format!("{base}/separator/{i}");
+                tr class={ "separator sep-" (r.color) } data-href=(href) tabindex="0" title="Edit separator" {
+                    td colspan=(cols - 1) { (r.description) }
+                    td.actions {
+                        a.icon-btn href=(href) title="Edit" aria-label="Edit" { (PreEscaped(ICON_EDIT)) }
+                        (moves)
+                        (post_btn(&format!("{base}/{i}/delete"), ICON_DELETE, "Delete", "danger", Some("Delete this separator?")))
+                    }
+                }
+            } @else {
+                @let href = format!("{base}/edit/{i}");
+                tr class=[(!r.enabled).then_some("disabled")] data-href=(href) tabindex="0" title="Edit rule" {
+                    td { (switch_btn(&format!("{base}/{i}/toggle"), r.enabled, "this rule", None)) }
+                    td { (action_icon(&r.action, true)) @if r.log { span.log-tag title="Logged" { "log" } } }
+                    td { (from_cell(c, r)) @if floating { div.small.muted { (floating_where(c, r)) } } }
+                    td { (addr_label(c, &r.destination)) }
+                    td { (service_cell(c, r)) }
+                    td { (r.description) (rule_tags(c, r)) }
+                    td.actions {
+                        a.icon-btn href=(href) title="Edit" aria-label="Edit" { (PreEscaped(ICON_EDIT)) }
+                        (moves)
+                        (post_btn(&format!("{base}/{i}/delete"), ICON_DELETE, "Delete", "danger", Some("Delete this rule?")))
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn floating(st: S, s: Sess) -> Response {
+    let ctx = st.ctx(&s).await;
+    let c = st.config().await;
+    let base = format!("/firewall/rules/{FLOATING}");
+    let list: Vec<(usize, &Rule)> = c.rules.iter().enumerate().filter(|(_, r)| r.is_floating()).collect();
+    let body = html! {
+        (iface_tabs(&c, &base))
+        p.lead {
+            "Floating rules apply to several interfaces at once, and to traffic entering (in) or leaving (out) them. They are evaluated before "
+            "the rules of the interface tabs; the first match applies. Outbound rules also apply to connections the firewall itself opens."
+        }
+        (panel_flush("Floating Rules", html! {
+            table.table.rules {
+                thead { tr { th.w-switch { "On" } th.w-icon {} th { "From" } th { "To" } th { "Service" } th { "Description" } th.actions { "Actions" } } }
+                tbody {
+                    @if list.is_empty() { (empty_row(7, "No floating rules.")) }
+                    (rule_rows(&c, &base, &list, true))
+                }
+            }
+        }))
+        div.form-actions {
+            a.btn.btn-success href={ (base) "/edit/new" } { (PreEscaped(ICON_ADD)) " Add rule" }
+            a.btn.btn-default href={ (base) "/separator/new" } { "Add separator" }
+        }
+    };
+    html(page(&ctx, &["Firewall", "Rules", "Floating"], body))
+}
+
 fn rule_form(c: &Config, r: &Rule, errs: &[String], cancel: &str) -> Markup {
     let ifs = iface_choices(c, |_| true);
+    let scheds: Vec<(String, String)> = std::iter::once((String::new(), "Always".to_string()))
+        .chain(c.schedules.iter().map(|x| (x.name.clone(), if x.description.is_empty() { x.name.clone() } else { format!("{} ({})", x.name, x.description) })))
+        .collect();
+    let limited = r.max_src_conn > 0 || r.max_states > 0 || !r.max_src_rate.is_empty();
     html! {
         (errors(errs))
         form method="post" {
             (panel("Firewall Rule", html! {
                 (select_field("Action", "action", &r.action, ACTIONS, "Block discards packets without a response. Reject returns a TCP reset or ICMP unreachable message."))
                 (check_field("Disabled", "disabled", !r.enabled, "Disable this rule", "The rule is retained but not applied."))
-                (select_field("Interface", "interface", &r.interface, &as_opts(&ifs), "The rule applies to traffic entering the firewall on this interface."))
+                @if r.is_floating() {
+                    input type="hidden" name="interface" value=(FLOATING);
+                    div.form-row {
+                        span.label { "Interfaces" }
+                        div.field {
+                            @for i in &c.interfaces {
+                                label.check { input type="checkbox" name={ "if_" (i.id) } checked[r.interfaces.contains(&i.id)]; " " (i.label()) }
+                            }
+                            div.help { "None checked: every interface." }
+                        }
+                    }
+                    (select_field("Direction", "direction", &r.direction, &[("in", "In: traffic entering the interfaces"), ("out", "Out: traffic leaving the interfaces"), ("any", "Both")], ""))
+                } @else {
+                    (select_field("Interface", "interface", &r.interface, &as_opts(&ifs), "The rule applies to traffic entering the firewall on this interface."))
+                }
+                (select_field("Schedule", "schedule", &r.schedule, &as_opts(&scheds), "The rule applies only while the schedule is active (Firewall > Schedules). Connections opened while it was active continue after it ends."))
             }))
             (panel("Traffic", html! {
                 (addr_picker(c, "From", "source", &r.source, "Source of the traffic.", AddrChoices { firewall: true, interfaces: true }))
@@ -150,11 +254,17 @@ fn rule_form(c: &Config, r: &Rule, errs: &[String], cancel: &str) -> Markup {
                 (port_picker(c, "Destination port", "destination_port", &r.destination_port, "Applies to TCP and UDP only.", true, true))
                 (select_field("IP version", "family", &r.family, FAMILIES, ""))
             }))
-            details.panel-details open[!r.source_port.is_empty() || r.log] {
+            details.panel-details open[!r.source_port.is_empty() || r.log || limited] {
                 summary { "Advanced options" }
                 (panel("Advanced", html! {
                     (port_picker(c, "Source port", "source_port", &r.source_port, "Normally Any. Clients use random source ports.", true, true))
                     (check_field("Log", "log", r.log, "Log packets that match this rule", ""))
+                }))
+                (panel("Connection Limits", html! {
+                    p.muted.small { "Allow rules only. New connections over a limit are dropped. Blank or 0: no limit." }
+                    (text_field("Per source", "max_src_conn", &if r.max_src_conn > 0 { r.max_src_conn.to_string() } else { String::new() }, "Most open connections from one source address."))
+                    (text_field("Rate per source", "max_src_rate", &r.max_src_rate, "Most new connections from one source address: N/S for N per S seconds, e.g. 10/60."))
+                    (text_field("In total", "max_states", &if r.max_states > 0 { r.max_states.to_string() } else { String::new() }, "Most open connections through this rule, per IP version."))
                 }))
             }
             (panel("Description", html! {
@@ -170,6 +280,7 @@ pub async fn rule_edit(State(st): State<S>, Extension(s): Extension<Sess>, Path(
     let c = st.config().await;
     let r = match parse_idx(&idx) {
         Some(Idx::New) => Rule { interface: iface.clone(), family: "inet46".into(), ..Default::default() },
+        Some(Idx::At(i)) if c.rules.get(i).is_some_and(Rule::is_separator) => return Redirect::to(&format!("/firewall/rules/{iface}/separator/{i}")).into_response(),
         Some(Idx::At(i)) => match c.rules.get(i) {
             Some(r) => r.clone(),
             None => return not_found(),
@@ -180,9 +291,18 @@ pub async fn rule_edit(State(st): State<S>, Extension(s): Extension<Sess>, Path(
     html(page(&ctx, &["Firewall", "Rules", &iface_name(&c, &iface), title], rule_form(&c, &r, &[], &format!("/firewall/rules/{iface}"))))
 }
 
-fn rule_from_form(f: &F) -> Rule {
+fn rule_from_form(c: &Config, f: &F) -> Rule {
     let or_any = |s: String| if s.is_empty() { "any".to_string() } else { s };
+    let floating = fget(f, "interface") == FLOATING;
+    let num = |k: &str| fget(f, k).trim().parse::<u32>().unwrap_or(0);
     Rule {
+        schedule: fget(f, "schedule"),
+        max_src_conn: num("max_src_conn"),
+        max_src_rate: fget(f, "max_src_rate").replace(' ', ""),
+        max_states: num("max_states"),
+        interfaces: if floating { c.interfaces.iter().filter(|i| fon(f, &format!("if_{}", i.id))).map(|i| i.id.clone()).collect() } else { vec![] },
+        direction: if floating { fget(f, "direction") } else { "in".into() },
+        color: String::new(),
         enabled: !fon(f, "disabled"),
         action: fget(f, "action"),
         interface: fget(f, "interface"),
@@ -203,7 +323,7 @@ pub async fn rule_save(
     Path((iface, idx)): Path<(String, String)>,
     Form(f): Form<F>,
 ) -> Response {
-    let r = rule_from_form(&f);
+    let r = rule_from_form(&st.config().await, &f);
     let Some(idx) = parse_idx(&idx) else { return not_found() };
     let res = st
         .mutate(|c| {
@@ -262,6 +382,190 @@ pub async fn rule_op(
     match res {
         Ok(()) => Redirect::to(&to).into_response(),
         Err(e) => back(&st, &s, &to, "danger", e.join("\n")),
+    }
+}
+
+// ---------- Separators ----------
+
+fn separator_form(r: &Rule, errs: &[String], cancel: &str) -> Markup {
+    html! {
+        (errors(errs))
+        form method="post" {
+            (panel("Separator", html! {
+                (text_field("Text", "description", &r.description, "A heading in the rule list; it does not affect traffic."))
+                (select_field("Color", "color", &r.color, SEPARATOR_COLORS, ""))
+            }))
+            (save_bar(cancel))
+        }
+    }
+}
+
+pub async fn sep_edit(State(st): State<S>, Extension(s): Extension<Sess>, Path((iface, idx)): Path<(String, String)>) -> Response {
+    let ctx = st.ctx(&s).await;
+    let c = st.config().await;
+    let r = match parse_idx(&idx) {
+        Some(Idx::New) => Rule { action: "separator".into(), interface: iface.clone(), color: "blue".into(), ..Default::default() },
+        Some(Idx::At(i)) => match c.rules.get(i).filter(|r| r.is_separator()) {
+            Some(r) => r.clone(),
+            None => return not_found(),
+        },
+        None => return not_found(),
+    };
+    html(page(&ctx, &["Firewall", "Rules", &iface_name(&c, &iface), "Separator"], separator_form(&r, &[], &format!("/firewall/rules/{iface}"))))
+}
+
+pub async fn sep_save(State(st): State<S>, Extension(s): Extension<Sess>, Path((iface, idx)): Path<(String, String)>, Form(f): Form<F>) -> Response {
+    let Some(idx) = parse_idx(&idx) else { return not_found() };
+    let r = Rule { action: "separator".into(), interface: iface.clone(), description: fget(&f, "description"), color: fget(&f, "color"), ..Default::default() };
+    let res = st
+        .mutate(|c| {
+            let e = validate_rule(c, &r);
+            if !e.is_empty() {
+                return Err(e);
+            }
+            match idx {
+                Idx::New => c.rules.push(r.clone()),
+                Idx::At(i) => match c.rules.get_mut(i).filter(|x| x.is_separator()) {
+                    Some(x) => *x = r.clone(),
+                    None => return Err(vec!["The separator does not exist.".to_string()]),
+                },
+            }
+            Ok(())
+        })
+        .await;
+    let to = format!("/firewall/rules/{iface}");
+    match res {
+        Ok(()) => Redirect::to(&to).into_response(),
+        Err(e) => {
+            let ctx = st.ctx(&s).await;
+            let c = st.config().await;
+            html(page(&ctx, &["Firewall", "Rules", &iface_name(&c, &iface), "Separator"], separator_form(&r, &e, &to)))
+        }
+    }
+}
+
+// ---------- Schedules ----------
+
+pub async fn schedules(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
+    let ctx = st.ctx(&s).await;
+    let c = st.config().await;
+    let (d, m) = crate::syslog::local_week_minute();
+    let body = html! {
+        p.lead { "A schedule is a set of weekly time ranges. A rule with a schedule applies only while the schedule is active; the state is checked each minute, in the firewall's time zone." }
+        (panel_flush("Schedules", html! {
+            table.table {
+                thead { tr { th { "Name" } th { "Time ranges" } th { "Now" } th { "Rules" } th { "Description" } th.actions { "Actions" } } }
+                tbody {
+                    @if c.schedules.is_empty() { (empty_row(6, "No schedules are defined.")) }
+                    @for (i, x) in c.schedules.iter().enumerate() {
+                        @let href = format!("/firewall/schedules/edit/{i}");
+                        @let used = c.rules.iter().filter(|r| r.schedule == x.name).count();
+                        tr data-href=(href) tabindex="0" title="Edit schedule" {
+                            td.mono { (x.name) }
+                            td { @for r in &x.ranges { div { (r.text()) } } }
+                            td { @if x.active(d, m) { span.badge.badge-ok { "active" } } @else { span.badge.badge-muted { "inactive" } } }
+                            td { (used) }
+                            td { (x.description) }
+                            td.actions {
+                                a.icon-btn href=(href) title="Edit" aria-label="Edit" { (PreEscaped(ICON_EDIT)) }
+                                (post_btn(&format!("/firewall/schedules/{i}/delete"), ICON_DELETE, "Delete", "danger", Some("Delete this schedule?")))
+                            }
+                        }
+                    }
+                }
+            }
+        }))
+        div.form-actions { a.btn.btn-success href="/firewall/schedules/edit/new" { (PreEscaped(ICON_ADD)) " Add schedule" } }
+    };
+    html(page(&ctx, &["Firewall", "Schedules"], body))
+}
+
+fn schedule_form(x: &Schedule, ranges: &str, errs: &[String]) -> Markup {
+    html! {
+        (errors(errs))
+        form method="post" {
+            (panel("Schedule", html! {
+                (text_field("Name", "name", &x.name, "Letters, digits and _, starting with a letter. Renaming updates the rules that use it."))
+                (textarea_field("Time ranges", "ranges", ranges, 4,
+                    "One per line: days, then a time range. Examples: Mon-Fri 08:00-17:00, Sat,Sun 10:00-14:00, Daily 22:00-24:00. The end time is not included; ranges cannot cross midnight."))
+                (text_field("Description", "description", &x.description, ""))
+            }))
+            (save_bar("/firewall/schedules"))
+        }
+    }
+}
+
+pub async fn schedule_edit(State(st): State<S>, Extension(s): Extension<Sess>, Path(idx): Path<String>) -> Response {
+    let ctx = st.ctx(&s).await;
+    let c = st.config().await;
+    let x = match parse_idx(&idx) {
+        Some(Idx::New) => Schedule::default(),
+        Some(Idx::At(i)) => match c.schedules.get(i) {
+            Some(x) => x.clone(),
+            None => return not_found(),
+        },
+        None => return not_found(),
+    };
+    let ranges = x.ranges.iter().map(TimeRange::text).collect::<Vec<_>>().join("\n");
+    html(page(&ctx, &["Firewall", "Schedules", if idx == "new" { "Add" } else { "Edit" }], schedule_form(&x, &ranges, &[])))
+}
+
+pub async fn schedule_save(State(st): State<S>, Extension(s): Extension<Sess>, Path(idx): Path<String>, Form(f): Form<F>) -> Response {
+    let Some(idx) = parse_idx(&idx) else { return not_found() };
+    let text = fget(&f, "ranges");
+    let mut errs = vec![];
+    let ranges: Vec<TimeRange> = text.lines().filter(|l| !l.trim().is_empty()).filter_map(|l| TimeRange::parse(l).map_err(|e| errs.push(e)).ok()).collect();
+    let x = Schedule { name: fget(&f, "name"), description: fget(&f, "description"), ranges };
+    let res = st
+        .mutate(|c| {
+            let mut e = errs.clone();
+            if e.is_empty() {
+                e.extend(validate_schedule(&x));
+            }
+            let other = c.schedules.iter().enumerate().any(|(j, y)| y.name == x.name && !matches!(idx, Idx::At(i) if i == j));
+            if other {
+                e.push(format!("A schedule named {} already exists.", x.name));
+            }
+            if !e.is_empty() {
+                return Err(e);
+            }
+            match idx {
+                Idx::New => c.schedules.push(x.clone()),
+                Idx::At(i) => {
+                    let old = c.schedules.get(i).ok_or(vec!["The schedule does not exist.".to_string()])?.name.clone();
+                    for r in c.rules.iter_mut().filter(|r| r.schedule == old) {
+                        r.schedule = x.name.clone();
+                    }
+                    c.schedules[i] = x.clone();
+                }
+            }
+            Ok(())
+        })
+        .await;
+    match res {
+        Ok(()) => back(&st, &s, "/firewall/schedules", "success", "Schedule saved."),
+        Err(e) => {
+            let ctx = st.ctx(&s).await;
+            html(page(&ctx, &["Firewall", "Schedules", "Edit"], schedule_form(&x, &text, &e)))
+        }
+    }
+}
+
+pub async fn schedule_delete(State(st): State<S>, Extension(s): Extension<Sess>, Path(i): Path<usize>) -> Response {
+    let res = st
+        .mutate(|c| {
+            let name = c.schedules.get(i).ok_or(vec!["The schedule does not exist.".to_string()])?.name.clone();
+            let n = c.rules.iter().filter(|r| r.schedule == name).count();
+            if n > 0 {
+                return Err(vec![format!("Schedule {name} is used by {n} rules; change them first.")]);
+            }
+            c.schedules.remove(i);
+            Ok(())
+        })
+        .await;
+    match res {
+        Ok(()) => Redirect::to("/firewall/schedules").into_response(),
+        Err(e) => back(&st, &s, "/firewall/schedules", "danger", e.join(" ")),
     }
 }
 

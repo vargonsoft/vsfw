@@ -18,6 +18,7 @@ mod logs;
 mod model;
 mod notify;
 mod pfsense;
+mod schedules;
 mod sqm;
 mod sysinfo;
 mod web;
@@ -118,6 +119,11 @@ enum Cmd {
         #[arg(long, default_value = syslog::POLICY)]
         policy: PathBuf,
     },
+    /// Turn scheduled firewall rules on or off for the current time (vsfw-schedules). Needs root.
+    Schedules {
+        #[arg(long, default_value = schedules::POLICY)]
+        policy: PathBuf,
+    },
     /// Send notifications for journal events (the vsfw-notify service).
     Notify {
         #[arg(long, default_value = notify::POLICY)]
@@ -216,6 +222,7 @@ fn main() -> Result<()> {
         }
         Cmd::SyslogForward { policy } => syslog::run(&policy),
         Cmd::Notify { policy } => notify::run(&policy),
+        Cmd::Schedules { policy } => schedules::run(&policy),
         Cmd::Ddns { policy, once } => ddns::run(&policy, once),
         Cmd::Service { action, unit } => diag::service(&action, &unit),
         Cmd::Capture { device, count, seconds, filter } => diag::capture(&device, count, seconds, &filter),

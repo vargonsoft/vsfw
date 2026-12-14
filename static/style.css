@@ -336,3 +336,11 @@ pre.diff .gap { opacity: .5; }
 .totp-setup .qr svg { display: block; width: 100%; height: auto; }
 .secret-key { font-size: 1rem; letter-spacing: .05em; word-break: break-all; }
 ol.steps { margin: 0 0 1rem 1.2rem; padding: 0; }
+/* Rule separators */
+.table tr.separator td { font-weight: 600; padding-top: .45rem; padding-bottom: .45rem; border-left: 4px solid var(--sep, var(--info)); background: color-mix(in srgb, var(--sep, var(--info)) 12%, var(--surface)); }
+.table tr.separator td.actions { border-left: 0; }
+.table tr.sep-blue { --sep: var(--info); }
+.table tr.sep-green { --sep: var(--success); }
+.table tr.sep-yellow { --sep: var(--warn); }
+.table tr.sep-red { --sep: var(--danger); }
+.table tr.sep-gray { --sep: var(--muted); }

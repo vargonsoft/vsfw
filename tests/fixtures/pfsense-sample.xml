@@ -258,6 +258,10 @@
 		<rule>
 			<type>pass</type>
 			<descr><![CDATA[Guests to internet]]></descr>
+			<sched>Work-hours</sched>
+			<max-src-conn>50</max-src-conn>
+			<max-src-conn-rate>20</max-src-conn-rate>
+			<max-src-conn-rates>10</max-src-conn-rates>
 			<interface>opt1</interface>
 			<source><network>opt1</network></source>
 			<destination><any></any></destination>
@@ -284,7 +288,46 @@
 			<source><any></any></source>
 			<destination><any></any></destination>
 		</rule>
+		<rule>
+			<type>block</type>
+			<floating>yes</floating>
+			<quick>yes</quick>
+			<direction>out</direction>
+			<interface>wan,opt9</interface>
+			<ipprotocol>inet</ipprotocol>
+			<protocol>tcp</protocol>
+			<descr><![CDATA[No outbound SMTP]]></descr>
+			<source><any></any></source>
+			<destination><any></any><port>25</port></destination>
+		</rule>
+		<rule>
+			<type>pass</type>
+			<floating>yes</floating>
+			<direction>any</direction>
+			<interface>lan</interface>
+			<descr><![CDATA[Not quick]]></descr>
+			<source><any></any></source>
+			<destination><any></any></destination>
+		</rule>
+		<separator>
+			<opt1>
+				<sep0><row>fr0</row><text>Guest rules</text><color>bg-info</color><if>opt1</if></sep0>
+				<sep1><row>fr2</row><text>Internet</text><color>bg-warning</color><if>opt1</if></sep1>
+			</opt1>
+			<floatingrules>
+				<sep0><row>fr0</row><text>Mail</text><color>bg-danger</color><if>floatingrules</if></sep0>
+			</floatingrules>
+		</separator>
 	</filter>
+	<schedules>
+		<schedule>
+			<name>Work-hours</name>
+			<descr>Office</descr>
+			<timerange><position>1,2,3,4,5</position><hour>8:00-17:00</hour><rangedescr></rangedescr></timerange>
+			<timerange><position>6</position><hour>10:00-23:59</hour><rangedescr></rangedescr></timerange>
+			<timerange><month>12</month><day>24</day><hour>0:00-23:59</hour><rangedescr>Christmas Eve</rangedescr></timerange>
+		</schedule>
+	</schedules>
 	<dnsmasq>
 		<enable></enable>
 		<regdhcp></regdhcp>

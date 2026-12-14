@@ -175,6 +175,16 @@ fn local(secs: i64) -> (i32, i32, i32, i32, i32, i32, i64) {
     (tm.year + 1900, tm.mon + 1, tm.mday, tm.hour, tm.min, tm.sec, tm.gmtoff)
 }
 
+/// Local weekday (1 = Monday ... 7 = Sunday) and minute of the day, now.
+pub fn local_week_minute() -> (u8, u32) {
+    let secs = now() as i64;
+    let mut tm = Tm { sec: 0, min: 0, hour: 0, mday: 1, mon: 0, year: 70, wday: 0, yday: 0, isdst: 0, gmtoff: 0, zone: std::ptr::null() };
+    // SAFETY: both pointers are valid for the call; localtime_r is thread-safe.
+    unsafe { localtime_r(&secs, &mut tm) };
+    let wd = if tm.wday == 0 { 7 } else { tm.wday as u8 };
+    (wd, (tm.hour * 60 + tm.min) as u32)
+}
+
 /// A syslog message without framing. Line breaks in the text become spaces.
 fn format_msg(p: &Policy, e: &Entry, now: (i32, i32, i32, i32, i32, i32, i64)) -> String {
     let pri = u32::from(e.facility) * 8 + u32::from(e.priority);

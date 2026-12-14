@@ -231,6 +231,36 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
             secret: false,
         });
     }
+    let chains = nft::schedule_chains(c);
+    if !chains.is_empty() {
+        let used: Vec<&String> = chains.iter().map(|ch| &ch.schedule).collect();
+        let policy = crate::schedules::Policy { schedules: c.schedules.iter().filter(|s| used.contains(&&s.name)).cloned().collect(), chains };
+        files.push(GenFile {
+            path: crate::schedules::POLICY.into(),
+            mode: 0o644,
+            content: serde_json::to_string_pretty(&policy).unwrap_or_default() + "\n",
+            purpose: "Schedules and the scheduled rules' chains".into(),
+            secret: false,
+        });
+        let bin = crate::VSFW_BIN;
+        files.push(GenFile {
+            path: "/etc/systemd/system/vsfw-schedules.service".into(),
+            mode: 0o644,
+            content: format!(
+                "# {HEADER}\n[Unit]\nDescription=vsfw rule schedules\nAfter=nftables.service\n\n[Service]\nType=oneshot\nExecStart={bin} schedules --policy {}\n\n[Install]\nWantedBy=multi-user.target\n",
+                crate::schedules::POLICY
+            ),
+            purpose: "Turns scheduled rules on and off (at start and each minute)".into(),
+            secret: false,
+        });
+        files.push(GenFile {
+            path: "/etc/systemd/system/vsfw-schedules.timer".into(),
+            mode: 0o644,
+            content: format!("# {HEADER}\n[Unit]\nDescription=vsfw rule schedules, each minute\n\n[Timer]\nOnCalendar=*-*-* *:*:00\nAccuracySec=1s\n\n[Install]\nWantedBy=timers.target\n"),
+            purpose: "Checks the rule schedules each minute".into(),
+            secret: false,
+        });
+    }
     let n = &c.notifications;
     if n.email.enabled || n.webhook.enabled {
         let policy = crate::notify::Policy {

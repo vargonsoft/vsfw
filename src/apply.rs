@@ -32,6 +32,7 @@ pub const UNITS: &[(&str, &str)] = &[
     ("vsfw-ddns", crate::VSFW_BIN),
     ("vsfw-syslog", crate::VSFW_BIN),
     ("vsfw-notify", crate::VSFW_BIN),
+    ("vsfw-schedules", crate::VSFW_BIN),
     ("vsfw-sqm", crate::VSFW_BIN),
     ("vsfw-miniupnpd", "/usr/sbin/miniupnpd"),
 ];
@@ -452,12 +453,14 @@ fn units(log: &mut Log) {
             log.quiet("systemctl", &["disable", "--now", unit]);
         }
     }
-    // Automatic updates: the timer only (starting the service would install updates now).
-    if exists("/etc/systemd/system/vsfw-updates.timer") {
-        log.run("systemctl", &["enable", "vsfw-updates.timer"]);
-        log.run("systemctl", &["restart", "vsfw-updates.timer"]);
-    } else {
-        log.quiet("systemctl", &["disable", "--now", "vsfw-updates.timer"]);
+    // Timers. Automatic updates: the timer only (starting the service would install updates now).
+    for t in ["vsfw-updates.timer", "vsfw-schedules.timer"] {
+        if exists(&format!("/etc/systemd/system/{t}")) {
+            log.run("systemctl", &["enable", t]);
+            log.run("systemctl", &["restart", t]);
+        } else {
+            log.quiet("systemctl", &["disable", "--now", t]);
+        }
     }
     // With its unit file gone, systemd forgets the unit's ExecStop at daemon-reload,
     // so the traffic shaper is removed here.
