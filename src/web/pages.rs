@@ -78,6 +78,9 @@ pub async fn dashboard(State(st): State<S>, Extension(s): Extension<Sess>) -> Re
                         tr { th { "Disk usage (/)" } td { (bar(disk_pct)) div.muted { (fmt_kb(si.disk_used_kb)) " of " (fmt_kb(si.disk_total_kb)) } } }
                     }
                 }))
+                @for i in cfg.interfaces.iter().filter(|i| i.enabled) {
+                    (panel(&format!("Traffic: {}", i.label()), super::traffic::chart(&st, &i.device, &i.label(), "hour", true)))
+                }
             }
             div.dash-col {
                 (panel_flush("Interfaces", html! {

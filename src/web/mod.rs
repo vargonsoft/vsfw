@@ -5,6 +5,7 @@ mod pages;
 mod services;
 mod backup;
 mod diag;
+mod traffic;
 mod leases;
 mod logs;
 mod ntp;
@@ -57,6 +58,8 @@ pub struct AppState {
     apply_dir: PathBuf,
     /// "https", or "http" in --dev-http mode (loopback only).
     scheme: &'static str,
+    /// Interface traffic history (Status > Traffic Graphs).
+    traffic: Mutex<crate::traffic::Traffic>,
 }
 
 pub type S = Arc<AppState>;
@@ -367,6 +370,8 @@ fn router(st: S) -> Router {
         .route("/status/routes", get(routing::status_routes))
         .route("/status/leases", get(leases::view))
         .route("/status/services", get(diag::services))
+        .route("/status/traffic", get(traffic::view))
+        .route("/status/traffic/data", get(traffic::data))
         .route("/status/services/{unit}/{op}", post(diag::service_op))
         .route("/diagnostics/arp", get(diag::arp))
         .route("/diagnostics/ndp", get(diag::ndp))
@@ -477,6 +482,7 @@ pub async fn serve(cfg_path: PathBuf, state_dir: PathBuf, listen: Option<String>
     let sock: std::net::SocketAddr = addr.parse().with_context(|| format!("bad listen address {addr}"))?;
     anyhow::ensure!(!dev_http || sock.ip().is_loopback(), "--dev-http only listens on 127.0.0.1 or ::1");
 
+    let state_dir_for_traffic = state_dir.join("traffic.json");
     let st = Arc::new(AppState {
         cfg: RwLock::new(cfg),
         cfg_path,
@@ -484,7 +490,35 @@ pub async fn serve(cfg_path: PathBuf, state_dir: PathBuf, listen: Option<String>
         sessions: Mutex::new(HashMap::new()),
         apply_dir,
         scheme: if dev_http { "http" } else { "https" },
+        traffic: Mutex::new(crate::traffic::Traffic::load(&state_dir_for_traffic)),
     });
+    // Sample the interface counters; keep the day and month history on disk every 5 minutes.
+    {
+        let st = st.clone();
+        tokio::spawn(async move {
+            let path = st.state_dir.join("traffic.json");
+            let mut tick = tokio::time::interval(Duration::from_secs(crate::traffic::SAMPLE_SECS));
+            // Keep the history when the service stops (upgrade, restart, shutdown).
+            let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+            for n in 1u64.. {
+                let stop = tokio::select! {
+                    _ = tick.tick() => false,
+                    _ = async { match term.as_mut() { Some(t) => { t.recv().await; } None => std::future::pending::<()>().await } } => true,
+                };
+                if stop {
+                    let _ = st.traffic.lock().unwrap().save(&path);
+                    std::process::exit(0);
+                }
+                st.traffic.lock().unwrap().sample(crate::apply::now());
+                if n % 60 == 0 {
+                    let res = st.traffic.lock().unwrap().save(&path);
+                    if let Err(e) = res {
+                        eprintln!("Saving the traffic history failed: {e}");
+                    }
+                }
+            }
+        });
+    }
 
     if dev_http {
         eprintln!("vsfw web UI (development, plain HTTP) on http://{sock}");

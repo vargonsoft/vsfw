@@ -303,3 +303,26 @@ pre.diff .del { background: rgba(220, 60, 60, .18); }
 pre.diff .add { background: rgba(60, 180, 90, .18); }
 pre.diff .ctx { opacity: .75; }
 pre.diff .gap { opacity: .5; }
+
+/* Traffic graphs. In/Out: categorical slots 1 and 2 (validated against both surfaces). */
+:root { --series-in: #257de0; --series-out: #f47230; }
+@media (prefers-color-scheme: dark) { :root { --series-in: #338ced; --series-out: #e76624; } }
+.traffic-chart { position: relative; height: 220px; }
+.traffic-chart[data-compact] { height: 130px; }
+.traffic-chart svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.traffic-chart .grid { stroke: var(--border); stroke-width: 1; }
+.traffic-chart .axis { fill: var(--muted); font-size: 11px; }
+.traffic-chart .line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.traffic-chart .in { stroke: var(--series-in); }
+.traffic-chart .out { stroke: var(--series-out); }
+.traffic-chart .wash-in { fill: var(--series-in); opacity: .1; }
+.traffic-chart .wash-out { fill: var(--series-out); opacity: .1; }
+.traffic-chart .cross { stroke: var(--muted); stroke-width: 1; }
+.traffic-chart .dot { stroke: var(--surface); stroke-width: 2; }
+.traffic-chart .empty { fill: var(--muted); font-size: 13px; }
+.traffic-tip { position: absolute; top: 0; pointer-events: none; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; box-shadow: var(--shadow); padding: .35rem .55rem; font-size: .8rem; white-space: nowrap; color: var(--text); }
+.traffic-figures { margin-top: .6rem; font-size: .85rem; }
+.traffic-figures th, .traffic-figures td { padding: .25rem .6rem; }
+.key { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: .4rem; }
+.key-in { background: var(--series-in); }
+.key-out { background: var(--series-out); }

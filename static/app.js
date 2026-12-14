@@ -71,3 +71,126 @@ document.addEventListener("change", (e) => {
   document.getElementById("lbl-password").textContent = o.pass;
   document.getElementById("provider-help").textContent = o.help;
 });
+
+// Traffic charts: In and Out (bits per second) from /status/traffic/data, with a
+// crosshair tooltip; the last hour refreshes every 5 seconds.
+(() => {
+  const NS = "http://www.w3.org/2000/svg";
+  const fmt = (b) => {
+    const [v, u] = b >= 1e9 ? [b / 1e9, "Gbit/s"] : b >= 1e6 ? [b / 1e6, "Mbit/s"] : b >= 1e3 ? [b / 1e3, "kbit/s"] : [b, "bit/s"];
+    return (v >= 100 || u === "bit/s" ? v.toFixed(0) : v.toFixed(1)) + " " + u;
+  };
+  const nice = (m) => {
+    if (m <= 0) return 1000;
+    const p = Math.pow(10, Math.floor(Math.log10(m)));
+    return [1, 2, 2.5, 5, 10].map((k) => k * p).find((v) => v >= m);
+  };
+  const el = (name, attrs, parent) => {
+    const e = document.createElementNS(NS, name);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (parent) parent.appendChild(e);
+    return e;
+  };
+  const timeLabel = (t, range, span) => {
+    const d = new Date(t * 1000);
+    if (range === "month") return d.toLocaleDateString([], { month: "short", day: "numeric" });
+    return d.toLocaleTimeString([], span < 600 ? { hour: "2-digit", minute: "2-digit", second: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
+  };
+
+  function draw(box, data) {
+    const range = box.dataset.range;
+    const pts = data.points;
+    const W = box.clientWidth, H = box.clientHeight;
+    const m = { l: 62, r: 8, t: 8, b: 20 };
+    box.textContent = "";
+    const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img" }, box);
+    if (pts.length < 2) {
+      el("text", { x: W / 2, y: H / 2, "text-anchor": "middle", class: "empty" }, svg).textContent = "Collecting data…";
+      return;
+    }
+    const t0 = pts[0][0], t1 = pts[pts.length - 1][0];
+    const rows = box.dataset.compact ? 2 : 4;
+    // Round gridline steps (1, 2, 2.5 or 5 times a power of ten).
+    const ystep = nice(Math.max(...pts.map((p) => Math.max(p[1], p[2]))) / rows);
+    const ymax = ystep * rows;
+    const x = (t) => m.l + ((t - t0) / Math.max(1, t1 - t0)) * (W - m.l - m.r);
+    const y = (v) => H - m.b - (v / ymax) * (H - m.t - m.b);
+    for (let i = 0; i <= rows; i++) {
+      const v = (ymax * i) / rows, yy = y(v);
+      el("line", { x1: m.l, x2: W - m.r, y1: yy, y2: yy, class: "grid" }, svg);
+      el("text", { x: m.l - 6, y: yy + 4, "text-anchor": "end", class: "axis" }, svg).textContent = fmt(v);
+    }
+    const ticks = Math.max(2, Math.floor((W - m.l) / 150));
+    for (let i = 0; i <= ticks; i++) {
+      const t = t0 + ((t1 - t0) * i) / ticks;
+      el("text", { x: x(t), y: H - 4, "text-anchor": i === 0 ? "start" : i === ticks ? "end" : "middle", class: "axis" }, svg).textContent = timeLabel(t, range, t1 - t0);
+    }
+    // Break the lines where samples are missing (the web interface was not running).
+    const segs = [[]];
+    pts.forEach((p, i) => {
+      if (i > 0 && p[0] - pts[i - 1][0] > data.step * 2.5) segs.push([]);
+      segs[segs.length - 1].push(p);
+    });
+    for (const [k, cls] of [[1, "in"], [2, "out"]]) {
+      for (const s of segs) {
+        if (s.length < 2) continue;
+        const line = s.map((p, i) => (i ? "L" : "M") + x(p[0]).toFixed(1) + " " + y(p[k]).toFixed(1)).join("");
+        el("path", { d: line + `L${x(s[s.length - 1][0]).toFixed(1)} ${y(0)}L${x(s[0][0]).toFixed(1)} ${y(0)}Z`, class: "wash-" + cls }, svg);
+        el("path", { d: line, class: "line " + cls }, svg);
+      }
+    }
+    // Hover: crosshair, dots and a tooltip at the nearest sample.
+    const cross = el("line", { y1: m.t, y2: H - m.b, class: "cross", visibility: "hidden" }, svg);
+    const dIn = el("circle", { r: 4, class: "dot", fill: "var(--series-in)", visibility: "hidden" }, svg);
+    const dOut = el("circle", { r: 4, class: "dot", fill: "var(--series-out)", visibility: "hidden" }, svg);
+    const tip = document.createElement("div");
+    tip.className = "traffic-tip";
+    tip.hidden = true;
+    box.appendChild(tip);
+    const hit = el("rect", { x: m.l, y: 0, width: W - m.l - m.r, height: H, fill: "transparent" }, svg);
+    hit.addEventListener("mousemove", (e) => {
+      const r = svg.getBoundingClientRect();
+      const tx = t0 + ((e.clientX - r.left - m.l) / (W - m.l - m.r)) * (t1 - t0);
+      let best = pts[0];
+      for (const p of pts) if (Math.abs(p[0] - tx) < Math.abs(best[0] - tx)) best = p;
+      const px = x(best[0]);
+      for (const [c, v] of [[cross, null], [dIn, best[1]], [dOut, best[2]]]) {
+        c.setAttribute("visibility", "visible");
+        if (v === null) { c.setAttribute("x1", px); c.setAttribute("x2", px); } else { c.setAttribute("cx", px); c.setAttribute("cy", y(v)); }
+      }
+      const d = new Date(best[0] * 1000);
+      tip.innerHTML = "";
+      const head = document.createElement("div");
+      head.textContent = range === "month" ? d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : d.toLocaleTimeString();
+      tip.appendChild(head);
+      for (const [cls, name, v] of [["key-in", "In", best[1]], ["key-out", "Out", best[2]]]) {
+        const row = document.createElement("div");
+        const k = document.createElement("span");
+        k.className = "key " + cls;
+        row.append(k, `${name} ${fmt(v)}`);
+        tip.appendChild(row);
+      }
+      tip.hidden = false;
+      const left = px + 12 + tip.offsetWidth > W ? px - 12 - tip.offsetWidth : px + 12;
+      tip.style.left = left + "px";
+    });
+    hit.addEventListener("mouseleave", () => {
+      tip.hidden = true;
+      for (const c of [cross, dIn, dOut]) c.setAttribute("visibility", "hidden");
+    });
+  }
+
+  async function load(box) {
+    try {
+      const r = await fetch(`/status/traffic/data?dev=${encodeURIComponent(box.dataset.dev)}&range=${box.dataset.range}`);
+      if (r.ok) draw(box, await r.json());
+    } catch (_) { /* keep the last drawing */ }
+  }
+
+  const boxes = [...document.querySelectorAll(".traffic-chart")];
+  boxes.forEach(load);
+  const live = boxes.filter((b) => b.dataset.range !== "month");
+  if (live.length) setInterval(() => { if (!document.hidden) live.forEach(load); }, live.some((b) => b.dataset.range === "hour") ? 5000 : 60000);
+  let rt;
+  window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => boxes.forEach(load), 200); });
+})();

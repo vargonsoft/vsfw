@@ -2,6 +2,7 @@ mod apply;
 mod confgen;
 mod ddns;
 mod diag;
+mod traffic;
 mod dnsq;
 mod console;
 mod dnswatch;
