@@ -135,15 +135,16 @@ fn ntp_page(c: &Config, errs: &[String]) -> Markup {
         }
         (panel_flush("Time Servers", html! {
             table.table {
-                thead { tr { th.w-switch { "On" } th { "Server" } th { "Type" } th { "About" } th.actions { "Actions" } } }
+                thead { tr { th.w-switch { "On" } th { "Server" } th { "Type" } th { "NTS" } th { "About" } th.actions { "Actions" } } }
                 tbody {
-                    @if c.ntp.servers.is_empty() { (empty_row(5, "No time servers. Add at least one.")) }
+                    @if c.ntp.servers.is_empty() { (empty_row(6, "No time servers. Add at least one.")) }
                     @for s in &c.ntp.servers {
                         @let about = KNOWN.iter().find(|(a, _, _)| *a == s.address).map(|(_, _, n)| *n).unwrap_or("");
                         tr class=[(!s.enabled).then_some("disabled")] {
                             td { (switch_btn(&format!("/services/ntp/server/toggle?addr={}", enc(&s.address)), s.enabled, "this time server", None)) }
                             td.mono { (s.address) }
                             td { @if s.pool { "Pool" } @else { "Server" } }
+                            td { (switch_btn(&format!("/services/ntp/server/nts?addr={}", enc(&s.address)), s.nts, "NTS for this time server", None)) }
                             td.muted.small { (about) }
                             td.actions { (post_btn(&format!("/services/ntp/server/delete?addr={}", enc(&s.address)), ICON_DELETE, "Delete", "danger", Some("Delete this time server?"))) }
                         }
@@ -159,9 +160,10 @@ fn ntp_page(c: &Config, errs: &[String]) -> Markup {
                 }
                 input type="text" name="addr" placeholder="ntp.example.com or 192.0.2.123" aria-label="Time server address" hidden[!unused.is_empty()];
                 label.check { input type="checkbox" name="pool"; " Pool" }
+                label.check { input type="checkbox" name="nts"; " NTS" }
                 button.btn.btn-success type="submit" { (PreEscaped(ICON_ADD)) " Add time server" }
             }
-            p.muted.small { "A pool is a name that resolves to several servers; up to four of them are used. For a listed server the type is set automatically." }
+            p.muted.small { "A pool is a name that resolves to several servers; up to four of them are used. NTS (Network Time Security) authenticates the server, so the time cannot be forged on the way; only servers that offer it can be used with it (for example time.cloudflare.com, nts.netnod.se). For a listed server both are set automatically." }
         }
         (status_panel(c))
     }
@@ -188,9 +190,9 @@ pub async fn ntp_save(State(st): State<S>, Extension(s): Extension<Sess>, Form(f
 
 pub async fn server_add(State(st): State<S>, Extension(s): Extension<Sess>, Form(f): Form<F>) -> Response {
     let pick = fget(&f, "addr_pick");
-    let (addr, pool) = match KNOWN.iter().find(|(a, _, _)| *a == pick) {
-        Some((a, p, _)) => (a.to_string(), *p),
-        None => (fget(&f, "addr"), fon(&f, "pool")),
+    let (addr, pool, nts) = match KNOWN.iter().find(|(a, _, _)| *a == pick) {
+        Some((a, p, _)) => (a.to_string(), *p, crate::confgen::ntp::NTS_KNOWN.contains(a)),
+        None => (fget(&f, "addr"), fon(&f, "pool"), fon(&f, "nts")),
     };
     let r = st
         .mutate(|c| {
@@ -200,7 +202,7 @@ pub async fn server_add(State(st): State<S>, Extension(s): Extension<Sess>, Form
             if c.ntp.servers.iter().any(|s| s.address == addr) {
                 return Err(vec![format!("{addr} is already in the list.")]);
             }
-            c.ntp.servers.push(NtpServer { address: addr.clone(), enabled: true, pool });
+            c.ntp.servers.push(NtpServer { address: addr.clone(), enabled: true, pool, nts });
             Ok(())
         })
         .await;
@@ -216,6 +218,7 @@ pub async fn server_op(State(st): State<S>, Extension(s): Extension<Sess>, Path(
             let Some(i) = c.ntp.servers.iter().position(|s| s.address == a) else { return Err(vec!["The time server does not exist.".into()]) };
             match op.as_str() {
                 "toggle" => c.ntp.servers[i].enabled = !c.ntp.servers[i].enabled,
+                "nts" => c.ntp.servers[i].nts = !c.ntp.servers[i].nts,
                 "delete" => {
                     c.ntp.servers.remove(i);
                 }

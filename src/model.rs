@@ -60,7 +60,7 @@ pub struct Ntp {
 
 impl Default for Ntp {
     fn default() -> Self {
-        Ntp { enabled: true, servers: vec![NtpServer { address: "2.debian.pool.ntp.org".into(), enabled: true, pool: true }], serve: vec![] }
+        Ntp { enabled: true, servers: vec![NtpServer { address: "2.debian.pool.ntp.org".into(), enabled: true, pool: true, nts: false }], serve: vec![] }
     }
 }
 
@@ -72,11 +72,13 @@ pub struct NtpServer {
     pub enabled: bool,
     /// The name resolves to several servers (a pool); several of them are used.
     pub pool: bool,
+    /// Authenticate the server with Network Time Security (RFC 8915).
+    pub nts: bool,
 }
 
 impl Default for NtpServer {
     fn default() -> Self {
-        NtpServer { address: String::new(), enabled: true, pool: false }
+        NtpServer { address: String::new(), enabled: true, pool: false, nts: false }
     }
 }
 

@@ -521,7 +521,7 @@ fn import_ntp(root: Node, c: &mut Config, n: &mut Notes) {
     if !names.is_empty() {
         c.ntp.servers = names
             .into_iter()
-            .map(|a| NtpServer { pool: pools.contains(&a) || a.contains("pool.ntp.org"), address: a, enabled: true })
+            .map(|a| NtpServer { pool: pools.contains(&a) || a.contains("pool.ntp.org"), address: a, enabled: true, nts: false })
             .collect();
     }
     // pfSense's ntpd serves every interface unless limited or disabled.

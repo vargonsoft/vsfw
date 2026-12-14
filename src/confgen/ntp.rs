@@ -11,22 +11,31 @@ pub const CONF: &str = "/etc/chrony/vsfw.conf";
 pub const KNOWN: &[(&str, bool, &str)] = &[
     ("pool.ntp.org", true, "NTP Pool Project, worldwide volunteers"),
     ("2.debian.pool.ntp.org", true, "NTP Pool Project, Debian zone (IPv4 and IPv6)"),
-    ("time.cloudflare.com", false, "Cloudflare, anycast"),
+    ("time.cloudflare.com", false, "Cloudflare, anycast; NTS"),
+    ("nts.netnod.se", false, "Netnod, Sweden; NTS"),
     ("time.nist.gov", false, "NIST, United States"),
     ("time.apple.com", false, "Apple"),
     ("time.google.com", false, "Google; smears leap seconds, do not mix with other servers"),
 ];
+
+/// Servers known to offer NTS; added with NTS on.
+pub const NTS_KNOWN: &[&str] = &["time.cloudflare.com", "nts.netnod.se", "ptbtime1.ptb.de", "ntppool1.time.nl"];
 
 pub fn chrony_conf(c: &Config) -> String {
     let mut o = String::new();
     macro_rules! l { ($($t:tt)*) => {{ let _ = writeln!(o, $($t)*); }} }
     l!("# {HEADER}");
     for s in c.ntp.servers.iter().filter(|s| s.enabled) {
+        let nts = if s.nts { " nts" } else { "" };
         if s.pool {
-            l!("pool {} iburst maxsources 4", s.address);
+            l!("pool {} iburst maxsources 4{nts}", s.address);
         } else {
-            l!("server {} iburst", s.address);
+            l!("server {} iburst{nts}", s.address);
         }
+    }
+    if c.ntp.servers.iter().any(|s| s.enabled && s.nts) {
+        l!("# NTS: keys and cookies are kept, so a restart needs no new key exchange (TCP port 4460).");
+        l!("ntsdumpdir /var/lib/chrony");
     }
     l!("driftfile /var/lib/chrony/chrony.drift");
     l!("# Step the clock when it is far off during the first updates (e.g. after boot without a battery-backed clock).");
@@ -66,9 +75,12 @@ Conflicts=chrony.service systemd-timesyncd.service
 
 [Service]
 Type=simple
+# chronyd drops to _chrony after start: its state (drift, NTS keys) and the
+# command socket directory must belong to that user, or it cannot save its
+# state and disables the socket (chronyc then cannot show NTS or change anything).
+ExecStartPre=+/usr/bin/install -d -o _chrony -g _chrony -m 0750 /run/chrony /var/lib/chrony
+ExecStartPre=+/usr/bin/chown -R _chrony:_chrony /var/lib/chrony
 ExecStart=/usr/sbin/chronyd -n -f {CONF}
-StateDirectory=chrony
-RuntimeDirectory=chrony
 Restart=on-failure
 RestartSec=10
 
@@ -87,10 +99,12 @@ mod tests {
         let mut c = Config::default();
         c.interfaces[1].ipv4 = "10.0.0.1/24".into();
         c.ntp.servers.push(NtpServer { address: "time.cloudflare.com".into(), ..Default::default() });
-        c.ntp.servers.push(NtpServer { address: "10.0.0.5".into(), enabled: false, pool: false });
+        c.ntp.servers.push(NtpServer { address: "10.0.0.5".into(), enabled: false, ..Default::default() });
+        c.ntp.servers.push(NtpServer { address: "nts.netnod.se".into(), nts: true, ..Default::default() });
         let s = chrony_conf(&c);
         assert!(s.contains("pool 2.debian.pool.ntp.org iburst maxsources 4\nserver time.cloudflare.com iburst\n"));
         assert!(!s.contains("10.0.0.5"));
+        assert!(s.contains("server nts.netnod.se iburst nts\n") && s.contains("ntsdumpdir /var/lib/chrony\n"));
         assert!(s.contains("port 0"));
         c.ntp.serve = vec!["lan".into()];
         let s = chrony_conf(&c);
