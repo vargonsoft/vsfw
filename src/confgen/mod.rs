@@ -167,20 +167,17 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
     }
     if c.ddns_enabled && c.ddns.iter().any(|d| d.enabled) {
         files.push(GenFile {
-            path: format!("{GEN_DIR}/ddclient.conf"),
+            path: format!("{GEN_DIR}/ddns.json"),
             mode: 0o600,
-            content: misc::ddclient(c),
-            purpose: "Dynamic DNS updates (ddclient)".into(),
+            content: misc::ddns_policy(c),
+            purpose: "Dynamic DNS records and their credentials".into(),
             secret: true,
         });
         files.push(GenFile {
-            path: "/etc/systemd/system/vsfw-ddclient.service".into(),
+            path: "/etc/systemd/system/vsfw-ddns.service".into(),
             mode: 0o644,
-            content: misc::unit(
-                "Dynamic DNS updates (ddclient)",
-                &format!("/usr/bin/ddclient -foreground -file {GEN_DIR}/ddclient.conf -cache /var/cache/vsfw/ddclient.cache"),
-            ),
-            purpose: "Service that runs ddclient with the file above".into(),
+            content: misc::unit("Dynamic DNS updates (vsfw-ddns)", &format!("{} ddns --policy {GEN_DIR}/ddns.json", crate::VSFW_BIN)),
+            purpose: "Service that keeps the Dynamic DNS records current".into(),
             secret: false,
         });
     }
@@ -228,16 +225,16 @@ mod tests {
         let files = generate(&sample()).unwrap();
         let paths: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
         assert!(paths.contains(&"/etc/vsfw/generated/nftables.nft"));
-        assert!(paths.contains(&"/etc/vsfw/generated/ddclient.conf"));
+        assert!(paths.contains(&"/etc/vsfw/generated/ddns.json"));
         assert!(paths.contains(&"/etc/vsfw/generated/miniupnpd.conf"));
-        assert!(files.iter().find(|f| f.path.ends_with("ddclient.conf")).unwrap().secret);
+        assert!(files.iter().find(|f| f.path.ends_with("ddns.json")).unwrap().secret);
     }
 
     #[test]
     fn ddns_master_switch() {
         let mut c = sample();
         c.ddns_enabled = false;
-        assert!(!generate(&c).unwrap().iter().any(|f| f.path.ends_with("ddclient.conf")));
+        assert!(!generate(&c).unwrap().iter().any(|f| f.path.ends_with("ddns.json")));
     }
 
     #[test]

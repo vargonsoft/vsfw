@@ -1,5 +1,6 @@
 mod apply;
 mod confgen;
+mod ddns;
 mod console;
 mod dnswatch;
 mod gwmon;
@@ -94,6 +95,14 @@ enum Cmd {
         filter: String,
     },
     /// Monitor the WAN gateways (the vsfw-gwmon service).
+    /// Keep the Dynamic DNS records current (the vsfw-ddns service). Needs root.
+    Ddns {
+        #[arg(long, default_value = "/etc/vsfw/generated/ddns.json")]
+        policy: PathBuf,
+        /// Check and update once, then exit (fails when a record was not updated).
+        #[arg(long)]
+        once: bool,
+    },
     Gwmon {
         #[arg(long, default_value = gwmon::POLICY)]
         policy: PathBuf,
@@ -132,6 +141,7 @@ fn main() -> Result<()> {
         }
         Cmd::Rollback { dir } => apply::rollback(&dir),
         Cmd::Gwmon { policy } => gwmon::run(&policy),
+        Cmd::Ddns { policy, once } => ddns::run(&policy, once),
         Cmd::Logs { source, lines, filter } => {
             print!("{}", logs::read(&source, lines, &filter)?);
             Ok(())

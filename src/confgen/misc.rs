@@ -1,4 +1,4 @@
-//! Smaller generated files: sysctl, ddclient, miniupnpd.
+//! Smaller generated files: sysctl, Dynamic DNS policy, miniupnpd.
 
 use super::HEADER;
 use crate::model::*;
@@ -22,40 +22,26 @@ net.netfilter.nf_conntrack_max = 65536
     )
 }
 
-const NAMECHEAP_SERVER: &str = "dynamicdns.park-your-domain.com";
-
-pub fn ddclient(c: &Config) -> String {
-    let mut o = String::new();
-    macro_rules! l { ($($t:tt)*) => {{ let _ = writeln!(o, $($t)*); }} }
-    l!("# {HEADER}");
-    l!("daemon=300");
-    l!("syslog=yes");
-    l!("ssl=yes");
-    l!("");
-
-    // Namecheap uses one password per domain, so group hosts by domain + password + IP source.
-    let mut groups: Vec<(&str, &str, String, Vec<&str>)> = vec![];
-    for d in c.ddns.iter().filter(|d| d.enabled && d.provider == "namecheap") {
-        let source = if d.ip_source == "web" {
-            "usev4=webv4, webv4=ipify-ipv4".to_string()
-        } else {
-            format!("usev4=ifv4, ifv4={}", c.iface(&d.interface).map(|i| i.device.as_str()).unwrap_or("?"))
-        };
-        match groups.iter_mut().find(|g| g.0 == d.domain && g.1 == d.password && g.2 == source) {
-            Some(g) => g.3.push(&d.host),
-            None => groups.push((&d.domain, &d.password, source, vec![&d.host])),
-        }
-    }
-    for (domain, password, source, hosts) in groups {
-        l!("{source}");
-        l!("protocol=namecheap");
-        l!("server={NAMECHEAP_SERVER}");
-        l!("login={domain}");
-        l!("password='{}'", password.replace('\'', ""));
-        l!("{}", hosts.join(","));
-        l!("");
-    }
-    o
+/// The Dynamic DNS records for vsfw-ddns (JSON, with credentials).
+pub fn ddns_policy(c: &Config) -> String {
+    let entries = c
+        .ddns
+        .iter()
+        .filter(|d| d.enabled)
+        .map(|d| crate::ddns::Entry {
+            provider: d.provider.clone(),
+            host: d.host.clone(),
+            domain: d.domain.clone(),
+            username: d.username.clone(),
+            password: d.password.clone(),
+            secret: d.secret.clone(),
+            match_text: d.match_text.clone(),
+            record: d.record.clone(),
+            device: if d.ip_source == "web" { String::new() } else { c.iface(&d.interface).map(|i| i.device.clone()).unwrap_or_default() },
+            description: d.description.clone(),
+        })
+        .collect();
+    serde_json::to_string_pretty(&crate::ddns::Policy { entries }).unwrap_or_default() + "\n"
 }
 
 /// Stable UUID-shaped id from the hostname, so UPnP clients see the same router across restarts.
@@ -106,12 +92,10 @@ mod tests {
     use crate::confgen::tests::sample;
 
     #[test]
-    fn ddclient_groups_hosts_by_password() {
-        let s = ddclient(&sample());
-        // The two sample entries have different passwords, so two groups.
-        assert_eq!(s.matches("protocol=namecheap").count(), 2);
-        assert!(s.contains("login=example.test"));
-        assert!(s.contains("usev4=ifv4, ifv4=ens18"));
+    fn ddns_policy_lists_enabled_records() {
+        let p: crate::ddns::Policy = serde_json::from_str(&ddns_policy(&sample())).unwrap();
+        assert_eq!(p.entries.len(), 3, "the unsupported route53 entry is imported disabled");
+        assert_eq!((p.entries[0].provider.as_str(), p.entries[0].device.as_str()), ("namecheap", "ens18"));
     }
 
     #[test]

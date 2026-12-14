@@ -315,6 +315,23 @@
 			<interface>wan</interface>
 			<enable></enable>
 		</dyndns>
+		<dyndns>
+			<type>cloudflare-v6</type>
+			<host>v6</host>
+			<domainname>example.test</domainname>
+			<username></username>
+			<password>cf-token</password>
+			<interface>wan</interface>
+			<enable></enable>
+		</dyndns>
+		<dyndns>
+			<type>route53</type>
+			<host>aws</host>
+			<domainname>example.test</domainname>
+			<password>x</password>
+			<interface>wan</interface>
+			<enable></enable>
+		</dyndns>
 	</dyndnses>
 	<cron>
 		<item><minute>1</minute><hour>3</hour><mday>*</mday><month>*</month><wday>*</wday><who>root</who><command>/etc/rc.periodic daily</command></item>

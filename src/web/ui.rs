@@ -212,15 +212,6 @@ pub fn text_field(label: &str, name: &str, value: &str, h: &str) -> Markup {
     }
 }
 
-pub fn password_field(label: &str, name: &str, h: &str) -> Markup {
-    html! {
-        div.form-row {
-            label for=(name) { (label) }
-            div.field { input type="password" id=(name) name=(name) autocomplete="new-password"; (help(h)) }
-        }
-    }
-}
-
 pub fn number_field(label: &str, name: &str, value: impl std::fmt::Display, h: &str) -> Markup {
     html! {
         div.form-row {

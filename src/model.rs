@@ -564,10 +564,21 @@ pub struct HostOverride {
 #[serde(default)]
 pub struct Ddns {
     pub enabled: bool,
+    /// A provider id from crate::ddns::PROVIDERS.
     pub provider: String,
+    /// The record name ("@" for the domain itself), or the full hostname when `domain` is blank.
     pub host: String,
     pub domain: String,
+    /// Username or API key, for providers that use one.
+    pub username: String,
+    /// Password, token or API secret.
     pub password: String,
+    /// Update URL (custom, other dyndns2 service).
+    pub secret: String,
+    /// Custom URL: text the reply must contain.
+    pub match_text: String,
+    /// A (IPv4) or AAAA (IPv6)
+    pub record: String,
     /// WAN interface id whose address is published.
     pub interface: String,
     /// interface | web
@@ -582,7 +593,11 @@ impl Default for Ddns {
             provider: "namecheap".into(),
             host: String::new(),
             domain: String::new(),
+            username: String::new(),
             password: String::new(),
+            secret: String::new(),
+            match_text: String::new(),
+            record: "A".into(),
             interface: "wan".into(),
             ip_source: "interface".into(),
             description: String::new(),
@@ -1213,6 +1228,46 @@ pub fn validate_route(c: &Config, r: &StaticRoute) -> Vec<String> {
     e
 }
 
+/// Problems with one Dynamic DNS entry (empty when it is complete).
+pub fn validate_ddns(d: &Ddns) -> Vec<String> {
+    let mut e = vec![];
+    let Some(p) = crate::ddns::provider(&d.provider) else {
+        return vec![format!("unknown service '{}'.", d.provider)];
+    };
+    if d.record != "A" && d.record != "AAAA" {
+        e.push("the record type must be A or AAAA.".into());
+    } else if d.record == "AAAA" && !p.v6 {
+        e.push(format!("{} does not support IPv6 (AAAA) records.", p.name));
+    }
+    let needs_host = !matches!(p.kind, crate::ddns::Kind::FreeDns | crate::ddns::Kind::FreeDns2 | crate::ddns::Kind::Custom);
+    if needs_host && d.host.is_empty() {
+        e.push("a host is required.".into());
+    }
+    if !d.host.is_empty() && d.host != "@" && !is_hostname(&d.host) && !is_domain(&d.host) {
+        e.push("the host must be a name or @.".into());
+    }
+    if p.zone.is_some() && !is_domain(&d.domain) {
+        e.push(format!("{} is required.", p.zone.unwrap_or("Domain")));
+    }
+    if p.zone.is_none() && !d.domain.is_empty() && !is_domain(&d.domain) {
+        e.push("invalid domain.".into());
+    }
+    let optional_auth = matches!(p.kind, crate::ddns::Kind::Custom);
+    if p.user.is_some() && d.username.is_empty() && !optional_auth && !["he-net", "cloudflare"].contains(&d.provider.as_str()) {
+        e.push(format!("{} is required.", p.user.unwrap_or("Username")));
+    }
+    if d.password.is_empty() && !optional_auth {
+        e.push(format!("{} is required.", p.pass));
+    }
+    if p.secret.is_some() && !(d.secret.starts_with("https://") || d.secret.starts_with("http://")) {
+        e.push("the update URL must start with https://.".into());
+    }
+    if [&d.username, &d.password, &d.secret, &d.match_text].iter().any(|s| s.contains('\n') || s.contains('\r')) {
+        e.push("values must not contain line breaks.".into());
+    }
+    e
+}
+
 /// Owner for a new or replaced config file: the current file's, or else the vsfw user's.
 fn config_owner(path: &Path) -> Option<(u32, u32)> {
     use std::os::unix::fs::MetadataExt;
@@ -1329,9 +1384,11 @@ pub fn validate(c: &Config) -> Vec<String> {
         }
     }
     for d in c.ddns.iter().filter(|d| d.enabled) {
+        let name = crate::ddns::fqdn(&d.host, &d.domain);
         if c.iface(&d.interface).is_none() {
-            e.push(format!("Dynamic DNS {}.{}: interface '{}' does not exist.", d.host, d.domain, d.interface));
+            e.push(format!("Dynamic DNS {name}: interface '{}' does not exist.", d.interface));
         }
+        e.extend(validate_ddns(d).into_iter().map(|m| format!("Dynamic DNS {name}: {m}")));
     }
     for a in &c.management.wan_allow_from {
         if !is_ip_or_net(a) {

@@ -5,7 +5,9 @@ A pfSense-style web UI and config manager for a Debian 13 firewall.
 vsfw keeps one config file (`/etc/vsfw/config.toml`) and generates the system
 files that implement it: nftables (firewall and NAT), systemd-networkd
 (interfaces, DHCP client, IPv6 prefix delegation), dnsmasq (DNS, DHCP, DHCPv6,
-router advertisements), ddclient (dynamic DNS) and miniupnpd (UPnP/NAT-PMP).
+router advertisements), chrony (NTP) and miniupnpd (UPnP/NAT-PMP). Dynamic
+DNS is built in (28 services, including Namecheap, Cloudflare, Duck DNS,
+No-IP, the dyndns2 protocol and a custom URL).
 It can import a pfSense `config.xml` and reports anything it can't carry over.
 
 ## Status
@@ -37,9 +39,9 @@ sudo systemctl restart vsfw
 ```
 
 Nothing on the network changes until Apply is selected. dnsmasq, chrony
-and nftables are installed as dependencies; install `ddclient` and
-`miniupnpd` for Dynamic DNS and UPnP. vsfw runs these under its own
-`vsfw-*` units and disables the distribution's.
+and nftables are installed as dependencies; install `miniupnpd` for UPnP.
+vsfw runs these under its own `vsfw-*` units and disables the
+distribution's.
 
 ## Disk image
 

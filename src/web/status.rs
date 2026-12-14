@@ -9,13 +9,30 @@ use axum::Extension;
 use axum::extract::Multipart;
 use maud::{Markup, html};
 
-/// Hide secrets (ddclient passwords) in the preview.
+/// Hide credentials (the Dynamic DNS policy) in the preview.
 fn mask(content: &str) -> String {
     content
         .lines()
-        .map(|l| if l.trim_start().starts_with("password=") { "password='••••••••'".to_string() } else { l.to_string() })
+        .map(|l| {
+            let t = l.trim_start();
+            match ["\"password\":", "\"username\":", "\"secret\":"].iter().find(|k| t.starts_with(**k)) {
+                Some(k) if !t.trim_end_matches(',').ends_with("\"\"") => {
+                    format!("{}{k} \"••••••••\"{}", &l[..l.len() - t.len()], if t.ends_with(',') { "," } else { "" })
+                }
+                _ => l.to_string(),
+            }
+        })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn masks_credentials() {
+        let m = super::mask("  \"username\": \"\",\n  \"password\": \"hunter2\",\n  \"secret\": \"https://x/?k=1\"");
+        assert_eq!(m, "  \"username\": \"\",\n  \"password\": \"••••••••\",\n  \"secret\": \"••••••••\"");
+    }
 }
 
 pub async fn generated(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {

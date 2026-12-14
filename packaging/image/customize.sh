@@ -43,7 +43,7 @@ printf "PermitRootLogin prohibit-password\nPasswordAuthentication no\n" > "$T/et
 mkdir -p "$T/etc/systemd/system-generators"
 ln -sf /dev/null "$T/etc/systemd/system-generators/systemd-ssh-generator"
 # Distribution services that vsfw runs under its own units, or that are not needed.
-chroot "$T" systemctl disable chrony.service systemd-timesyncd.service ddclient.service miniupnpd.service >/dev/null 2>&1 || true
+chroot "$T" systemctl disable chrony.service systemd-timesyncd.service miniupnpd.service >/dev/null 2>&1 || true
 chroot "$T" systemctl mask apt-daily.timer apt-daily-upgrade.timer e2scrub_all.timer e2scrub_reap.service >/dev/null 2>&1 || true
 
 # A unique system on first boot: machine id, SSH keys, web interface certificate.

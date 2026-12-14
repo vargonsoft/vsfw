@@ -29,7 +29,7 @@ pub const UNITS: &[(&str, &str)] = &[
     ("vsfw-gwmon", crate::VSFW_BIN),
     ("vsfw-chrony", "/usr/sbin/chronyd"),
     ("vsfw-dnsmasq", "/usr/sbin/dnsmasq"),
-    ("vsfw-ddclient", "/usr/bin/ddclient"),
+    ("vsfw-ddns", crate::VSFW_BIN),
     ("vsfw-miniupnpd", "/usr/sbin/miniupnpd"),
 ];
 
@@ -369,6 +369,8 @@ fn units(log: &mut Log) {
         // Also when NTP is disabled here: then the clock is not synchronized at all.
         log.quiet("systemctl", &["disable", "--now", "chrony.service", "systemd-timesyncd.service"]);
     }
+    // Replaced by vsfw-ddns in vsfw 0.1 (its unit file is removed as a no longer generated file).
+    log.quiet("systemctl", &["disable", "--now", "vsfw-ddclient.service"]);
     for unit in ["dnsmasq.service", "ddclient.service", "miniupnpd.service"] {
         if exists(&format!("/usr/lib/systemd/system/{unit}")) || exists(&format!("/lib/systemd/system/{unit}")) || exists(&format!("/etc/init.d/{}", unit.trim_end_matches(".service"))) {
             log.quiet("systemctl", &["disable", "--now", unit]);

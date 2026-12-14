@@ -12,12 +12,14 @@ run against a real ISP.
   a standalone dhcpcd; netplan is not handled.
 - **Disk image leftovers** (`packaging/image`). Built and boot-tested in
   QEMU only (UEFI, virtio). Still to do:
-  - Dynamic DNS without ddclient: it pulls in Perl (about 50 MB, a fifth of
-    the image);
   - a kernel update through apt on a running image (kernel-install writing
     the new entry to the ESP) is untested;
   - legacy BIOS boot (only UEFI now), and testing on real hardware and Proxmox;
   - optional appliance-style updates (A/B root partitions, no apt).
+- **Dynamic DNS (built in).** Only Namecheap has run against the real
+  service; the other 27 are built from their documented APIs and tested
+  against recorded replies. Also: an "Update now" button, more providers
+  (Route 53, Azure, DNSimple, ClouDNS and others pfSense has).
 - **Routing leftovers.** Static routes through a DHCP-assigned gateway
   (pfSense's "WAN_DHCP" routes are skipped on import); choosing the default
   gateway among several WANs.

@@ -18,12 +18,12 @@ const SERVICES: &[(&str, &str)] = &[
     ("vsfw-dnswatch", "Upstream DNS tracking"),
     ("vsfw-gwmon", "Gateway monitoring"),
     ("vsfw-chrony", "Time (NTP)"),
-    ("vsfw-ddclient", "Dynamic DNS"),
+    ("vsfw-ddns", "Dynamic DNS"),
     ("vsfw-miniupnpd", "UPnP and NAT-PMP"),
     ("ssh", "SSH"),
 ];
 
-const UNIT_NAMES: &[&str] = &["systemd-networkd", "nftables", "vsfw-dnsmasq", "vsfw-dnswatch", "vsfw-gwmon", "vsfw-chrony", "vsfw-ddclient", "vsfw-miniupnpd", "ssh"];
+const UNIT_NAMES: &[&str] = &["systemd-networkd", "nftables", "vsfw-dnsmasq", "vsfw-dnswatch", "vsfw-gwmon", "vsfw-chrony", "vsfw-ddns", "vsfw-miniupnpd", "ssh"];
 
 /// running | off (not used by the configuration) | not installed | stopped | failed
 fn service_state(unit: &str, active: &str) -> &'static str {

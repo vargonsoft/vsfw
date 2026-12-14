@@ -18,7 +18,7 @@ pub struct Source {
 pub const SOURCES: &[Source] = &[
     Source { id: "firewall", title: "Firewall", about: "Packets logged by firewall rules: default deny, blocked private and bogon networks, and rules with Log set.", args: &["-k", "--grep", "vsfw [a-z]+( [0-9]+)?: "] },
     Source { id: "dhcp", title: "DHCP & DNS", about: "DHCP leases and DNS forwarder messages (dnsmasq).", args: &["-u", "vsfw-dnsmasq"] },
-    Source { id: "ddns", title: "Dynamic DNS", about: "Dynamic DNS updates (ddclient).", args: &["-u", "vsfw-ddclient"] },
+    Source { id: "ddns", title: "Dynamic DNS", about: "Dynamic DNS updates.", args: &["-u", "vsfw-ddns", "-u", "vsfw-ddclient"] },
     Source { id: "upnp", title: "UPnP", about: "UPnP and NAT-PMP port mappings (miniupnpd).", args: &["-u", "vsfw-miniupnpd"] },
     Source { id: "network", title: "Network", about: "Interface, address and route changes (systemd-networkd), gateway status changes and upstream DNS server changes.", args: &["-u", "systemd-networkd", "-u", "vsfw-gwmon", "-u", "vsfw-dnswatch"] },
     Source { id: "services", title: "Services", about: "Starts, stops, restarts and failures of the vsfw services and the web interface.", args: &["-u", "vsfw*", "-u", "nftables", "-u", "systemd-networkd"] },

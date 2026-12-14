@@ -51,3 +51,22 @@ document.querySelectorAll("time[data-ts]").forEach((t) => {
   t.title = t.textContent;
   t.textContent = d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" });
 });
+
+// Dynamic DNS form: field labels and visibility follow the selected service.
+document.addEventListener("change", (e) => {
+  const sel = e.target.closest("select[data-ddns]");
+  if (!sel) return;
+  const o = sel.selectedOptions[0].dataset;
+  const set = (id, label) => {
+    const row = document.getElementById("row-" + id);
+    if (row) row.hidden = !label;
+    const l = document.getElementById("lbl-" + id);
+    if (l && label) l.textContent = label;
+  };
+  set("domain", o.zone);
+  set("username", o.user);
+  set("secret", o.secret);
+  document.getElementById("lbl-password").textContent = o.pass;
+  document.getElementById("row-match").hidden = sel.value !== "custom";
+  document.getElementById("provider-help").textContent = o.help;
+});

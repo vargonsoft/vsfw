@@ -5,9 +5,10 @@ Maintainer: vsfw <root@localhost>
 Section: net
 Priority: optional
 Depends: nftables, dnsmasq-base, chrony, iproute2, iputils-ping, sudo, systemd, adduser
-Suggests: ddclient, miniupnpd
+Suggests: miniupnpd
 Description: Web-managed firewall and router (pfSense-style)
  vsfw keeps one configuration file and generates nftables, systemd-networkd,
- dnsmasq, chrony, ddclient and miniupnpd configuration from it. Changes are
+ dnsmasq, chrony and miniupnpd configuration from it, and updates Dynamic DNS
+ records itself. Changes are
  applied live and rolled back automatically unless confirmed. It can import
  a pfSense config.xml.

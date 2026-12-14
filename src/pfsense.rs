@@ -1041,31 +1041,81 @@ fn import_dns(root: Node, c: &mut Config, n: &mut Notes) {
     n.info("DNS", format!("{} host overrides imported. The forwarder listens on every LAN interface and localhost.", dns.host_overrides.len()));
 }
 
+/// pfSense Dynamic DNS type → (vsfw provider id, IPv6 record).
+fn pf_ddns_type(t: &str) -> Option<(&'static str, bool)> {
+    let v6 = t.ends_with("-v6") || t.ends_with("v6") && t != "dynv6";
+    let base = t.trim_end_matches("-v6");
+    let base = if base.ends_with("v6") && base != "dynv6" { &base[..base.len() - 2] } else { base };
+    let id = match base {
+        "namecheap" => "namecheap",
+        "cloudflare" => "cloudflare",
+        "duckdns" => "duckdns",
+        "noip" | "noip-free" | "noip-free-v6" => "noip",
+        "dyndns" | "dyndns-static" | "dyndns-custom" => "dyndns",
+        "dynu" => "dynu",
+        "he-net" => "he-net",
+        "dynv6" => "dynv6",
+        "desec" => "desec",
+        "freedns" => "freedns",
+        "freedns2" => "freedns2",
+        "digitalocean" => "digitalocean",
+        "gandi-livedns" => "gandi",
+        "godaddy" => "godaddy",
+        "porkbun" => "porkbun",
+        "linode" => "linode",
+        "ovh-dynhost" => "ovh",
+        "strato" => "strato",
+        "selfhost" => "selfhost",
+        "dnsomatic" => "dnsomatic",
+        "spdyn" => "spdyn",
+        "all-inkl" => "all-inkl",
+        "easydns" => "easydns",
+        "custom" => "custom",
+        _ => return None,
+    };
+    Some((id, v6))
+}
+
 fn import_ddns(root: Node, c: &mut Config, n: &mut Notes) {
     let Some(d) = child(root, "dyndnses") else { return };
     for e in kids(d, "dyndns") {
-        let provider = text(e, "type");
+        let pf_type = text(e, "type");
         let host = text(e, "host");
         let domain = text(e, "domainname");
-        if provider != "namecheap" {
-            n.warn("Dynamic DNS", format!("{host}.{domain} uses '{provider}', which is not supported yet; imported but disabled."));
+        let name = crate::ddns::fqdn(&host, &domain);
+        let mapped = pf_ddns_type(&pf_type);
+        if mapped.is_none() {
+            n.warn("Dynamic DNS", format!("{name} uses '{pf_type}', which vsfw does not support; imported but disabled. The Custom URL service may cover it."));
         }
+        let (provider, v6) = mapped.map(|(p, v6)| (p.to_string(), v6)).unwrap_or((pf_type.clone(), false));
         let mut iface = text(e, "interface");
         if !c.iface(&iface).is_some_and(|i| i.is_wan()) {
             let first = c.wans().next().map(|w| w.id.clone()).unwrap_or_else(|| "wan".into());
             n.warn("Dynamic DNS", format!("{host}.{domain} used interface '{iface}', which is not a WAN here; it now uses '{first}'."));
             iface = first;
         }
-        c.ddns.push(Ddns {
-            enabled: has(e, "enable") && provider == "namecheap",
+        // pfSense publishes the external address when the interface's own is private.
+        let private_wan = c.iface(&iface).and_then(|i| parse_cidr4(&i.ipv4)).is_some_and(|(ip, _)| ip.is_private());
+        let d = Ddns {
+            enabled: has(e, "enable") && mapped.is_some(),
             provider,
             host,
             domain,
+            username: text(e, "username"),
             password: maybe_b64(&text(e, "password")),
+            secret: text(e, "updateurl"),
+            match_text: text(e, "resultmatch"),
+            record: if v6 { "AAAA".into() } else { "A".into() },
             interface: iface,
-            ip_source: "interface".into(),
+            ip_source: if private_wan { "web".into() } else { "interface".into() },
             description: text(e, "descr"),
-        });
+        };
+        if d.enabled {
+            for m in validate_ddns(&d) {
+                n.warn("Dynamic DNS", format!("{name}: {m}"));
+            }
+        }
+        c.ddns.push(d);
     }
     if !c.ddns.is_empty() {
         n.info("Dynamic DNS", format!("{} dynamic DNS entries imported (passwords included).", c.ddns.len()));
@@ -1312,6 +1362,11 @@ pub(crate) mod tests {
         assert_eq!(c.ddns[1].password, "plain-secret");
         assert!(c.ddns[0].enabled);
         assert!(!c.ddns_enabled, "imports leave Dynamic DNS off overall");
+        assert_eq!((c.ddns[2].provider.as_str(), c.ddns[2].record.as_str(), c.ddns[2].enabled), ("cloudflare", "AAAA", true));
+        assert_eq!((c.ddns[3].provider.as_str(), c.ddns[3].enabled), ("route53", false), "unsupported types stay disabled");
+        assert_eq!(pf_ddns_type("easydnsv6"), Some(("easydns", true)));
+        assert_eq!(pf_ddns_type("dynv6"), Some(("dynv6", false)));
+        assert_eq!(pf_ddns_type("dynv6-v6"), Some(("dynv6", true)));
     }
 
     #[test]

@@ -608,6 +608,7 @@ pub async fn host_delete(State(st): State<S>, Extension(s): Extension<Sess>, Pat
 pub async fn ddns(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
     let ctx = st.ctx(&s).await;
     let c = st.config().await;
+    let status = crate::ddns::status();
     let body = html! {
         form method="post" action="/services/ddns/service" {
             (panel("Dynamic DNS", html! {
@@ -620,19 +621,35 @@ pub async fn ddns(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
             div.alert.alert-info { "The Dynamic DNS service is disabled. No client updates are sent, including for clients switched On below." }
         }
         (panel_flush("Dynamic DNS Clients", html! {
-            table.table {
-                thead { tr { th { "Updates" } th { "Hostname" } th { "Service" } th { "IP from" } th { "Description" } th.actions { "Actions" } } }
+            div.table-wrap { table.table {
+                thead { tr { th { "Updates" } th { "Hostname" } th { "Service" } th { "IP from" } th { "Status" } th { "Description" } th.actions { "Actions" } } }
                 tbody {
-                    @if c.ddns.is_empty() { (empty_row(6, "No Dynamic DNS clients are defined.")) }
+                    @if c.ddns.is_empty() { (empty_row(7, "No Dynamic DNS clients are defined.")) }
                     @for (i, d) in c.ddns.iter().enumerate() {
                         @let href = format!("/services/ddns/edit/{i}");
+                        @let key = format!("{}|{}|{}", d.provider, crate::ddns::fqdn(&d.host, &d.domain), d.record);
+                        @let st = status.iter().find(|x| x.key == key);
                         tr class=[(!d.enabled).then_some("disabled")] data-href=(href) tabindex="0" title="Edit client" {
                             td {
                                 (switch_btn(&format!("/services/ddns/{i}/toggle"), d.enabled, "updates for this hostname", None))
                             }
-                            td { strong { (if d.host == "@" { d.domain.clone() } else { format!("{}.{}", d.host, d.domain) }) } }
-                            td { (d.provider) }
-                            td { (if d.ip_source == "web" { "Public IP check".to_string() } else { format!("{} address", c.iface(&d.interface).map(|i| i.label()).unwrap_or_else(|| d.interface.clone())) }) }
+                            td { strong { (crate::ddns::fqdn(&d.host, &d.domain)) } " " span.badge.badge-muted { (d.record) } }
+                            td { (crate::ddns::provider(&d.provider).map(|p| p.name).unwrap_or(d.provider.as_str())) }
+                            td { (if d.ip_source == "web" { "External IP check".to_string() } else { format!("{} address", c.iface(&d.interface).map(|i| i.label()).unwrap_or_else(|| d.interface.clone())) }) }
+                            td {
+                                @match st {
+                                    _ if !(c.ddns_enabled && d.enabled) => span.muted { "Off" },
+                                    None => span.muted { "Not applied yet" },
+                                    Some(x) if !x.error.is_empty() => {
+                                        span.badge.badge-bad title=(x.error) { "Error" } " " span.small { (x.error) }
+                                    }
+                                    Some(x) if !x.published.is_empty() => {
+                                        span.badge.badge-ok { "Up to date" } " " span.mono { (x.published) }
+                                        @if x.last_ok > 0 { br; span.small.muted { "Updated " time data-ts=(x.last_ok) { (x.last_ok) } } }
+                                    }
+                                    Some(_) => span.muted { "Waiting" },
+                                }
+                            }
                             td { (d.description) }
                             td.actions {
                                 (edit_link(href.clone()))
@@ -641,7 +658,7 @@ pub async fn ddns(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
                         }
                     }
                 }
-            }
+            } }
         }))
         div.form-actions { a.btn.btn-success href="/services/ddns/edit/new" { (PreEscaped(ICON_ADD)) " Add client" } }
     };
@@ -650,15 +667,54 @@ pub async fn ddns(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
 
 fn ddns_form(c: &Config, d: &Ddns, errs: &[String], is_new: bool) -> Markup {
     let wans = iface_choices(c, |i| i.is_wan());
+    let cur = crate::ddns::provider(&d.provider);
+    // Labels for the selected service; app.js switches them when the service changes.
+    let lbl = |f: fn(&crate::ddns::Provider) -> Option<&'static str>, def: &'static str| cur.map(|p| f(p).unwrap_or("")).unwrap_or(def);
+    let keep = if is_new { "" } else { " When blank, the stored value is retained." };
     html! {
         (errors(errs))
         form method="post" {
             (panel("Dynamic DNS Client", html! {
                 (check_field("Enable", "enabled", d.enabled, "Enable updates for this hostname", ""))
-                (select_field("Service", "provider", &d.provider, &[("namecheap", "Namecheap")], "Dynamic DNS provider."))
-                (text_field("Host", "host", &d.host, "Hostname to update. Use @ for the domain apex."))
-                (text_field("Domain", "domain", &d.domain, ""))
-                (password_field("Password", "password", if is_new { "Dynamic DNS password issued by the provider." } else { "When blank, the stored password is retained." }))
+                div.form-row {
+                    label for="provider" { "Service" }
+                    div.field {
+                        select #provider name="provider" data-ddns {
+                            @if cur.is_none() { option value=(d.provider) selected { (d.provider) " (not supported)" } }
+                            @for p in crate::ddns::PROVIDERS {
+                                option value=(p.id) selected[p.id == d.provider]
+                                    data-user=(p.user.unwrap_or("")) data-pass=(p.pass) data-zone=(p.zone.unwrap_or(""))
+                                    data-secret=(p.secret.unwrap_or("")) data-v6=(if p.v6 { "1" } else { "" }) data-help=(p.help) { (p.name) }
+                            }
+                        }
+                        div.help #provider-help { (cur.map(|p| p.help).unwrap_or("")) }
+                    }
+                }
+                (text_field("Host", "host", &d.host, "The record to update; see the service's note above."))
+                div.form-row #row-domain hidden[lbl(|p| p.zone, "Domain").is_empty()] {
+                    label for="domain" #lbl-domain { (lbl(|p| p.zone, "Domain")) }
+                    div.field { input #domain type="text" name="domain" value=(d.domain); }
+                }
+                div.form-row #row-username hidden[lbl(|p| p.user, "Username").is_empty()] {
+                    label for="username" #lbl-username { (lbl(|p| p.user, "Username")) }
+                    div.field { input #username type="text" name="username" value=(d.username) autocomplete="off"; }
+                }
+                div.form-row {
+                    label for="password" #lbl-password { (cur.map(|p| p.pass).unwrap_or("Password")) }
+                    div.field {
+                        input #password type="password" name="password" autocomplete="new-password";
+                        div.help { "Stored in the configuration and sent only to the service." (keep) }
+                    }
+                }
+                div.form-row #row-secret hidden[lbl(|p| p.secret, "Update URL").is_empty()] {
+                    label for="secret" #lbl-secret { (lbl(|p| p.secret, "Update URL")) }
+                    div.field { input #secret type="text" name="secret" value=(d.secret) autocomplete="off"; }
+                }
+                div.form-row #row-match hidden[d.provider != "custom"] {
+                    label for="match_text" { "Success text" }
+                    div.field { input #match_text type="text" name="match_text" value=(d.match_text); div.help { "Optional: the reply must contain this text." } }
+                }
+                (select_field("Record", "record", &d.record, &[("A", "A (IPv4 address)"), ("AAAA", "AAAA (IPv6 address)")], "IPv6 records are available for services that support them."))
                 (select_field("Interface", "interface", &d.interface, &as_opts(&wans), "WAN interface whose address is published."))
                 (select_field("IP address from", "ip_source", &d.ip_source,
                     &[("interface", "Interface address"), ("web", "External IP check (use when the WAN is behind another NAT device)")], ""))
@@ -690,11 +746,30 @@ pub async fn ddns_save(State(st): State<S>, Extension(s): Extension<Sess>, Path(
         provider: fget(&f, "provider"),
         host: fget(&f, "host"),
         domain: fget(&f, "domain"),
+        username: fget(&f, "username"),
         password: f.get("password").cloned().unwrap_or_default(),
+        secret: fget(&f, "secret"),
+        match_text: fget(&f, "match_text"),
+        record: fget(&f, "record"),
         interface: fget(&f, "interface"),
         ip_source: fget(&f, "ip_source"),
         description: fget(&f, "description"),
     };
+    // Fields the selected service does not use are not kept.
+    if let Some(p) = crate::ddns::provider(&d.provider) {
+        if p.zone.is_none() {
+            d.domain.clear();
+        }
+        if p.user.is_none() {
+            d.username.clear();
+        }
+        if p.secret.is_none() {
+            d.secret.clear();
+        }
+        if d.provider != "custom" {
+            d.match_text.clear();
+        }
+    }
     let r = st
         .mutate(|c| {
             if let (Idx::At(i), true) = (&idx, d.password.is_empty()) {
@@ -704,21 +779,13 @@ pub async fn ddns_save(State(st): State<S>, Extension(s): Extension<Sess>, Path(
             if !c.iface(&d.interface).is_some_and(|i| i.is_wan()) {
                 e.push("Select a WAN interface.".into());
             }
-            if d.provider != "namecheap" {
-                e.push("Unknown service.".into());
-            }
-            if d.host != "@" && !is_hostname(&d.host) && !is_domain(&d.host) {
-                e.push("Host must be a name or @.".into());
-            }
-            if !is_domain(&d.domain) {
-                e.push("Invalid domain name.".into());
-            }
-            if d.password.is_empty() {
-                e.push("A password is required.".into());
-            }
-            if d.password.contains('\'') || d.password.contains('\n') {
-                e.push("The password must not contain quotes or line breaks.".into());
-            }
+            e.extend(validate_ddns(&d).into_iter().map(|m| {
+                let mut m = m;
+                if let Some(f) = m.get(0..1) {
+                    m.replace_range(0..1, &f.to_uppercase());
+                }
+                m
+            }));
             if !e.is_empty() {
                 return Err(e);
             }
