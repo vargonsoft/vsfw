@@ -71,6 +71,9 @@ enum Cmd {
         #[arg(short, long, default_value = "/etc/vsfw/config.toml")]
         config: PathBuf,
         user: String,
+        /// Where the configuration history is kept.
+        #[arg(long, default_value = "/var/lib/vsfw")]
+        state: PathBuf,
     },
     /// Install staged files and activate them; rolls back unless confirmed in time. Needs root.
     Apply {
@@ -218,7 +221,7 @@ fn main() -> Result<()> {
         Cmd::Import { xml, maps, out } => cmd_import(&xml, maps, out),
         Cmd::Generate { config, out } => cmd_generate(&config, &out),
         Cmd::Console { config, state, apply_dir } => console::run_menu(&config, &state, &apply_dir),
-        Cmd::Passwd { config, user } => cmd_passwd(&config, &user),
+        Cmd::Passwd { config, user, state } => cmd_passwd(&config, &user, &state),
         Cmd::Apply { config, dir, confirm_secs } => apply::apply_config(&config, &dir, confirm_secs),
         Cmd::Confirm { dir } => apply::confirm(&dir),
         Cmd::DnsWatch { policy, once } => {
@@ -315,7 +318,7 @@ fn cmd_generate(config: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
-fn cmd_passwd(config: &Path, user: &str) -> Result<()> {
+fn cmd_passwd(config: &Path, user: &str, state: &Path) -> Result<()> {
     let mut cfg = if config.exists() { Config::load(config)? } else { Config::default() };
     use std::io::IsTerminal;
     // On a terminal: asked twice without echo. Otherwise one line from stdin, for scripts.
@@ -341,7 +344,19 @@ fn cmd_passwd(config: &Path, user: &str) -> Result<()> {
         None => cfg.users.push(model::User { name: user.into(), bcrypt_hash: hash, ..Default::default() }),
     }
     cfg.save(config)?;
+    if let Err(e) = history::record(state, &cfg.to_toml().unwrap_or_default(), "console", &format!("Password of {user} set")) {
+        eprintln!("Recording the change in the history failed: {e:#}");
+    }
     eprintln!("Password set for '{user}'.");
+    // The web interface keeps the configuration in memory: without a restart it would
+    // not know the new password, and its next save would undo it.
+    let restarted = console::is_root()
+        && std::process::Command::new("systemctl").args(["try-restart", "vsfw.service"]).status().is_ok_and(|s| s.success());
+    if restarted {
+        eprintln!("The web interface was restarted to use it.");
+    } else {
+        eprintln!("Restart the web interface to use it: sudo systemctl restart vsfw");
+    }
     Ok(())
 }
 

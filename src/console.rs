@@ -14,6 +14,10 @@ unsafe extern "C" {
     fn geteuid() -> u32;
 }
 
+pub(crate) fn is_root() -> bool {
+    unsafe { geteuid() == 0 }
+}
+
 struct Con<'a> {
     config: &'a Path,
     state: &'a Path,

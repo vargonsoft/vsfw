@@ -52,7 +52,7 @@ generates the system files itself from `/etc/vsfw/config.toml`. Then:
 
 ```sh
 sudo -u vsfw vsfw import config.xml --map vtnet1=ens18 --map vtnet0=ens19 -o /etc/vsfw/config.toml
-sudo -u vsfw vsfw passwd admin -c /etc/vsfw/config.toml
+sudo vsfw passwd admin                         # asks twice; restarts the web interface
 sudo systemctl restart vsfw
 ```
 
