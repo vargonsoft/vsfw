@@ -983,7 +983,7 @@ fn tsig_mac(alg: &str, key: &[u8], msg: &[u8]) -> Result<Vec<u8>> {
     Ok(hmac::sign(&hmac::Key::new(a, key), msg).as_ref().to_vec())
 }
 
-fn put_name(b: &mut Vec<u8>, name: &str) -> Result<()> {
+pub(crate) fn put_name(b: &mut Vec<u8>, name: &str) -> Result<()> {
     for l in name.trim_end_matches('.').split('.').filter(|l| !l.is_empty()) {
         if l.len() > 63 {
             bail!("the name {name} has a label longer than 63 characters");
@@ -995,12 +995,12 @@ fn put_name(b: &mut Vec<u8>, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn u16_at(m: &[u8], i: usize) -> Result<u16> {
+pub(crate) fn u16_at(m: &[u8], i: usize) -> Result<u16> {
     m.get(i..i + 2).map(|b| u16::from_be_bytes([b[0], b[1]])).ok_or_else(|| anyhow!("short DNS reply"))
 }
 
 /// A (possibly compressed) name at `pos`: (name, position after it).
-fn read_name(m: &[u8], mut pos: usize) -> Result<(String, usize)> {
+pub(crate) fn read_name(m: &[u8], mut pos: usize) -> Result<(String, usize)> {
     let mut labels = vec![];
     let mut end = None;
     for _ in 0..128 {
@@ -1020,7 +1020,7 @@ fn read_name(m: &[u8], mut pos: usize) -> Result<(String, usize)> {
 }
 
 /// Resource records of a reply: (owner, type, rdata start, rdata length), from the answer section on.
-fn records(m: &[u8]) -> Result<Vec<(String, u16, usize, usize)>> {
+pub(crate) fn records(m: &[u8]) -> Result<Vec<(String, u16, usize, usize)>> {
     let qd = u16_at(m, 4)?;
     let total = u16_at(m, 6)? as usize + u16_at(m, 8)? as usize + u16_at(m, 10)? as usize;
     let mut pos = 12;
@@ -1038,7 +1038,7 @@ fn records(m: &[u8]) -> Result<Vec<(String, u16, usize, usize)>> {
     Ok(out)
 }
 
-fn header(id: u16, flags: u16, counts: [u16; 4]) -> Vec<u8> {
+pub(crate) fn header(id: u16, flags: u16, counts: [u16; 4]) -> Vec<u8> {
     let mut b = vec![];
     b.extend(id.to_be_bytes());
     b.extend(flags.to_be_bytes());
@@ -1111,7 +1111,7 @@ fn tsig_sign(m: &mut Vec<u8>, key_name: &str, alg: &str, key: &[u8], t: u64) -> 
 }
 
 /// Send a DNS message: UDP, then TCP when the reply is truncated or UDP gets none.
-fn exchange(server: &(String, u16), msg: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn exchange(server: &(String, u16), msg: &[u8]) -> Result<Vec<u8>> {
     use std::io::{Read, Write};
     use std::net::ToSocketAddrs;
     let addrs: Vec<_> = (server.0.as_str(), server.1).to_socket_addrs().map_err(|e| anyhow!("server {}: {e}", server.0))?.collect();

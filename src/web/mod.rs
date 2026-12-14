@@ -4,6 +4,7 @@ mod firewall;
 mod pages;
 mod services;
 mod backup;
+mod diag;
 mod leases;
 mod logs;
 mod ntp;
@@ -365,6 +366,18 @@ fn router(st: S) -> Router {
         .route("/system/routing/routes/{idx}/{op}", post(routing::route_op))
         .route("/status/routes", get(routing::status_routes))
         .route("/status/leases", get(leases::view))
+        .route("/status/services", get(diag::services))
+        .route("/status/services/{unit}/{op}", post(diag::service_op))
+        .route("/diagnostics/arp", get(diag::arp))
+        .route("/diagnostics/ndp", get(diag::ndp))
+        .route("/diagnostics/ping", get(diag::ping).post(diag::ping))
+        .route("/diagnostics/traceroute", get(diag::traceroute).post(diag::traceroute))
+        .route("/diagnostics/dns", get(diag::dns_lookup).post(diag::dns_lookup))
+        .route("/diagnostics/port", get(diag::test_port).post(diag::test_port))
+        .route("/diagnostics/capture", get(diag::capture).post(diag::capture))
+        .route("/diagnostics/capture/download", get(diag::capture_download))
+        .route("/diagnostics/states", get(diag::states))
+        .route("/diagnostics/states/reset", post(diag::states_reset))
         .route("/interfaces", get(pages::assignments).post(pages::iface_add))
         .route("/interfaces/{iface}", get(pages::interface).post(pages::interface_save))
         .route("/interfaces/{iface}/delete", post(pages::iface_delete))

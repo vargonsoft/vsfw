@@ -40,7 +40,7 @@ set -- "$@" --dpkgopt="path-include=/usr/share/doc/*/copyright"
 set +f
 
 PACKAGES=systemd,systemd-sysv,udev,dbus,kmod,linux-image-amd64,initramfs-tools,zstd,systemd-boot,systemd-repart,\
-iproute2,iputils-ping,nftables,dnsmasq-base,chrony,miniupnpd-nftables,openssh-server,sudo,openssl,ca-certificates,tzdata,\
+iproute2,iputils-ping,nftables,dnsmasq-base,chrony,miniupnpd-nftables,tcpdump,openssh-server,sudo,openssl,ca-certificates,tzdata,\
 less,nano-tiny
 
 mmdebstrap --variant=apt --mode=root --components=main --include="$PACKAGES" "$@" \

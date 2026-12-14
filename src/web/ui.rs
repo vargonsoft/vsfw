@@ -45,7 +45,19 @@ fn menu(ctx: &Ctx) -> Vec<(&'static str, Vec<(String, String)>)> {
         ),
         (
             "Status",
-            vec![s("Dashboard", "/"), s("DHCP Leases", "/status/leases"), s("Routes", "/status/routes"), s("Logs", "/status/logs"), s("Generated Config", "/status/generated"), s("Apply Log", "/status/apply"), s("Import pfSense Config", "/status/import")],
+            vec![s("Dashboard", "/"), s("Services", "/status/services"), s("DHCP Leases", "/status/leases"), s("Routes", "/status/routes"), s("Logs", "/status/logs"), s("Generated Config", "/status/generated"), s("Apply Log", "/status/apply"), s("Import pfSense Config", "/status/import")],
+        ),
+        (
+            "Diagnostics",
+            vec![
+                s("ARP / NDP Table", "/diagnostics/arp"),
+                s("Ping", "/diagnostics/ping"),
+                s("Traceroute", "/diagnostics/traceroute"),
+                s("DNS Lookup", "/diagnostics/dns"),
+                s("Test Port", "/diagnostics/port"),
+                s("Packet Capture", "/diagnostics/capture"),
+                s("States", "/diagnostics/states"),
+            ],
         ),
     ]
 }

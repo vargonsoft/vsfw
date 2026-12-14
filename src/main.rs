@@ -1,6 +1,8 @@
 mod apply;
 mod confgen;
 mod ddns;
+mod diag;
+mod dnsq;
 mod console;
 mod dnswatch;
 mod gwmon;
@@ -94,7 +96,6 @@ enum Cmd {
         #[arg(long, default_value = "")]
         filter: String,
     },
-    /// Monitor the WAN gateways (the vsfw-gwmon service).
     /// Keep the Dynamic DNS records current (the vsfw-ddns service). Needs root.
     Ddns {
         #[arg(long, default_value = "/etc/vsfw/generated/ddns.json")]
@@ -103,9 +104,32 @@ enum Cmd {
         #[arg(long)]
         once: bool,
     },
+    /// Monitor the WAN gateways (the vsfw-gwmon service).
     Gwmon {
         #[arg(long, default_value = gwmon::POLICY)]
         policy: PathBuf,
+    },
+    /// Start, stop or restart one of the firewall's services. Needs root.
+    Service { action: String, unit: String },
+    /// Capture packets; prints a pcap file as base64. Needs root.
+    Capture {
+        #[arg(long)]
+        device: String,
+        #[arg(long, default_value_t = 100)]
+        count: u32,
+        #[arg(long, default_value_t = 10)]
+        seconds: u64,
+        #[arg(long, default_value = "")]
+        filter: String,
+    },
+    /// The connection state table: list, or flush (reset). Needs root.
+    States {
+        /// list | flush
+        action: String,
+        #[arg(long, default_value = "")]
+        filter: String,
+        #[arg(long, default_value_t = 2000)]
+        limit: usize,
     },
     /// Run the web UI.
     Serve {
@@ -142,6 +166,13 @@ fn main() -> Result<()> {
         Cmd::Rollback { dir } => apply::rollback(&dir),
         Cmd::Gwmon { policy } => gwmon::run(&policy),
         Cmd::Ddns { policy, once } => ddns::run(&policy, once),
+        Cmd::Service { action, unit } => diag::service(&action, &unit),
+        Cmd::Capture { device, count, seconds, filter } => diag::capture(&device, count, seconds, &filter),
+        Cmd::States { action, filter, limit } => match action.as_str() {
+            "list" => diag::states_list(&filter, limit),
+            "flush" => diag::states_flush(),
+            _ => anyhow::bail!("unknown action '{action}' (list or flush)"),
+        },
         Cmd::Logs { source, lines, filter } => {
             print!("{}", logs::read(&source, lines, &filter)?);
             Ok(())

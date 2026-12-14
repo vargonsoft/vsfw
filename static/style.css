@@ -208,6 +208,8 @@ label.check input { width: 1.05rem; height: 1.05rem; accent-color: var(--primary
 .btn-success:hover { background: var(--success-hover); }
 .btn-default { background: var(--surface); color: var(--text); border-color: var(--border); }
 .btn-default:hover { background: var(--row-hover); }
+.btn-danger { background: var(--danger, #c0392b); }
+.toolbar { display: flex; gap: 1rem; align-items: center; justify-content: space-between; flex-wrap: wrap; margin-bottom: 1rem; }
 
 /* ---------- dashboard ---------- */
 .dash { display: grid; grid-template-columns: 1fr 1fr; gap: 1.1rem; align-items: start; }
