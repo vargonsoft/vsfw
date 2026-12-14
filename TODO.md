@@ -6,11 +6,10 @@ run against a real ISP.
 
 ## Needed before replacing pfSense
 
-- **Packaging leftovers.** The .deb (`packaging/build-deb.sh`) does not yet
-  take interfaces over from ifupdown (`/etc/network/interfaces` stanzas),
-  dhcpcd or NetworkManager; on a stock Debian install the first Apply has two
-  network managers configuring the same ports. Also: an apt repository or
-  release builds, and upgrade testing between versions.
+- **Packaging leftovers.** An apt repository or release builds, and upgrade
+  testing between versions. The network takeover (ifupdown, dhcpcd,
+  NetworkManager, a resolv.conf symlink) is untested with NetworkManager and
+  a standalone dhcpcd; netplan is not handled.
 - **Routing leftovers.** Static routes through a DHCP-assigned gateway
   (pfSense's "WAN_DHCP" routes are skipped on import); choosing the default
   gateway among several WANs.

@@ -14,10 +14,13 @@ if [ "$1" = configure ]; then
         chmod 0600 /etc/vsfw/config.toml
     fi
     chmod 0440 /etc/sudoers.d/vsfw
-    systemctl daemon-reload
-    systemctl enable vsfw.service >/dev/null
-    systemctl restart vsfw.service
-    if [ ! -f /etc/vsfw/config.toml ] || ! grep -q '^\[\[users\]\]' /etc/vsfw/config.toml; then
+    systemctl enable vsfw.service >/dev/null 2>&1 || true
+    # Not in a chroot or image build, where systemd is not running.
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+        systemctl restart vsfw.service
+    fi
+    if [ -d /run/systemd/system ] && { [ ! -f /etc/vsfw/config.toml ] || ! grep -q '^\[\[users\]\]' /etc/vsfw/config.toml; }; then
         cat <<'MSG'
 
 vsfw is installed. Next steps (or run "sudo vsfw console" for a menu):
