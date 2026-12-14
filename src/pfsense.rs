@@ -739,6 +739,7 @@ fn import_filter(root: Node, c: &mut Config, n: &mut Notes) -> HashSet<String> {
 }
 
 fn import_nat(root: Node, c: &mut Config, n: &mut Notes, assoc: &HashSet<String>) {
+    let sys_reflection = path(root, "system").map(|s| !has(s, "disablenatreflection") || has(s, "enablenatreflectionpurenat")).unwrap_or(false);
     let Some(nat) = child(root, "nat") else { return };
     match text(nat, "outbound/mode").as_str() {
         "" | "automatic" => {}
@@ -804,9 +805,12 @@ fn import_nat(root: Node, c: &mut Config, n: &mut Notes, assoc: &HashSet<String>
         if !(aid == "pass" || assoc.contains(&aid)) {
             n.warn("NAT", format!("Port forward {label} has no associated rule in pfSense. vsfw always permits forwarded traffic from the allowed sources; restrict the sources if required."));
         }
-        if has(r, "natreflection") && text(r, "natreflection") != "disable" {
-            n.warn("NAT", format!("Port forward {label}: NAT reflection is not supported yet."));
-        }
+        // Per forward "enable"/"purenat"/"disable", else the system-wide setting (pfSense's default is off).
+        let reflection = match text(r, "natreflection").as_str() {
+            "disable" => false,
+            "" => sys_reflection,
+            _ => true,
+        };
         c.nat.port_forwards.push(PortForward {
             enabled: !has(r, "disabled"),
             interface: iface,
@@ -816,6 +820,7 @@ fn import_nat(root: Node, c: &mut Config, n: &mut Notes, assoc: &HashSet<String>
             target,
             target_port,
             description: descr,
+            reflection,
         });
     }
     let on = c.nat.port_forwards.iter().filter(|p| p.enabled).count();

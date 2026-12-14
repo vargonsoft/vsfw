@@ -32,6 +32,8 @@ pub struct Policy {
     pub target: String,
     /// Extra lines for the target (e.g. "search home.example.com").
     pub extra: Vec<String>,
+    /// nftables sets to fill with a WAN's IPv4 address (set name, device), for NAT reflection.
+    pub wan_addr_sets: Vec<(String, String)>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq)]
@@ -111,6 +113,64 @@ pub fn render(p: &Policy, servers: &[String]) -> String {
     s
 }
 
+/// Global IPv4 addresses of a device from `ip -j addr show` output.
+pub fn parse_addrs4(json: &str) -> Vec<String> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return vec![] };
+    let mut out = vec![];
+    for l in v.as_array().into_iter().flatten() {
+        for a in l["addr_info"].as_array().into_iter().flatten() {
+            if a["family"] == "inet" && a["scope"] == "global" {
+                if let Some(ip) = a["local"].as_str() {
+                    out.push(ip.to_string());
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Make an nftables set hold exactly the device's IPv4 addresses (DHCP WANs change).
+fn sync_addr_set(set: &str, dev: &str) {
+    let Ok(o) = Command::new("ip").args(["-j", "-4", "addr", "show", "dev", dev]).output() else { return };
+    let want = parse_addrs4(&String::from_utf8_lossy(&o.stdout));
+    let Ok(cur) = Command::new("nft").args(["-j", "list", "set", "inet", "vsfw", set]).output() else { return };
+    if !cur.status.success() {
+        return; // table not loaded
+    }
+    let v: serde_json::Value = serde_json::from_slice(&cur.stdout).unwrap_or_default();
+    let mut have: Vec<String> = v["nftables"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x["set"]["elem"].as_array())
+        .flatten()
+        .filter_map(|e| e.as_str().map(String::from))
+        .collect();
+    have.sort();
+    if have == want {
+        return;
+    }
+    let mut script = format!("flush set inet vsfw {set}\n");
+    if !want.is_empty() {
+        script.push_str(&format!("add element inet vsfw {set} {{ {} }}\n", want.join(", ")));
+    }
+    let ok = Command::new("nft")
+        .args(["-f", "-"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut ch| {
+            use std::io::Write;
+            ch.stdin.take().unwrap().write_all(script.as_bytes())?;
+            ch.wait()
+        })
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if ok {
+        eprintln!("WAN address set {set} ({dev}): {}", if want.is_empty() { "empty".into() } else { want.join(", ") });
+    }
+}
+
 fn learn(devices: &[String]) -> Vec<Learned> {
     let mut out = vec![];
     for d in devices {
@@ -135,6 +195,9 @@ pub fn sync(policy_path: &Path) -> Result<()> {
     let text = render(&p, &active);
     if !p.target.is_empty() && std::fs::read_to_string(&p.target).ok().as_deref() != Some(text.as_str()) {
         crate::write_file(Path::new(&p.target), &text, 0o644)?;
+    }
+    for (set, dev) in &p.wan_addr_sets {
+        sync_addr_set(set, dev);
     }
     let st = Status { updated: crate::apply::now(), learned, active };
     crate::write_file(Path::new(STATUS), &serde_json::to_string_pretty(&st)?, 0o644)?;
@@ -179,5 +242,11 @@ mod tests {
         assert_eq!(effective(&p, &learned), vec!["9.9.9.9", "203.0.113.53", "fe80::1%ens18"]);
         p.use_isp = false;
         assert_eq!(effective(&p, &learned), vec!["9.9.9.9"]);
+    }
+
+    #[test]
+    fn parses_wan_addresses() {
+        let j = r#"[{"ifname":"ens18","addr_info":[{"family":"inet","local":"203.0.113.7","prefixlen":24,"scope":"global"},{"family":"inet","local":"169.254.1.1","scope":"link"}]}]"#;
+        assert_eq!(parse_addrs4(j), vec!["203.0.113.7"]);
     }
 }

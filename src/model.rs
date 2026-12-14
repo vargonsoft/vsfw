@@ -404,6 +404,8 @@ pub struct PortForward {
     pub target: String,
     pub target_port: String,
     pub description: String,
+    /// NAT reflection: LAN hosts may use the forward through the WAN address.
+    pub reflection: bool,
 }
 
 impl Default for PortForward {
@@ -417,6 +419,7 @@ impl Default for PortForward {
             target: String::new(),
             target_port: String::new(),
             description: String::new(),
+            reflection: true,
         }
     }
 }

@@ -34,6 +34,20 @@ pub fn generate(c: &Config) -> String {
         // dnsmasq rereads it when it changes.
         l!("resolv-file={}", crate::dnswatch::UPSTREAM);
         l!("cache-size=1000");
+        // /etc/hosts maps the firewall's name to 127.0.1.1, which LAN clients must not get.
+        l!("no-hosts");
+        let fqdn = if domain.is_empty() { c.system.hostname.clone() } else { format!("{}.{domain}", c.system.hostname) };
+        let lans: Vec<&Interface> = c.active().filter(|i| !i.is_wan()).collect();
+        if is_hostname(&c.system.hostname) && !lans.is_empty() {
+            l!("# The firewall's own name: its address on the interface the query arrives on.");
+            l!("localise-queries");
+            for i in &lans {
+                l!("interface-name={fqdn},{}", i.device);
+                if !domain.is_empty() {
+                    l!("interface-name={},{}", c.system.hostname, i.device);
+                }
+            }
+        }
         if dns.rebind_protection {
             l!("stop-dns-rebind");
             l!("rebind-localhost-ok");
@@ -285,5 +299,16 @@ mod tests {
         let s = generate(&c);
         assert!(s.contains("port=0"));
         assert!(s.contains("dhcp-range=set:lan,10.20.30.100"));
+    }
+
+    #[test]
+    fn firewall_name_resolves_to_lan_address() {
+        let mut c = Config::default();
+        c.system.hostname = "gw".into();
+        c.system.domain = "home.test".into();
+        let s = generate(&c);
+        assert!(s.contains("no-hosts"));
+        assert!(s.contains("interface-name=gw.home.test,eth1"));
+        assert!(!s.contains("interface-name=gw.home.test,eth0"));
     }
 }

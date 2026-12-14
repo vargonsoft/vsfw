@@ -217,6 +217,17 @@ fn dev_set(devs: &[String]) -> String {
     if quoted.len() == 1 { quoted[0].clone() } else { format!("{{ {} }}", quoted.join(", ")) }
 }
 
+/// Connection mark of reflected port forward connections ("RF").
+const REFLECT_MARK: &str = "0x5246";
+
+pub fn wan_addr_set(id: &str) -> String {
+    format!("wan_addr_{id}")
+}
+
+fn reflecting(c: &Config) -> bool {
+    c.nat.port_forwards.iter().any(|p| p.enabled && p.reflection && c.iface(&p.interface).is_some_and(|i| i.enabled)) && c.lans().next().is_some()
+}
+
 pub fn generate(c: &Config) -> String {
     let mut o = String::new();
     macro_rules! l { ($($t:tt)*) => {{ let _ = writeln!(o, $($t)*); }} }
@@ -247,6 +258,11 @@ pub fn generate(c: &Config) -> String {
     l!("\tset private_v6 {{ type ipv6_addr; flags interval; elements = {{ {PRIVATE_V6} }} }}");
     l!("\t{}", set_line("mgmt_v4", "ipv4_addr", &mgmt4));
     l!("\t{}", set_line("mgmt_v6", "ipv6_addr", &mgmt6));
+    // A WAN's own IPv4 address, for NAT reflection. Static: here; DHCP: kept current by vsfw-dnswatch.
+    for w in &wans {
+        let addr: Vec<String> = parse_cidr4(&w.ipv4).map(|(a, _)| vec![a.to_string()]).unwrap_or_default();
+        l!("\t{}", set_line(&wan_addr_set(&w.id), "ipv4_addr", &addr));
+    }
     if !c.aliases.is_empty() {
         l!("");
         l!("\t# Firewall > Aliases");
@@ -353,6 +369,9 @@ pub fn generate(c: &Config) -> String {
         if protect {
             l!("\t\tjump protect_{id}");
         }
+        if !i.is_wan() && reflecting(c) {
+            l!("\t\tct mark {REFLECT_MARK} accept comment \"NAT reflection\"");
+        }
         for p in c.nat.port_forwards.iter().filter(|p| p.enabled && p.interface == *id) {
             let port = if p.target_port.is_empty() { &p.dest_port } else { &p.target_port };
             let proto = proto_match(&p.protocol, Fam::V4).unwrap_or("meta l4proto tcp");
@@ -415,6 +434,7 @@ pub fn generate(c: &Config) -> String {
     l!("");
 
     // --- NAT
+    let lan_devs: Vec<String> = c.lans().map(|i| i.device.clone()).collect();
     l!("\tchain prerouting {{");
     l!("\t\ttype nat hook prerouting priority dstnat; policy accept;");
     for p in &c.nat.port_forwards {
@@ -440,6 +460,14 @@ pub fn generate(c: &Config) -> String {
             fwd_src(p, c),
             p.dest_port
         );
+        if p.reflection && !lan_devs.is_empty() {
+            l!(
+                "\t\tiifname {} ip daddr @{} {proto} th dport {} ct mark set {REFLECT_MARK} dnat ip to {to} comment \"NAT reflection: {label}\"",
+                dev_set(&lan_devs),
+                wan_addr_set(&i.id),
+                p.dest_port
+            );
+        }
     }
     if c.upnp.enabled {
         if let Some(w) = c.iface(&c.upnp.ext_interface) {
@@ -454,6 +482,9 @@ pub fn generate(c: &Config) -> String {
         if let Some(w) = c.iface(&c.upnp.ext_interface) {
             l!("\t\toifname \"{}\" jump upnp_postrouting", q(&w.device));
         }
+    }
+    if reflecting(c) {
+        l!("\t\tct mark {REFLECT_MARK} masquerade comment \"NAT reflection: replies return through the firewall\"");
     }
     let lan_nets: Vec<String> = c.lans().filter_map(|i| i.net4()).collect();
     let nat_devs: Vec<String> = wans.iter().filter(|w| w.outbound_nat).map(|w| w.device.clone()).collect();
@@ -510,7 +541,10 @@ mod tests {
         for w in c.interfaces.iter_mut().filter(|i| i.is_wan()) {
             w.outbound_nat = false;
         }
-        assert!(!generate(&c).contains("masquerade"));
+        let s = generate(&c);
+        assert!(!s.contains("comment \"Outbound NAT\""));
+        // Reflection still masquerades, inside the LAN only.
+        assert!(s.lines().filter(|l| l.contains("masquerade")).all(|l| l.contains("ct mark 0x5246")));
     }
 
     #[test]
@@ -543,5 +577,19 @@ mod tests {
         c.logging.protect = false;
         let s = generate(&c);
         assert!(!s.contains("vsfw deny") && !s.contains("vsfw private"));
+    }
+
+    #[test]
+    fn nat_reflection() {
+        let mut c = Config::default();
+        c.interfaces[1].ipv4 = "10.0.0.1/24".into();
+        c.nat.port_forwards.push(PortForward { dest_port: "443".into(), target: "10.0.0.5".into(), ..Default::default() });
+        let s = generate(&c);
+        assert!(s.contains("set wan_addr_wan { type ipv4_addr;"));
+        assert!(s.contains("iifname \"eth1\" ip daddr @wan_addr_wan meta l4proto tcp th dport 443 ct mark set 0x5246 dnat ip to 10.0.0.5"));
+        assert!(s.contains("ct mark 0x5246 masquerade"));
+        assert!(s.contains("ct mark 0x5246 accept comment \"NAT reflection\""));
+        c.nat.port_forwards[0].reflection = false;
+        assert!(!generate(&c).contains("0x5246"));
     }
 }

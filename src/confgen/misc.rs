@@ -150,6 +150,7 @@ pub fn dns_policy(c: &Config) -> String {
         use_isp: c.system.isp_dns,
         off: c.system.dns_off.clone(),
         wan_devices: c.wans().map(|w| w.device.clone()).collect(),
+        wan_addr_sets: c.wans().filter(|w| w.ipv4 == "dhcp").map(|w| (super::nft::wan_addr_set(&w.id), w.device.clone())).collect(),
         target: if c.dns.enabled { crate::dnswatch::UPSTREAM.into() } else { "/etc/resolv.conf".into() },
         extra: if !c.dns.enabled && !c.system.domain.is_empty() { vec![format!("search {}", c.system.domain)] } else { vec![] },
     };

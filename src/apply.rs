@@ -293,9 +293,15 @@ fn activate(log: &mut Log, networkd_devs: &[String]) {
     units(log);
 }
 
-/// System settings kept in files: the time zone and the journal size.
+/// System settings kept in files: host name, time zone and the journal size.
 fn system_settings(log: &mut Log) {
     log.run("systemctl", &["restart", "systemd-journald"]);
+    if let Ok(h) = std::fs::read_to_string("/etc/hostname") {
+        let h = h.trim();
+        if !h.is_empty() {
+            log.run("hostnamectl", &["set-hostname", "--static", "--transient", h]);
+        }
+    }
     if let Ok(tz) = std::fs::read_to_string("/etc/timezone") {
         let tz = tz.trim();
         if !tz.is_empty() && !tz.starts_with('#') {

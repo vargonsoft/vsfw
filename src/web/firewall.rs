@@ -322,6 +322,8 @@ fn pf_form(c: &Config, p: &PortForward, errs: &[String]) -> Markup {
             (panel("Internal Side", html! {
                 (text_field("Internal host", "target", &p.target, "IPv4 address of the internal host. Example: 192.168.1.20."))
                 (text_field("Internal port", "target_port", &p.target_port, "Port on the internal host. When blank, the external port is used."))
+                (check_field("NAT reflection", "reflection", p.reflection, "LAN hosts may also use this forward through the WAN address",
+                    "Example: a LAN laptop reaching a server by its public name. The internal host sees such connections as coming from the firewall."))
             }))
             (panel("Description", html! {
                 (text_field("Description", "description", &p.description, "Shown in the port forward list and on the rules tab."))
@@ -358,6 +360,7 @@ pub async fn pf_save(State(st): State<S>, Extension(s): Extension<Sess>, Path(id
         target: fget(&f, "target"),
         target_port: fget(&f, "target_port"),
         description: fget(&f, "description"),
+        reflection: fon(&f, "reflection"),
     };
     let res = st
         .mutate(|c| {

@@ -9,7 +9,7 @@ pub mod ntp;
 mod networkd;
 mod nft;
 
-use crate::model::{Config, validate};
+use crate::model::{Config, is_hostname, validate};
 
 #[derive(Debug, Clone)]
 pub struct GenFile {
@@ -72,6 +72,26 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
             mode: 0o644,
             content: dnsmasq::unit(),
             purpose: "Service that runs dnsmasq with the file above".into(),
+            secret: false,
+        });
+    }
+    if is_hostname(&c.system.hostname) {
+        let h = &c.system.hostname;
+        let fqdn = if c.system.domain.is_empty() { h.clone() } else { format!("{h}.{} {h}", c.system.domain) };
+        files.push(GenFile {
+            path: "/etc/hostname".into(),
+            mode: 0o644,
+            content: format!("{h}\n"),
+            purpose: "Host name (set with hostnamectl when applied)".into(),
+            secret: false,
+        });
+        files.push(GenFile {
+            path: "/etc/hosts".into(),
+            mode: 0o644,
+            content: format!(
+                "# {HEADER}\n127.0.0.1\tlocalhost\n127.0.1.1\t{fqdn}\n\n::1\tlocalhost ip6-localhost ip6-loopback\nff02::1\tip6-allnodes\nff02::2\tip6-allrouters\n"
+            ),
+            purpose: "Local names of the firewall".into(),
             secret: false,
         });
     }
