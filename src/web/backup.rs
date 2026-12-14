@@ -12,7 +12,7 @@ use maud::{Markup, html};
 const HERE: &str = "/system/backup";
 
 /// `<time>` shown in the browser's time zone (app.js); UTC without scripts.
-fn when(t: u64) -> Markup {
+pub(crate) fn when(t: u64) -> Markup {
     let (days, secs) = ((t / 86400) as i64, t % 86400);
     // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
     let z = days + 719_468;

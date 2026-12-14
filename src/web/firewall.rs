@@ -716,6 +716,31 @@ pub async fn pf_op(State(st): State<S>, Extension(s): Extension<Sess>, Path((idx
     }
 }
 
+pub async fn geoip_save(State(st): State<S>, Extension(s): Extension<Sess>, Form(f): Form<F>) -> Response {
+    let g = Geoip { url4: fget(&f, "url4"), url6: fget(&f, "url6") };
+    let r = st
+        .mutate(|c| {
+            let e = validate_geoip(&g);
+            if !e.is_empty() {
+                return Err(e);
+            }
+            c.geoip = g.clone();
+            Ok(())
+        })
+        .await;
+    match r {
+        Ok(()) => back(&st, &s, "/firewall/aliases", "success", "GeoIP source saved."),
+        Err(e) => back(&st, &s, "/firewall/aliases", "danger", e.join(" ")),
+    }
+}
+
+pub async fn aliases_update(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
+    match st.privileged(&["tables", "--refresh"]).await {
+        Ok(out) => back(&st, &s, "/firewall/aliases", "success", out.lines().filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")),
+        Err(e) => back(&st, &s, "/firewall/aliases", "danger", format!("Updating the lists failed: {}", e.trim())),
+    }
+}
+
 // ---------- 1:1 NAT ----------
 
 pub async fn one_to_one(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
@@ -1046,14 +1071,28 @@ pub async fn out_op(State(st): State<S>, Extension(s): Extension<Sess>, Path((id
 
 // ---------- Aliases ----------
 
-const ALIAS_KINDS: &[(&str, &str)] =
-    &[("host", "Host(s): single addresses"), ("network", "Network(s): addresses and networks"), ("port", "Port(s): ports and ranges")];
+const ALIAS_KINDS: &[(&str, &str)] = &[
+    ("host", "Host(s): single addresses"),
+    ("network", "Network(s): addresses and networks"),
+    ("port", "Port(s): ports and ranges"),
+    ("url", "URL table: address lists downloaded from URLs"),
+    ("geoip", "GeoIP: the address ranges of countries"),
+];
 
 pub async fn aliases(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
     let ctx = st.ctx(&s).await;
     let c = st.config().await;
+    let tstatus = crate::tables::status(std::path::Path::new(crate::tables::DIR));
     let body = html! {
         p.lead { "An alias is a named set of addresses, networks or ports. Rules can reference an alias, such as " em { "Web_Servers" } ", in place of individual values. Changes to an alias apply to every rule that references it." }
+        @if c.aliases.iter().any(Alias::is_dynamic) {
+            form method="post" action="/firewall/aliases/update" {
+                p.muted.small {
+                    "URL table and GeoIP lists are checked each hour and downloaded when due. GeoIP lists come from " span.mono { (c.geoip.url4) } ". "
+                    button.btn.btn-default.btn-sm type="submit" { "Download all lists now" }
+                }
+            }
+        }
         (panel_flush("Aliases", html! {
             table.table {
                 thead { tr { th { "Name" } th { "Type" } th { "Contents" } th { "Description" } th { "Used by" } th.actions { "Actions" } } }
@@ -1064,7 +1103,19 @@ pub async fn aliases(State(st): State<S>, Extension(s): Extension<Sess>) -> Resp
                         tr {
                             td.mono { strong { (a.name) } }
                             td { (a.kind) }
-                            td.mono.small { (a.entries.join(", ")) }
+                            td.mono.small {
+                                (a.entries.join(", "))
+                                @if a.is_dynamic() {
+                                    @match tstatus.get(&a.name) {
+                                        Some(t) => div.muted {
+                                            (t.v4) " IPv4, " (t.v6) " IPv6 entries"
+                                            @if !t.ok { br; span.text-danger { "The last download failed; the previous list stays in use. " (t.message) } }
+                                            " (" (super::backup::when(t.time)) ")"
+                                        },
+                                        None => div.muted { "Not downloaded yet: apply the change." },
+                                    }
+                                }
+                            }
                             td { (a.description) }
                             td.muted.small { @if refs.is_empty() { "nothing" } @else { (refs.join(", ")) } }
                             td.actions {
@@ -1077,6 +1128,17 @@ pub async fn aliases(State(st): State<S>, Extension(s): Extension<Sess>) -> Resp
             }
         }))
         div.form-actions { a.btn.btn-success href="/firewall/aliases/edit/new" { (PreEscaped(ICON_ADD)) " Add alias" } }
+        details.panel-details {
+            summary { "GeoIP source" }
+            form method="post" action="/firewall/aliases/geoip" {
+                (panel("GeoIP Source", html! {
+                    (text_field("IPv4 lists", "url4", &c.geoip.url4, "{cc} is replaced by the lowercase country code. Blank: no IPv4 lists."))
+                    (text_field("IPv6 lists", "url6", &c.geoip.url6, "Blank: no IPv6 lists."))
+                    p.muted.small { "The default source is ipdeny.com's aggregated country zones; any source with one network per line works." }
+                }))
+                (save_bar(""))
+            }
+        }
     };
     html(page(&ctx, &["Firewall", "Aliases"], body))
 }
@@ -1089,7 +1151,9 @@ fn alias_form(a: &Alias, errs: &[String]) -> Markup {
                 (text_field("Name", "name", &a.name, "Letters, digits and underscores. Example: Web_Servers. Renaming an alias updates all references to it."))
                 (select_field("Type", "kind", &a.kind, ALIAS_KINDS, ""))
                 (textarea_field("Contents", "entries", &a.entries.join("\n"), 6,
-                    "One entry per line: address (10.0.0.5), network (10.0.0.0/24, 2001:db8::/48), port (443), port range (8000-8080), or the name of another alias of the same type."))
+                    "One entry per line. Host, Network, Port: address (10.0.0.5), network (10.0.0.0/24, 2001:db8::/48), port (443), port range (8000-8080), or the name of another alias of the same type. URL table: URLs of lists with one address or network per line. GeoIP: two-letter country codes (DE, US)."))
+                (number_field("Update interval (hours)", "refresh_hours", a.refresh_hours,
+                    "URL table and GeoIP: hours between downloads, 1-720. A failed download keeps the previous list."))
                 (text_field("Description", "description", &a.description, ""))
             }))
             (save_bar("/firewall/aliases"))
@@ -1116,8 +1180,16 @@ pub async fn alias_save(State(st): State<S>, Extension(s): Extension<Sess>, Path
     let a = Alias {
         name: fget(&f, "name"),
         kind: fget(&f, "kind"),
-        entries: flist(&f, "entries").into_iter().map(|e| if fget(&f, "kind") == "port" { e.replace(':', "-") } else { e }).collect(),
+        entries: flist(&f, "entries")
+            .into_iter()
+            .map(|e| match fget(&f, "kind").as_str() {
+                "port" => e.replace(':', "-"),
+                "geoip" => e.to_ascii_uppercase(),
+                _ => e,
+            })
+            .collect(),
         description: fget(&f, "description"),
+        refresh_hours: fget(&f, "refresh_hours").trim().parse().unwrap_or(24),
     };
     let r = st
         .mutate(|c| {

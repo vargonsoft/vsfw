@@ -112,7 +112,8 @@ fn addr_match(spec: &str, dir: Dir, fam: Fam, c: &Config) -> Result<Option<Strin
             Some(format!("ip6 {sd} {s}"))
         }
         Addr::Alias(name) => {
-            if alias_entries(c, name, fam).is_empty() {
+            // Downloaded lists can hold either family.
+            if !c.alias(name).is_some_and(Alias::is_dynamic) && alias_entries(c, name, fam).is_empty() {
                 return Err(());
             }
             Some(format!("{ip} {sd} @{}", alias_set(name, fam)))
@@ -437,7 +438,11 @@ pub fn generate(c: &Config) -> String {
         l!("\t# Firewall > Aliases");
     }
     for a in &c.aliases {
-        if a.kind == "port" {
+        if a.is_dynamic() {
+            // Filled by vsfw-tables.
+            l!("\tset {} {{ type ipv4_addr; flags interval; auto-merge; }}", alias_set(&a.name, Fam::V4));
+            l!("\tset {} {{ type ipv6_addr; flags interval; auto-merge; }}", alias_set(&a.name, Fam::V6));
+        } else if a.kind == "port" {
             l!("\t{}", set_line(&port_set(&a.name), "inet_service", &c.expand_alias(&a.name).unwrap_or_default()));
         } else {
             l!("\t{}", set_line(&alias_set(&a.name, Fam::V4), "ipv4_addr", &alias_entries(c, &a.name, Fam::V4)));

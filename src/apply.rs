@@ -33,6 +33,7 @@ pub const UNITS: &[(&str, &str)] = &[
     ("vsfw-syslog", crate::VSFW_BIN),
     ("vsfw-notify", crate::VSFW_BIN),
     ("vsfw-schedules", crate::VSFW_BIN),
+    ("vsfw-tables", crate::VSFW_BIN),
     ("vsfw-sqm", crate::VSFW_BIN),
     ("vsfw-miniupnpd", "/usr/sbin/miniupnpd"),
 ];
@@ -454,7 +455,7 @@ fn units(log: &mut Log) {
         }
     }
     // Timers. Automatic updates: the timer only (starting the service would install updates now).
-    for t in ["vsfw-updates.timer", "vsfw-schedules.timer"] {
+    for t in ["vsfw-updates.timer", "vsfw-schedules.timer", "vsfw-tables.timer"] {
         if exists(&format!("/etc/systemd/system/{t}")) {
             log.run("systemctl", &["enable", t]);
             log.run("systemctl", &["restart", t]);

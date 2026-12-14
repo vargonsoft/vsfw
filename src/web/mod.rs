@@ -586,6 +586,8 @@ fn router(st: S) -> Router {
         .route("/firewall/aliases", get(firewall::aliases))
         .route("/firewall/aliases/edit/{idx}", get(firewall::alias_edit).post(firewall::alias_save))
         .route("/firewall/aliases/{idx}/delete", post(firewall::alias_delete))
+        .route("/firewall/aliases/update", post(firewall::aliases_update))
+        .route("/firewall/aliases/geoip", post(firewall::geoip_save))
         .route("/firewall/rules", get(firewall::rules_first))
         .route("/firewall/rules/{iface}", get(firewall::rules))
         .route("/firewall/rules/{iface}/edit/{idx}", get(firewall::rule_edit).post(firewall::rule_save))

@@ -1,4 +1,4 @@
 # vsfw web interface: the only commands it may run as root.
 # The engine generates the system files itself from the configuration file.
 Defaults:vsfw !syslog, !pam_session, !lecture
-vsfw ALL=(root) NOPASSWD: /usr/sbin/vsfw apply *, /usr/sbin/vsfw confirm *, /usr/sbin/vsfw rollback *, /usr/sbin/vsfw logs *, /usr/sbin/vsfw service *, /usr/sbin/vsfw capture *, /usr/sbin/vsfw states *, /usr/sbin/vsfw updates *
+vsfw ALL=(root) NOPASSWD: /usr/sbin/vsfw apply *, /usr/sbin/vsfw confirm *, /usr/sbin/vsfw rollback *, /usr/sbin/vsfw logs *, /usr/sbin/vsfw service *, /usr/sbin/vsfw capture *, /usr/sbin/vsfw states *, /usr/sbin/vsfw updates *, /usr/sbin/vsfw tables *

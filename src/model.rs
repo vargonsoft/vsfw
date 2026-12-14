@@ -51,6 +51,7 @@ pub struct Config {
     pub sqm: Vec<Sqm>,
     pub updates: Updates,
     pub notifications: Notifications,
+    pub geoip: Geoip,
 }
 
 /// Email and webhook notifications (the vsfw-notify service).
@@ -405,6 +406,7 @@ impl Default for Config {
             sqm: vec![],
             updates: Updates::default(),
             notifications: Notifications::default(),
+            geoip: Geoip::default(),
             ntp: Ntp::default(),
             system: System::default(),
             management: Management::default(),
@@ -768,17 +770,68 @@ impl Interface {
 #[serde(default)]
 pub struct Alias {
     pub name: String,
-    /// host | network | port
+    /// host | network | port | url (URL table) | geoip (countries)
     pub kind: String,
     /// Addresses/networks (or ports/ranges), or names of other aliases of the same kind.
+    /// url: the list URLs; geoip: ISO 3166 country codes.
     pub entries: Vec<String>,
     pub description: String,
+    /// url and geoip: hours between downloads.
+    pub refresh_hours: u32,
 }
 
 impl Default for Alias {
     fn default() -> Self {
-        Alias { name: String::new(), kind: "host".into(), entries: vec![], description: String::new() }
+        Alias { name: String::new(), kind: "host".into(), entries: vec![], description: String::new(), refresh_hours: 24 }
     }
+}
+
+impl Alias {
+    /// URL table and GeoIP aliases: their addresses are downloaded, not configured.
+    pub fn is_dynamic(&self) -> bool {
+        self.kind == "url" || self.kind == "geoip"
+    }
+}
+
+/// Where GeoIP aliases' country lists come from; {cc} is the lowercase country code.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Geoip {
+    pub url4: String,
+    pub url6: String,
+}
+
+impl Default for Geoip {
+    fn default() -> Self {
+        Geoip {
+            url4: "https://www.ipdeny.com/ipblocks/data/aggregated/{cc}-aggregated.zone".into(),
+            url6: "https://www.ipdeny.com/ipv6/ipaddresses/aggregated/{cc}-aggregated.zone".into(),
+        }
+    }
+}
+
+impl Geoip {
+    pub fn urls(&self, cc: &str) -> Vec<String> {
+        let cc = cc.to_ascii_lowercase();
+        [&self.url4, &self.url6].iter().filter(|u| !u.is_empty()).map(|u| u.replace("{cc}", &cc)).collect()
+    }
+}
+
+pub fn validate_geoip(g: &Geoip) -> Vec<String> {
+    let mut e = vec![];
+    for (what, u) in [("IPv4", &g.url4), ("IPv6", &g.url6)] {
+        if !u.is_empty() && !(valid_url(u) && u.contains("{cc}")) {
+            e.push(format!("GeoIP {what} source: an http:// or https:// URL with {{cc}} where the country code goes."));
+        }
+    }
+    if g.url4.is_empty() && g.url6.is_empty() {
+        e.push("GeoIP: at least one source URL is needed.".into());
+    }
+    e
+}
+
+fn valid_url(u: &str) -> bool {
+    (u.starts_with("https://") || u.starts_with("http://")) && u.len() > 8 && !u.contains(char::is_whitespace)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1910,13 +1963,29 @@ pub fn validate_alias(c: &Config, a: &Alias) -> Vec<String> {
     if !is_alias_name(&a.name) {
         e.push(format!("Alias name '{}' may only use letters, digits and _, and cannot start with a digit.", a.name));
     }
-    if !["host", "network", "port"].contains(&a.kind.as_str()) {
-        e.push(format!("Alias {}: type must be host, network or port.", a.name));
+    if !["host", "network", "port", "url", "geoip"].contains(&a.kind.as_str()) {
+        e.push(format!("Alias {}: type must be host, network, port, url or geoip.", a.name));
     }
     if a.entries.is_empty() {
         e.push(format!("Alias {}: add at least one entry.", a.name));
     }
+    if a.is_dynamic() {
+        for x in &a.entries {
+            let ok = if a.kind == "url" { valid_url(x) } else { x.len() == 2 && x.chars().all(|c| c.is_ascii_alphabetic()) };
+            if !ok {
+                e.push(format!("Alias {}: '{x}' is not {}.", a.name, if a.kind == "url" { "an http:// or https:// URL" } else { "a two-letter country code" }));
+            }
+        }
+        if !(1..=720).contains(&a.refresh_hours) {
+            e.push(format!("Alias {}: the update interval must be 1-720 hours.", a.name));
+        }
+        return e;
+    }
     for x in &a.entries {
+        if c.alias(x).is_some_and(Alias::is_dynamic) {
+            e.push(format!("Alias {}: '{x}' is a URL table or GeoIP alias; those cannot be nested.", a.name));
+            continue;
+        }
         let ok = match c.alias(x) {
             Some(other) => (other.kind == "port") == (a.kind == "port"),
             None if a.kind == "port" => !x.is_empty() && is_port_spec(x),
@@ -2335,6 +2404,7 @@ pub fn validate(c: &Config) -> Vec<String> {
         }
     }
     e.extend(validate_updates(&c.updates));
+    e.extend(validate_geoip(&c.geoip));
     e.extend(validate_notifications(&c.notifications));
     e.extend(validate_certificate(c));
     for q in &c.sqm {

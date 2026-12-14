@@ -96,6 +96,7 @@
 			<name>BlockList</name>
 			<type>urltable</type>
 			<url>https://example.test/list.txt</url>
+			<updatefreq>2</updatefreq>
 		</alias>
 	</aliases>
 	<gateways>

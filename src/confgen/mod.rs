@@ -231,6 +231,43 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
             secret: false,
         });
     }
+    let tables: Vec<crate::tables::Table> = c
+        .aliases
+        .iter()
+        .filter(|a| a.is_dynamic())
+        .map(|a| crate::tables::Table {
+            name: a.name.clone(),
+            urls: if a.kind == "geoip" { a.entries.iter().flat_map(|cc| c.geoip.urls(cc)).collect() } else { a.entries.clone() },
+            refresh_hours: a.refresh_hours,
+        })
+        .collect();
+    if !tables.is_empty() {
+        let bin = crate::VSFW_BIN;
+        files.push(GenFile {
+            path: crate::tables::POLICY.into(),
+            mode: 0o644,
+            content: serde_json::to_string_pretty(&crate::tables::Policy { tables }).unwrap_or_default() + "\n",
+            purpose: "URL table and GeoIP aliases: their list URLs".into(),
+            secret: false,
+        });
+        files.push(GenFile {
+            path: "/etc/systemd/system/vsfw-tables.service".into(),
+            mode: 0o644,
+            content: format!(
+                "# {HEADER}\n[Unit]\nDescription=vsfw URL table and GeoIP aliases\nAfter=network-online.target nftables.service\nWants=network-online.target\n\n[Service]\nType=simple\nExecStart={bin} tables --policy {}\n\n[Install]\nWantedBy=multi-user.target\n",
+                crate::tables::POLICY
+            ),
+            purpose: "Downloads the alias lists and loads them (at start and hourly)".into(),
+            secret: false,
+        });
+        files.push(GenFile {
+            path: "/etc/systemd/system/vsfw-tables.timer".into(),
+            mode: 0o644,
+            content: format!("# {HEADER}\n[Unit]\nDescription=vsfw alias lists, hourly\n\n[Timer]\nOnCalendar=hourly\nRandomizedDelaySec=5min\n\n[Install]\nWantedBy=timers.target\n"),
+            purpose: "Checks the alias lists each hour".into(),
+            secret: false,
+        });
+    }
     let chains = nft::schedule_chains(c);
     if !chains.is_empty() {
         let used: Vec<&String> = chains.iter().map(|ch| &ch.schedule).collect();

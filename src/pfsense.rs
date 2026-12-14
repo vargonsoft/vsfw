@@ -638,8 +638,30 @@ fn import_aliases(root: Node, c: &mut Config, n: &mut Notes) {
         let ty = text(x, "type");
         let kind = match ty.as_str() {
             "host" | "network" | "port" => ty.clone(),
+            "urltable" | "url" => {
+                if !is_alias_name(&name) {
+                    n.skip("Aliases", format!("Alias '{name}' has a name vsfw cannot use; not imported."));
+                    continue;
+                }
+                // urltable: one <url>, refreshed every <updatefreq> days; url: <aliasurl> entries.
+                let mut urls: Vec<String> = texts(x, "aliasurl");
+                if urls.is_empty() {
+                    urls = vec![text(x, "url")];
+                }
+                urls.retain(|u| !u.is_empty());
+                let days: u32 = text(x, "updatefreq").parse().unwrap_or(1);
+                let a = Alias { name: name.clone(), kind: "url".into(), entries: urls, description: text(x, "descr"), refresh_hours: (days.max(1) * 24).min(720) };
+                let bad = validate_alias(c, &a);
+                if bad.is_empty() {
+                    n.info("Aliases", format!("Alias {name}: a URL table, downloaded every {} hours.", a.refresh_hours));
+                    c.aliases.push(a);
+                } else {
+                    n.skip("Aliases", format!("Alias {name}: {}", bad.join(" ")));
+                }
+                continue;
+            }
             t if t.starts_with("url") => {
-                n.skip("Aliases", format!("Alias {name} downloads its list from a URL, which is not supported yet; not imported."));
+                n.skip("Aliases", format!("Alias {name} downloads a port list, which is not supported; not imported."));
                 continue;
             }
             other => {
@@ -662,14 +684,14 @@ fn import_aliases(root: Node, c: &mut Config, n: &mut Notes) {
                 n.warn("Aliases", format!("Alias {name}: entry '{e}' (a hostname or address range) is not supported yet; left out."));
             }
         }
-        c.aliases.push(Alias { name, kind, entries, description: text(x, "descr") });
+        c.aliases.push(Alias { name, kind, entries, description: text(x, "descr"), ..Alias::default() });
     }
     // Drop references to aliases that don't exist or are the wrong kind, then
     // aliases left empty, until nothing changes.
     loop {
         let snapshot = c.clone();
         let mut changed = false;
-        for a in &mut c.aliases {
+        for a in c.aliases.iter_mut().filter(|a| !a.is_dynamic()) {
             let before = a.entries.len();
             let kind = a.kind.clone();
             let name = a.name.clone();
@@ -678,7 +700,7 @@ fn import_aliases(root: Node, c: &mut Config, n: &mut Notes) {
                 if plain {
                     return true;
                 }
-                let keep = snapshot.alias(e).is_some_and(|o| (o.kind == "port") == (kind == "port"));
+                let keep = snapshot.alias(e).is_some_and(|o| (o.kind == "port") == (kind == "port") && !o.is_dynamic());
                 if !keep {
                     n.warn("Aliases", format!("Alias {name}: entry '{e}' is not an address or an imported alias; left out."));
                 }
@@ -1794,18 +1816,18 @@ pub(crate) mod tests {
     fn aliases() {
         let (c, notes) = run();
         let names: Vec<_> = c.aliases.iter().map(|a| a.name.as_str()).collect();
-        assert_eq!(names, ["Web_Servers", "Web_Ports", "Trusted"]);
+        assert_eq!(names, ["Web_Servers", "Web_Ports", "Trusted", "BlockList"]);
         assert_eq!(c.alias("Web_Ports").unwrap().entries, vec!["80", "443", "8000-8080"]);
         // The hostname entry is left out; the nested alias stays.
         assert_eq!(c.alias("Trusted").unwrap().entries, vec!["10.20.30.0/25", "Web_Servers"]);
         assert!(notes.iter().any(|n| n.msg.contains("nas.example.test")));
-        assert!(notes.iter().any(|n| n.msg.contains("BlockList") && n.level == Level::Skip));
+        assert!(notes.iter().any(|n| n.msg.contains("BlockList") && n.msg.contains("URL table")));
     }
 
     #[test]
     fn rules_and_forwards() {
         let (c, notes) = run();
-        // Associated port-forward rules fold into the forwards; the BlockList and
+        // Associated port-forward rules fold into the forwards; the
         // VPN rules are skipped.
         let d: Vec<_> = c.rules.iter().filter(|r| !r.is_separator() && !r.is_floating()).map(|r| r.description.as_str()).collect();
         assert_eq!(
@@ -1816,7 +1838,8 @@ pub(crate) mod tests {
                 "Keep guests out of LAN",
                 "Guest DNS",
                 "Guests to internet",
-                "Web from trusted"
+                "Web from trusted",
+                "Block list"
             ]
         );
         let by = |d: &str| c.rules.iter().find(|r| r.description == d).unwrap();
@@ -1826,7 +1849,7 @@ pub(crate) mod tests {
         assert_eq!(by("Guest DNS").destination, "opt1-address");
         let web = by("Web from trusted");
         assert_eq!((web.source.as_str(), web.destination.as_str(), web.destination_port.as_str()), ("Trusted", "Web_Servers", "Web_Ports"));
-        assert!(notes.iter().any(|n| n.msg.contains("'Block list'") && n.msg.contains("BlockList")));
+
         assert_eq!(c.nat.port_forwards.len(), 2);
         let fwd = &c.nat.port_forwards[0];
         assert!(fwd.enabled);
@@ -1878,6 +1901,26 @@ pub(crate) mod tests {
         assert_eq!(r[0].source, "lan");
         assert_eq!(pf_ddns_type("dynv6"), Some(("dynv6", false)));
         assert_eq!(pf_ddns_type("dynv6-v6"), Some(("dynv6", true)));
+    }
+
+    #[test]
+    fn url_alias() {
+        let (c, _) = run();
+        let a = c.alias("BlockList").unwrap();
+        assert_eq!((a.kind.as_str(), a.entries.clone(), a.refresh_hours), ("url", vec!["https://example.test/list.txt".to_string()], 48));
+        let s = crate::confgen::nft::generate(&c);
+        assert!(s.contains("set a_BlockList_4 { type ipv4_addr; flags interval; auto-merge; }"));
+        assert!(s.contains("meta nfproto ipv4 ip saddr @a_BlockList_4 counter drop comment \"Block list\""), "{s}");
+        // Both families when the rule asks: the list is not known in advance.
+        let mut both = c.clone();
+        both.rules.iter_mut().find(|r| r.description == "Block list").unwrap().family = "inet46".into();
+        assert!(crate::confgen::nft::generate(&both).contains("meta nfproto ipv6 ip6 saddr @a_BlockList_6 counter drop comment \"Block list\""));
+        let mut g = c.clone();
+        g.aliases.push(Alias { name: "Geo".into(), kind: "geoip".into(), entries: vec!["DE".into()], ..Alias::default() });
+        let mut nested = g.clone();
+        nested.aliases.push(Alias { name: "N".into(), kind: "network".into(), entries: vec!["Geo".into()], ..Alias::default() });
+        assert!(validate_alias(&nested, nested.alias("N").unwrap()).iter().any(|e| e.contains("cannot be nested")));
+        assert_eq!(g.geoip.urls("DE")[0], "https://www.ipdeny.com/ipblocks/data/aggregated/de-aggregated.zone");
     }
 
     #[test]

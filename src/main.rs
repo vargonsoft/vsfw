@@ -6,6 +6,7 @@ mod diag;
 mod qr;
 mod renumber;
 mod syslog;
+mod tables;
 mod totp;
 mod traffic;
 mod updates;
@@ -119,6 +120,14 @@ enum Cmd {
         #[arg(long, default_value = syslog::POLICY)]
         policy: PathBuf,
     },
+    /// Download URL table and GeoIP alias lists when due and load them (vsfw-tables). Needs root.
+    Tables {
+        #[arg(long, default_value = tables::POLICY)]
+        policy: PathBuf,
+        /// Download every list now.
+        #[arg(long)]
+        refresh: bool,
+    },
     /// Turn scheduled firewall rules on or off for the current time (vsfw-schedules). Needs root.
     Schedules {
         #[arg(long, default_value = schedules::POLICY)]
@@ -223,6 +232,7 @@ fn main() -> Result<()> {
         Cmd::SyslogForward { policy } => syslog::run(&policy),
         Cmd::Notify { policy } => notify::run(&policy),
         Cmd::Schedules { policy } => schedules::run(&policy),
+        Cmd::Tables { policy, refresh } => tables::run(&policy, refresh),
         Cmd::Ddns { policy, once } => ddns::run(&policy, once),
         Cmd::Service { action, unit } => diag::service(&action, &unit),
         Cmd::Capture { device, count, seconds, filter } => diag::capture(&device, count, seconds, &filter),
