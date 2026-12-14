@@ -41,6 +41,27 @@ and nftables are installed as dependencies; install `ddclient` and
 `miniupnpd` for Dynamic DNS and UPnP. vsfw runs these under its own
 `vsfw-*` units and disables the distribution's.
 
+## Disk image
+
+`packaging/image/build-image.sh` builds a minimal Debian 13 system with vsfw
+preinstalled: UEFI only (systemd-boot), x86-64, no documentation,
+translations or drivers a firewall does not use (graphics, sound, wireless,
+cameras, most file systems).
+
+```sh
+sh packaging/build-deb.sh
+sudo sh packaging/image/build-image.sh       # target/image/vsfw-<version>.raw and .qcow2
+python3 -I packaging/image/smoke-test.py target/image/vsfw-<version>.qcow2
+```
+
+Write the .raw file to a disk, or import the .qcow2 into a virtual machine
+with UEFI firmware (Proxmox: BIOS "OVMF (UEFI)"). The root partition grows
+to the size of the disk at first boot. The console (screen and serial port)
+opens the vsfw menu: assign the network ports, set the admin password, apply,
+then continue in the web interface. Root has no password; the menu has a
+shell. SSH accepts keys only. Kernel and security updates install with apt
+as on any Debian system.
+
 ## Console
 
 `sudo vsfw console` opens a recovery menu for when the web interface is out
@@ -48,8 +69,9 @@ of reach: assign network ports, set an interface address (with a new DHCP
 range when the subnet changes), reset a user's password, restore an earlier
 configuration from the history, apply (with the same confirm-or-roll-back
 window as the web interface), restart the web interface, reboot.
-`sudo systemctl enable --now vsfw-console` shows it on tty1 in place of the
-login prompt, like pfSense; the menu asks for no password.
+`sudo systemctl enable --now vsfw-console@tty1` (or `@ttyS0` for a serial
+port) shows it in place of the login prompt, like pfSense. The menu asks for
+no password and includes a root shell.
 
 ## Commands
 

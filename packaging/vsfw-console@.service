@@ -1,0 +1,24 @@
+# The vsfw console menu on a terminal in place of the login prompt (like pfSense):
+#   sudo systemctl enable --now vsfw-console@tty1       (screen and keyboard)
+#   sudo systemctl enable --now vsfw-console@ttyS0      (serial port)
+# Not enabled by the package: the menu asks for no password and includes a root
+# shell, so anyone at that terminal has full control. The disk image enables it.
+[Unit]
+Description=vsfw console menu on %I
+After=systemd-user-sessions.service plymouth-quit-wait.service vsfw.service
+Conflicts=getty@%i.service serial-getty@%i.service
+Before=getty@%i.service serial-getty@%i.service
+
+[Service]
+ExecStart=/usr/sbin/vsfw console
+StandardInput=tty
+StandardOutput=tty
+TTYPath=/dev/%I
+TTYReset=yes
+TTYVHangup=yes
+Restart=always
+RestartSec=1
+Environment=TERM=linux
+
+[Install]
+WantedBy=multi-user.target

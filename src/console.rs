@@ -292,6 +292,10 @@ impl Con<'_> {
             return Ok(());
         }
         println!();
+        // A new system: apply the defaults (after assigning interfaces) without a saved file.
+        if !self.config.exists() && !self.save(&self.load()?, "console: defaults") {
+            return Ok(());
+        }
         if let Err(e) = crate::apply::apply_config(self.config, self.apply_dir, CONFIRM_SECS) {
             println!("\nNot applied: {e:#}");
             return Ok(());
@@ -331,7 +335,10 @@ impl Con<'_> {
             println!("  2) Set an interface IP address    7) Reboot");
             println!("  3) Reset a user's password        8) Power off");
             println!("  4) Restore an earlier configuration");
-            println!("  5) Apply the configuration{}", if pending { "         9) Keep or roll back the pending change" } else { "" });
+            println!("  5) Apply the configuration        s) Shell");
+            if pending {
+                println!("  9) Keep or roll back the pending change");
+            }
             println!("  0) Exit");
             let Some(a) = ask("\nSelect: ") else { return Ok(()) };
             let r = match a.as_str() {
@@ -356,6 +363,12 @@ impl Con<'_> {
                 "8" if yes("Power off now?") => {
                     let _ = Command::new("systemctl").arg("poweroff").status();
                     return Ok(());
+                }
+                "s" => {
+                    println!("\nType exit to return to the menu.\n");
+                    let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/bash".into());
+                    let _ = Command::new(shell).arg("-l").status();
+                    continue;
                 }
                 "0" | "q" => return Ok(()),
                 _ => continue,

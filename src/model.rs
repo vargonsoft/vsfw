@@ -153,6 +153,7 @@ impl Default for Config {
                     description: "WAN".into(),
                     role: "wan".into(),
                     device: "eth0".into(),
+                    ipv4: "dhcp".into(),
                     ipv6: "dhcp6".into(),
                     block_private: true,
                     block_bogons: true,
@@ -1337,8 +1338,10 @@ pub fn validate(c: &Config) -> Vec<String> {
             e.push(format!("Management access: '{a}' is not an address or network."));
         }
     }
-    if c.dns.enabled && c.system.dns_servers.is_empty() {
-        e.push("DNS forwarder is on but no upstream DNS servers are set (System > General).".into());
+    // Upstream servers come from the list, or from the ISP when a WAN uses DHCP.
+    let isp = c.system.isp_dns && c.active().any(|i| i.is_wan() && (i.ipv4 == "dhcp" || i.ipv6 == "dhcp6"));
+    if c.dns.enabled && c.system.dns_servers.is_empty() && !isp {
+        e.push("DNS forwarder is on but no upstream DNS servers are set (System > General), and none are learned from the ISP.".into());
     }
     e
 }
@@ -1361,6 +1364,7 @@ mod tests {
         assert_eq!(parse_addr("Web_Servers"), Some(Addr::Alias("Web_Servers")));
         assert_eq!(parse_addr("10.0.0.0/8"), Some(Addr::V4("10.0.0.0/8")));
         assert_eq!(parse_addr("bad spec!"), None);
+        assert!(validate(&Config::default()).is_empty(), "{:?}", validate(&Config::default()));
         let c = Config::default();
         assert!(check_addr(&c, "opt9-net").is_some());
         assert!(check_addr(&c, "Nope").is_some());

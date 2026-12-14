@@ -1,0 +1,24 @@
+# Drivers the initrd needs to find the root file system (MODULES=list).
+# Virtual machines
+virtio_pci
+virtio_blk
+virtio_scsi
+hv_storvsc
+hv_vmbus
+vmw_pvscsi
+# SATA, NVMe, SCSI disks, SD/eMMC
+ahci
+ata_piix
+nvme
+sd_mod
+sdhci_pci
+sdhci_acpi
+mmc_block
+# USB disks
+xhci_pci
+ehci_pci
+usb_storage
+uas
+# Root file system
+ext4
+crc32c_generic
