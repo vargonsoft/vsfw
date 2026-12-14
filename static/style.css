@@ -326,3 +326,13 @@ pre.diff .gap { opacity: .5; }
 .key { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: .4rem; }
 .key-in { background: var(--series-in); }
 .key-out { background: var(--series-out); }
+
+/* Users and Account */
+.user-link { color: var(--topbar-text); text-decoration: none; margin-right: .9rem; font-size: .9rem; opacity: .9; }
+.user-link:hover { text-decoration: underline; opacity: 1; }
+.static-value { padding-top: .45rem; }
+.totp-setup { display: flex; gap: 1.5rem; align-items: flex-start; flex-wrap: wrap; }
+.totp-setup .qr { width: 200px; flex: none; border-radius: 6px; overflow: hidden; }
+.totp-setup .qr svg { display: block; width: 100%; height: auto; }
+.secret-key { font-size: 1rem; letter-spacing: .05em; word-break: break-all; }
+ol.steps { margin: 0 0 1rem 1.2rem; padding: 0; }

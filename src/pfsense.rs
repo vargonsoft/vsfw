@@ -243,6 +243,15 @@ fn import_system(root: Node, c: &mut Config, n: &mut Notes) {
     c.system.isp_dns = has(sys, "dnsallowoverride");
     c.management.ssh = has(sys, "ssh/enable");
     c.management.webui_port = text(sys, "webgui/port").parse().unwrap_or(443);
+    match text(sys, "webgui/session_timeout").parse::<u32>() {
+        // pfSense: 0 means sessions never end; the longest here is a day.
+        Ok(0) => {
+            c.management.session_minutes = 1440;
+            n.info("System", "Web interface sessions that never end are not supported; the session timeout is set to 1440 minutes.");
+        }
+        Ok(m) => c.management.session_minutes = m.clamp(5, 1440),
+        Err(_) => {}
+    }
 
     for u in kids(sys, "user") {
         let name = text(u, "name");
@@ -258,7 +267,22 @@ fn import_system(root: Node, c: &mut Config, n: &mut Notes) {
             );
             continue;
         }
-        c.users.push(User { name: name.clone(), bcrypt_hash: hash, description: text(u, "descr") });
+        let mut ssh_keys = vec![];
+        let keys = text(u, "authorizedkeys");
+        if !keys.is_empty() {
+            use base64::Engine;
+            let raw = base64::engine::general_purpose::STANDARD.decode(keys.split_whitespace().collect::<String>()).unwrap_or_default();
+            for line in String::from_utf8_lossy(&raw).lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+                match crate::model::check_ssh_key(line) {
+                    Ok(()) => ssh_keys.push(line.to_string()),
+                    Err(m) => n.skip("Users", format!("User '{name}': an SSH key was not imported: {m}.")),
+                }
+            }
+        }
+        if !ssh_keys.is_empty() {
+            n.info("Users", format!("User '{name}': {} SSH key(s) imported; they log in as root over SSH.", ssh_keys.len()));
+        }
+        c.users.push(User { name: name.clone(), bcrypt_hash: hash, description: text(u, "descr"), ssh_keys, ..Default::default() });
         n.info("Users", format!("User '{name}' imported; log in with the same password as on pfSense."));
     }
     if !kids(sys, "group").is_empty() {

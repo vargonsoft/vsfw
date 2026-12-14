@@ -390,6 +390,8 @@ fn units(log: &mut Log) {
             log.quiet("systemctl", &["disable", "--now", unit]);
         }
     }
+    // sshd reads its configuration again (open sessions stay): the drop-in of System > Users.
+    log.quiet("systemctl", &["try-reload-or-restart", "ssh.service"]);
 }
 
 /// Persistent unit that rolls back at boot when the system restarted while a change was

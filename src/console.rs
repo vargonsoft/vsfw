@@ -249,8 +249,14 @@ impl Con<'_> {
         }
         let hash = bcrypt::hash(&pw, 10)?;
         match c.users.iter_mut().find(|u| u.name == user) {
-            Some(u) => u.bcrypt_hash = hash,
-            None => c.users.push(User { name: user.clone(), bcrypt_hash: hash, description: String::new() }),
+            Some(u) => {
+                u.bcrypt_hash = hash;
+                // The way back in after losing the phone with the authenticator app.
+                if !u.totp_secret.is_empty() && yes("Two-factor login is on for this user. Turn it off?") {
+                    u.totp_secret.clear();
+                }
+            }
+            None => c.users.push(User { name: user.clone(), bcrypt_hash: hash, ..Default::default() }),
         }
         self.save(&c, &format!("console: password for {user}"));
         Ok(())

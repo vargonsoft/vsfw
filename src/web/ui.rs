@@ -29,7 +29,7 @@ fn menu(ctx: &Ctx) -> Vec<(&'static str, Vec<(String, String)>)> {
         ifs.push((if *enabled { label.clone() } else { format!("{label} (off)") }, format!("/interfaces/{id}")));
     }
     vec![
-        ("System", vec![s("General Setup", "/system/general"), s("Routing", "/system/routing"), s("Logging", "/system/logging"), s("Backup & History", "/system/backup")]),
+        ("System", vec![s("General Setup", "/system/general"), s("Users", "/system/users"), s("Routing", "/system/routing"), s("Logging", "/system/logging"), s("Backup & History", "/system/backup")]),
         ("Interfaces", ifs),
         ("Firewall", vec![s("Rules", "/firewall/rules"), s("Port Forwards", "/firewall/forwards"), s("Aliases", "/firewall/aliases")]),
         (
@@ -95,6 +95,7 @@ pub fn page(ctx: &Ctx, crumbs: &[&str], body: Markup) -> Markup {
                     }
                     div.topbar-right {
                         span.host { (ctx.hostname) "." (ctx.domain) }
+                        a.user-link href="/system/account" title="Account: password and two-factor login" { (ctx.user) }
                         form method="post" action="/logout" {
                             button.link-btn type="submit" title={ "Log out " (ctx.user) } { "Log out" }
                         }
@@ -136,6 +137,33 @@ pub fn page(ctx: &Ctx, crumbs: &[&str], body: Markup) -> Markup {
                     (body)
                 }
                 footer.footer { "vsfw " (env!("CARGO_PKG_VERSION")) " · " (ctx.hostname) }
+            }
+        }
+    }
+}
+
+/// The second login step: the code of the authenticator app.
+pub fn code_page(error: Option<&str>) -> Markup {
+    html! {
+        (DOCTYPE)
+        html lang="en" {
+            head {
+                meta charset="utf-8";
+                meta name="viewport" content="width=device-width, initial-scale=1";
+                title { "Two-factor code - vsfw" }
+                link rel="stylesheet" href="/static/style.css";
+            }
+            body.login-body {
+                div.login-box {
+                    div.login-brand { span.brand-mark { "vs" } span.brand-name { "fw" } }
+                    @if let Some(e) = error { div.alert.alert-danger { (e) } }
+                    form method="post" action="/login/code" {
+                        label for="c" { "Code from the authenticator app" }
+                        input #c type="text" name="code" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" autocomplete="one-time-code" autofocus required;
+                        button.btn.btn-primary.btn-block type="submit" { "Continue" }
+                    }
+                    p.help { a href="/login" { "Log in as another user" } }
+                }
             }
         }
     }

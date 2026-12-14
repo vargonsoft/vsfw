@@ -6,6 +6,7 @@ mod services;
 mod backup;
 mod diag;
 mod traffic;
+mod users;
 mod leases;
 mod logs;
 mod ntp;
@@ -32,7 +33,9 @@ use tokio::sync::RwLock;
 use ui::{Ctx, Flash};
 
 const COOKIE: &str = "vsfw_session";
-const SESSION_TTL: Duration = Duration::from_secs(8 * 3600);
+/// Time to enter the two-factor code after the password.
+const CODE_TTL: Duration = Duration::from_secs(300);
+const CODE_TRIES: u8 = 5;
 
 pub struct PendingImport {
     pub config: Config,
@@ -40,9 +43,15 @@ pub struct PendingImport {
     pub problems: Vec<String>,
 }
 
+#[derive(Default)]
 struct Session {
     user: String,
-    expires: Instant,
+    expires: Option<Instant>,
+    /// The password was right; the two-factor code is still needed.
+    code_needed: bool,
+    code_tries: u8,
+    /// A two-factor secret being set up on the Account page, not yet confirmed.
+    totp_setup: Option<String>,
     flash: Option<Flash>,
     /// An uploaded pfSense config waiting for its network cards to be mapped.
     pending_xml: Option<Arc<String>>,
@@ -60,6 +69,8 @@ pub struct AppState {
     scheme: &'static str,
     /// Interface traffic history (Status > Traffic Graphs).
     traffic: Mutex<crate::traffic::Traffic>,
+    /// The last two-factor time step used by each user (a code works once).
+    totp_last: Mutex<HashMap<String, u64>>,
 }
 
 pub type S = Arc<AppState>;
@@ -121,6 +132,34 @@ impl AppState {
             pending: crate::apply::pending(&self.apply_dir).map(|p| p.deadline.saturating_sub(crate::apply::now())),
             flash,
             ifaces: cfg.interfaces.iter().map(|i| (i.id.clone(), i.label(), i.enabled)).collect(),
+        }
+    }
+
+    /// End the sessions of a user (deleted, or the password changed), except `keep`.
+    pub fn end_sessions(&self, user: &str, keep: Option<&str>) {
+        self.sessions.lock().unwrap().retain(|t, x| x.user != user || Some(t.as_str()) == keep);
+    }
+
+    pub fn totp_setup(&self, s: &Sess) -> Option<String> {
+        self.sessions.lock().unwrap().get(&s.token).and_then(|x| x.totp_setup.clone())
+    }
+
+    pub fn set_totp_setup(&self, s: &Sess, secret: Option<String>) {
+        if let Some(sess) = self.sessions.lock().unwrap().get_mut(&s.token) {
+            sess.totp_setup = secret;
+        }
+    }
+
+    /// Check a two-factor code of a user; a code is accepted once.
+    pub fn check_code(&self, user: &str, secret: &str, code: &str) -> bool {
+        let mut last = self.totp_last.lock().unwrap();
+        let prev = last.get(user).copied().unwrap_or(0);
+        match crate::totp::check(secret, code, crate::apply::now(), prev) {
+            Some(step) => {
+                last.insert(user.to_string(), step);
+                true
+            }
+            None => false,
         }
     }
 
@@ -274,14 +313,18 @@ async fn auth(State(st): State<S>, mut req: Request, next: Next) -> Response {
         return (StatusCode::FORBIDDEN, "Cross-site request rejected.").into_response();
     }
     let path = req.uri().path();
-    if path.starts_with("/static/") || path == "/login" {
+    if path.starts_with("/static/") || path == "/login" || path == "/login/code" {
         return next.run(req).await;
     }
+    let ttl = session_ttl(&st).await;
     let found = cookie_token(req.headers()).and_then(|t| {
         let mut sessions = st.sessions.lock().unwrap();
-        sessions.retain(|_, s| s.expires > Instant::now());
+        sessions.retain(|_, s| s.expires.is_some_and(|e| e > Instant::now()));
         let s = sessions.get_mut(&t)?;
-        s.expires = Instant::now() + SESSION_TTL;
+        if s.code_needed {
+            return None;
+        }
+        s.expires = Some(Instant::now() + ttl);
         Some(Sess { token: t, user: s.user.clone() })
     });
     match found {
@@ -296,6 +339,15 @@ async fn auth(State(st): State<S>, mut req: Request, next: Next) -> Response {
     }
 }
 
+async fn session_ttl(st: &S) -> Duration {
+    Duration::from_secs(u64::from(st.cfg.read().await.management.session_minutes.clamp(5, 1440)) * 60)
+}
+
+/// A browser-session cookie: the server ends idle sessions (System > Users).
+fn session_cookie(token: &str) -> String {
+    format!("{COOKIE}={token}; Path=/; HttpOnly; Secure; SameSite=Strict")
+}
+
 async fn login_get(State(st): State<S>) -> Response {
     let no_users = st.cfg.read().await.users.is_empty();
     html(ui::login_page(None, no_users))
@@ -308,9 +360,10 @@ async fn login_post(
 ) -> Response {
     let user = f.get("username").cloned().unwrap_or_default();
     let pass = f.get("password").cloned().unwrap_or_default();
-    let (hash, no_users) = {
+    let (hash, totp, no_users) = {
         let c = st.cfg.read().await;
-        (c.users.iter().find(|u| u.name == user).map(|u| u.bcrypt_hash.clone()), c.users.is_empty())
+        let u = c.users.iter().find(|u| u.name == user);
+        (u.map(|u| u.bcrypt_hash.clone()), u.is_some_and(|u| !u.totp_secret.is_empty()), c.users.is_empty())
     };
     let ok = match hash {
         Some(h) => tokio::task::spawn_blocking(move || bcrypt::verify(pass, &h).unwrap_or(false)).await.unwrap_or(false),
@@ -323,14 +376,69 @@ async fn login_post(
         tokio::time::sleep(Duration::from_secs(1)).await; // slow down guessing
         return html(ui::login_page(Some("Invalid username or password."), no_users));
     }
-    eprintln!("vsfw-auth: Web UI login succeeded for user '{who}' from {}", peer.ip());
     let token = random_token();
-    st.sessions.lock().unwrap().insert(
-        token.clone(),
-        Session { user, expires: Instant::now() + SESSION_TTL, flash: None, pending_xml: None, pending_import: None },
-    );
-    let cookie = format!("{COOKIE}={token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age={}", SESSION_TTL.as_secs());
-    ([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response()
+    if totp {
+        st.sessions.lock().unwrap().insert(token.clone(), Session { user, expires: Some(Instant::now() + CODE_TTL), code_needed: true, ..Default::default() });
+        return ([(header::SET_COOKIE, session_cookie(&token))], Redirect::to("/login/code")).into_response();
+    }
+    eprintln!("vsfw-auth: Web UI login succeeded for user '{who}' from {}", peer.ip());
+    let ttl = session_ttl(&st).await;
+    st.sessions.lock().unwrap().insert(token.clone(), Session { user, expires: Some(Instant::now() + ttl), ..Default::default() });
+    ([(header::SET_COOKIE, session_cookie(&token))], Redirect::to("/")).into_response()
+}
+
+/// The user of a session waiting for its two-factor code.
+fn code_session(st: &S, h: &HeaderMap) -> Option<(String, String)> {
+    let t = cookie_token(h)?;
+    let sessions = st.sessions.lock().unwrap();
+    let s = sessions.get(&t)?;
+    (s.code_needed && s.expires.is_some_and(|e| e > Instant::now())).then(|| (t.clone(), s.user.clone()))
+}
+
+async fn login_code_get(State(st): State<S>, h: HeaderMap) -> Response {
+    match code_session(&st, &h) {
+        Some(_) => html(ui::code_page(None)),
+        None => Redirect::to("/login").into_response(),
+    }
+}
+
+async fn login_code_post(
+    State(st): State<S>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    h: HeaderMap,
+    Form(f): Form<HashMap<String, String>>,
+) -> Response {
+    let Some((token, user)) = code_session(&st, &h) else { return Redirect::to("/login").into_response() };
+    let secret = st.cfg.read().await.users.iter().find(|u| u.name == user).map(|u| u.totp_secret.clone()).unwrap_or_default();
+    let who: String = user.chars().filter(|c| c.is_ascii_graphic()).take(64).collect();
+    let code = f.get("code").map(String::as_str).unwrap_or("");
+    if !secret.is_empty() && st.check_code(&user, &secret, code) {
+        eprintln!("vsfw-auth: Web UI login succeeded for user '{who}' from {} (with two-factor code)", peer.ip());
+        let ttl = session_ttl(&st).await;
+        if let Some(s) = st.sessions.lock().unwrap().get_mut(&token) {
+            s.code_needed = false;
+            s.expires = Some(Instant::now() + ttl);
+        }
+        return Redirect::to("/").into_response();
+    }
+    eprintln!("vsfw-auth: Web UI login failed for user '{who}' from {}: wrong two-factor code", peer.ip());
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let tries = {
+        let mut sessions = st.sessions.lock().unwrap();
+        let n = sessions.get_mut(&token).map(|s| {
+            s.code_tries += 1;
+            s.code_tries
+        });
+        if n.is_none_or(|n| n >= CODE_TRIES) {
+            sessions.remove(&token);
+        }
+        n.unwrap_or(CODE_TRIES)
+    };
+    if tries >= CODE_TRIES {
+        let no_users = st.cfg.read().await.users.is_empty();
+        return html(ui::login_page(Some("Too many wrong codes. Log in again."), no_users));
+    }
+    html(ui::code_page(Some("Wrong code. Codes change every 30 seconds; check the time on the phone and on the firewall.")))
 }
 
 async fn logout(State(st): State<S>, axum::Extension(s): axum::Extension<Sess>) -> Response {
@@ -369,6 +477,18 @@ fn router(st: S) -> Router {
         .route("/system/routing/routes/{idx}/{op}", post(routing::route_op))
         .route("/status/routes", get(routing::status_routes))
         .route("/status/leases", get(leases::view))
+        .route("/login/code", get(login_code_get).post(login_code_post))
+        .route("/system/users", get(users::list))
+        .route("/system/users/settings", post(users::settings))
+        .route("/system/users/new", get(users::new_form).post(users::save_new))
+        .route("/system/users/{name}", get(users::edit_form).post(users::save_edit))
+        .route("/system/users/{name}/delete", post(users::delete))
+        .route("/system/account", get(users::account))
+        .route("/system/account/password", post(users::change_password))
+        .route("/system/account/totp/start", post(users::totp_start))
+        .route("/system/account/totp/enable", post(users::totp_enable))
+        .route("/system/account/totp/cancel", post(users::totp_cancel))
+        .route("/system/account/totp/disable", post(users::totp_disable))
         .route("/status/services", get(diag::services))
         .route("/status/traffic", get(traffic::view))
         .route("/status/traffic/data", get(traffic::data))
@@ -491,6 +611,7 @@ pub async fn serve(cfg_path: PathBuf, state_dir: PathBuf, listen: Option<String>
         apply_dir,
         scheme: if dev_http { "http" } else { "https" },
         traffic: Mutex::new(crate::traffic::Traffic::load(&state_dir_for_traffic)),
+        totp_last: Mutex::new(HashMap::new()),
     });
     // Sample the interface counters; keep the day and month history on disk every 5 minutes.
     {

@@ -270,6 +270,43 @@ pub struct User {
     pub name: String,
     pub bcrypt_hash: String,
     pub description: String,
+    /// Two-factor login: the TOTP secret (base32); empty when not used.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub totp_secret: String,
+    /// SSH public keys (authorized_keys lines) that may log in as root.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ssh_keys: Vec<String>,
+}
+
+pub fn valid_user_name(n: &str) -> bool {
+    (1..=32).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-@".contains(&b)) && !n.starts_with(['-', '.'])
+}
+
+const SSH_KEY_TYPES: &[&str] = &[
+    "ssh-ed25519",
+    "ssh-rsa",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "sk-ssh-ed25519@openssh.com",
+    "sk-ecdsa-sha2-nistp256@openssh.com",
+];
+
+/// Problems with one authorized_keys line ("type base64 [comment]", no options).
+pub fn check_ssh_key(line: &str) -> Result<(), String> {
+    use base64::Engine;
+    let mut p = line.split_whitespace();
+    let (Some(t), Some(b)) = (p.next(), p.next()) else { return Err("expected 'type key [comment]'".into()) };
+    if !SSH_KEY_TYPES.contains(&t) {
+        return Err(format!("'{}' is not a supported key type (ssh-ed25519, ssh-rsa, ecdsa-sha2-nistp256/384/521, sk-...)", t.chars().take(40).collect::<String>()));
+    }
+    let raw = base64::engine::general_purpose::STANDARD.decode(b).map_err(|_| "the key is not valid base64".to_string())?;
+    // The key data starts with its own type name.
+    let n = raw.get(..4).map(|x| u32::from_be_bytes([x[0], x[1], x[2], x[3]]) as usize).unwrap_or(usize::MAX);
+    if raw.get(4..4usize.saturating_add(n)) != Some(t.as_bytes()) {
+        return Err("the key data does not match its type".into());
+    }
+    Ok(())
 }
 
 /// How the firewall itself can be managed.
@@ -281,11 +318,13 @@ pub struct Management {
     /// Networks allowed to reach SSH and the web UI through WAN interfaces.
     /// Checked before "block private networks", so a lab WAN can still manage it.
     pub wan_allow_from: Vec<String>,
+    /// Web interface sessions end after this many minutes without a request.
+    pub session_minutes: u32,
 }
 
 impl Default for Management {
     fn default() -> Self {
-        Management { ssh: true, webui_port: 443, wan_allow_from: vec![] }
+        Management { ssh: true, webui_port: 443, wan_allow_from: vec![], session_minutes: 240 }
     }
 }
 
@@ -1405,6 +1444,26 @@ pub fn validate(c: &Config) -> Vec<String> {
             Some(i) => e.push(format!("NTP: time cannot be served on the WAN interface {}.", i.label())),
             None => e.push(format!("NTP: interface '{id}' does not exist.")),
         }
+    }
+    let mut names = HashSet::new();
+    for u in &c.users {
+        if !valid_user_name(&u.name) {
+            e.push(format!("User name '{}' is not valid: 1-32 letters, digits, '.', '_', '-' or '@'.", u.name));
+        }
+        if !names.insert(u.name.as_str()) {
+            e.push(format!("User '{}' exists twice.", u.name));
+        }
+        if !u.totp_secret.is_empty() && crate::totp::unbase32(&u.totp_secret).is_none_or(|k| k.len() < 10) {
+            e.push(format!("User '{}': the two-factor secret is not valid base32 of at least 80 bits.", u.name));
+        }
+        for k in &u.ssh_keys {
+            if let Err(m) = check_ssh_key(k) {
+                e.push(format!("User '{}': SSH key: {m}.", u.name));
+            }
+        }
+    }
+    if !(5..=1440).contains(&c.management.session_minutes) {
+        e.push("Session timeout must be in the range 5-1440 minutes.".into());
     }
     for m in validate_remote_syslog(&c.logging.remote) {
         e.push(format!("Remote syslog: {m}"));

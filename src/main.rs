@@ -2,7 +2,9 @@ mod apply;
 mod confgen;
 mod ddns;
 mod diag;
+mod qr;
 mod syslog;
+mod totp;
 mod traffic;
 mod dnsq;
 mod console;
@@ -255,7 +257,7 @@ fn cmd_passwd(config: &Path, user: &str) -> Result<()> {
     let hash = bcrypt::hash(pw, 10)?;
     match cfg.users.iter_mut().find(|u| u.name == user) {
         Some(u) => u.bcrypt_hash = hash,
-        None => cfg.users.push(model::User { name: user.into(), bcrypt_hash: hash, description: String::new() }),
+        None => cfg.users.push(model::User { name: user.into(), bcrypt_hash: hash, ..Default::default() }),
     }
     cfg.save(config)?;
     eprintln!("Password set for '{user}'.");
