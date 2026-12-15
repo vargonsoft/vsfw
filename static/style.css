@@ -409,3 +409,4 @@ ol.steps { margin: 0 0 1rem 1.2rem; padding: 0; }
 .table tr.sep-yellow { --sep: var(--warn); }
 .table tr.sep-red { --sep: var(--danger); }
 .table tr.sep-gray { --sep: var(--muted); }
+.panel-heading .live-note { font-size: .75rem; font-weight: 400; }

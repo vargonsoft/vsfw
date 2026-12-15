@@ -30,7 +30,7 @@ window.addEventListener("pageshow", () => setMenu(false));
 window.matchMedia("(min-width: 901px)").addEventListener("change", (m) => { if (m.matches) setMenu(false); });
 
 // Tables with a heading row show as cards on phones: each cell carries its column's heading.
-document.querySelectorAll("table.table").forEach((t) => {
+const labelTables = (root) => root.querySelectorAll("table.table").forEach((t) => {
   const head = t.tHead && t.tHead.rows[0];
   if (!head || t.classList.contains("no-stack")) return;
   const labels = [];
@@ -46,6 +46,54 @@ document.querySelectorAll("table.table").forEach((t) => {
     }
   }
 });
+labelTables(document);
+
+// Dashboard: every 5 seconds while the page is visible, fetch it again and replace the
+// panels whose content changed. Traffic charts update themselves; a panel holding the
+// keyboard focus is left alone. Stops when the session has ended.
+(() => {
+  if (!document.querySelector(".dash")) return;
+  const key = (p) => (p.querySelector(".panel-heading h2") || {}).textContent;
+  const live = (root) => [...root.querySelectorAll(".dash .panel")].filter((p) => !p.querySelector(".traffic-chart"));
+  const note = document.createElement("span");
+  note.className = "muted live-note";
+  note.textContent = "Updated every 5 s";
+  const first = document.querySelector(".dash .panel-heading");
+  if (first) first.appendChild(note);
+  let busy = false, stopped = false;
+  const refresh = async () => {
+    if (busy || stopped || document.hidden) return;
+    busy = true;
+    try {
+      const r = await fetch(location.pathname, { headers: { Accept: "text/html" }, cache: "no-store" });
+      if (!r.ok || r.redirected || new URL(r.url).pathname !== location.pathname) {
+        stopped = true;
+        note.textContent = "Updates stopped: reload the page";
+        return;
+      }
+      const doc = new DOMParser().parseFromString(await r.text(), "text/html");
+      labelTables(doc);
+      let changed = 0;
+      const fresh = new Map(live(doc).map((p) => [key(p), p.querySelector(".panel-body")]));
+      for (const p of live(document)) {
+        const body = p.querySelector(".panel-body"), nb = fresh.get(key(p));
+        if (!body || !nb || body.contains(document.activeElement)) continue;
+        if (body.innerHTML !== nb.innerHTML) {
+          body.replaceWith(document.adoptNode(nb));
+          changed++;
+        }
+      }
+      note.textContent = "Updated " + new Date().toLocaleTimeString();
+      note.dataset.changed = changed;
+    } catch (_) {
+      note.textContent = "Firewall not reachable; retrying";
+    } finally {
+      busy = false;
+    }
+  };
+  setInterval(refresh, 5000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+})();
 
 document.addEventListener("submit", (e) => {
   const msg = e.target.dataset.confirm;
