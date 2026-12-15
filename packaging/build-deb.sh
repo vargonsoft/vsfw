@@ -16,6 +16,7 @@ install -D -m 0644 packaging/vsfw-console@.service "$ROOT/usr/lib/systemd/system
 install -D -m 0440 packaging/sudoers "$ROOT/etc/sudoers.d/vsfw"
 install -D -m 0644 README.md "$ROOT/usr/share/doc/vsfw/README.md"
 install -D -m 0644 TODO.md "$ROOT/usr/share/doc/vsfw/TODO.md"
+install -D -m 0644 packaging/debian/copyright "$ROOT/usr/share/doc/vsfw/copyright"
 install -d "$ROOT/DEBIAN"
 sed -e "s/@VERSION@/$VERSION/" -e "s/@ARCH@/$ARCH/" packaging/debian/control.in > "$ROOT/DEBIAN/control"
 echo "Installed-Size: $(du -sk "$ROOT" --exclude=DEBIAN | cut -f1)" >> "$ROOT/DEBIAN/control"

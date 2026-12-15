@@ -2,6 +2,8 @@
 name = "vsfw"
 # The real version is YYYY.MM.DD.N from packaging/version.sh (build.rs sets VSFW_VERSION).
 version = "0.0.0"
+authors = ["Ash Gandhi"]
+license = "GPL-3.0-only"
 edition = "2024"
 description = "pfSense-style web UI and config manager for a Debian firewall"
 

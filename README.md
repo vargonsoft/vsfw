@@ -331,4 +331,11 @@ Never commit a real pfSense backup: it holds password hashes and keys.
 
 ## License
 
-GNU General Public License v3.0. See [LICENSE](LICENSE).
+Copyright (C) 2026 Ash Gandhi
+
+vsfw is free software: you can redistribute it and/or modify it under the
+terms of the GNU General Public License, version 3, as published by the Free
+Software Foundation. It is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE](LICENSE)
+for the full text.
