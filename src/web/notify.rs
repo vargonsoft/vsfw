@@ -46,7 +46,7 @@ fn form(n: &Notifications, errs: &[String]) -> Markup {
             (save_bar(""))
         }
         div.form-actions {
-            (post_btn("/system/notifications/test", "Send test message", "Send a test message by the saved settings", "", None))
+            (post_text_btn("/system/notifications/test", "Send test message", "Send a test message by the saved settings", "btn-default", None))
         }
     }
 }

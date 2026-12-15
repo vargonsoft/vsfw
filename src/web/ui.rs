@@ -357,6 +357,16 @@ pub fn post_btn(action: &str, label: &str, title: &str, class: &str, confirm: Op
     }
 }
 
+/// A text button that posts to `action`, styled like the other buttons
+/// (`class`: "btn-primary", "btn-default", "btn-danger", optionally with "btn-sm").
+pub fn post_text_btn(action: &str, label: &str, title: &str, class: &str, confirm: Option<&str>) -> Markup {
+    html! {
+        form.inline method="post" action=(action) data-confirm=[confirm] {
+            button type="submit" class={ "btn " (class) } title=(title) { (label) }
+        }
+    }
+}
+
 pub fn empty_row(cols: usize, text: &str) -> Markup {
     html! { tr { td.empty colspan=(cols) { (text) } } }
 }

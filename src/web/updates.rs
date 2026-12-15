@@ -26,7 +26,7 @@ fn form(c: &Config, i: &Info, errs: &[String]) -> Markup {
         @if let Some(why) = &i.reboot {
             div.alert.alert-warning {
                 "A restart is needed: " (why) ". "
-                (post_btn("/system/updates/reboot", "Restart now", "Restart the firewall", "danger", Some("Restart the firewall now? The network is down until it is back up (usually under a minute).")))
+                (post_text_btn("/system/updates/reboot", "Restart now", "Restart the firewall", "btn-danger btn-sm", Some("Restart the firewall now? The network is down until it is back up (usually under a minute).")))
             }
         }
         (panel_flush("Pending Updates", html! {
@@ -50,9 +50,9 @@ fn form(c: &Config, i: &Info, errs: &[String]) -> Markup {
             }
         }))
         div.form-actions {
-            (post_btn("/system/updates/check", "Check now", "Download the package lists again", "", None))
+            (post_text_btn("/system/updates/check", "Check now", "Download the package lists again", "btn-default", None))
             @if !i.pkgs.is_empty() && !i.running {
-                (post_btn("/system/updates/install", "Install all now", "Install every pending update", "primary", Some("Install all pending updates now? Services restart as their packages are updated.")))
+                (post_text_btn("/system/updates/install", "Install all now", "Install every pending update", "btn-primary", Some("Install all pending updates now? Services restart as their packages are updated.")))
             }
         }
         form method="post" {

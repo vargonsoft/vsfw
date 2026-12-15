@@ -105,7 +105,7 @@ fn list_body(c: &Config, s: &Sess, errs: &[String]) -> Markup {
                             td.actions {
                                 a.btn.btn-sm.btn-default href={ "/system/users/" (u.name) } { "Edit" }
                                 @if u.name != s.user && c.users.len() > 1 {
-                                    (post_btn(&format!("/system/users/{}/delete", u.name), "Delete", "Delete this user", "btn-sm btn-danger", Some(&format!("Delete user {}? Their sessions end now.", u.name))))
+                                    (post_text_btn(&format!("/system/users/{}/delete", u.name), "Delete", "Delete this user", "btn-sm btn-danger", Some(&format!("Delete user {}? Their sessions end now.", u.name))))
                                 }
                             }
                         }
