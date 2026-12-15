@@ -1,28 +1,49 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640" width="640" height="640">
   <defs>
-    <linearGradient id="shieldBlueLeft" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#6298f7"/>
-      <stop offset="55%" stop-color="#5386e4"/>
-      <stop offset="100%" stop-color="#4370c9"/>
+    <linearGradient id="shieldBlueOuter" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6b9ef8"/>
+      <stop offset="50%" stop-color="#5386e4"/>
+      <stop offset="100%" stop-color="#3b6bc4"/>
     </linearGradient>
-    <linearGradient id="shieldBlueRight" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#4c7ee0"/>
-      <stop offset="55%" stop-color="#3e6bc4"/>
-      <stop offset="100%" stop-color="#3158a8"/>
+    <linearGradient id="shieldBlueBevel" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#87b2ff"/>
+      <stop offset="100%" stop-color="#4575cf"/>
     </linearGradient>
-    <linearGradient id="jackFrame" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#3d4956"/>
-      <stop offset="100%" stop-color="#28313b"/>
+    <linearGradient id="silverHousing" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="30%" stop-color="#e2e8f0"/>
+      <stop offset="70%" stop-color="#cbd5e1"/>
+      <stop offset="100%" stop-color="#94a3b8"/>
     </linearGradient>
-    <filter id="glowGreen" x="-40%" y="-40%" width="180%" height="180%">
-      <feGaussianBlur stdDeviation="4.5" result="blur"/>
+    <linearGradient id="silverInnerBevel" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="50%" stop-color="#d8e0e8"/>
+      <stop offset="100%" stop-color="#8b98a8"/>
+    </linearGradient>
+    <linearGradient id="greenLed" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#6ee7b7"/>
+      <stop offset="50%" stop-color="#22c55e"/>
+      <stop offset="100%" stop-color="#15803d"/>
+    </linearGradient>
+    <linearGradient id="orangeLed" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#fdba74"/>
+      <stop offset="50%" stop-color="#f97316"/>
+      <stop offset="100%" stop-color="#c2410c"/>
+    </linearGradient>
+    <linearGradient id="pinMetal" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#93c5fd"/>
+      <stop offset="50%" stop-color="#60a5fa"/>
+      <stop offset="100%" stop-color="#3b82f6"/>
+    </linearGradient>
+    <filter id="greenGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="4" result="blur"/>
       <feMerge>
         <feMergeNode in="blur"/>
         <feMergeNode in="SourceGraphic"/>
       </feMerge>
     </filter>
-    <filter id="glowOrange" x="-40%" y="-40%" width="180%" height="180%">
-      <feGaussianBlur stdDeviation="4.5" result="blur"/>
+    <filter id="orangeGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="4" result="blur"/>
       <feMerge>
         <feMergeNode in="blur"/>
         <feMergeNode in="SourceGraphic"/>
@@ -30,55 +51,62 @@
     </filter>
   </defs>
 
-  <!-- 1. Outer Cornflower-Blue Shield (Left & Right Faceted Halves) -->
-  <path d="M 320 20 C 254 72 156 105 68 120 C 54 275 95 480 320 620 Z" fill="url(#shieldBlueLeft)"/>
-  <path d="M 320 20 C 386 72 484 105 572 120 C 586 275 545 480 320 620 Z" fill="url(#shieldBlueRight)"/>
-  <path d="M 320 20 C 254 72 156 105 68 120 C 54 275 95 480 320 620 C 545 480 586 275 572 120 C 484 105 386 72 320 20 Z"
-        fill="none" stroke="#365fb2" stroke-width="2.5" stroke-linejoin="round"/>
+  <!-- Outer Blue Shield -->
+  <path d="M320 56 C255 106 175 130 108 136 C96 290 138 468 320 584 C502 468 544 290 532 136 C465 130 385 106 320 56 Z" fill="url(#shieldBlueOuter)"/>
+  <!-- Left Highlight Facet -->
+  <path d="M320 56 C255 106 175 130 108 136 L124 152 C184 146 258 123 320 77 Z" fill="url(#shieldBlueBevel)"/>
 
-  <!-- 2. Dark Navy-Charcoal Outer Rim -->
-  <path d="M 320 44 C 258 93 166 124 85 138 C 72 282 111 471 320 598 C 529 471 568 282 555 138 C 474 124 382 93 320 44 Z"
-        fill="#172028"/>
+  <!-- Dark Charcoal Rim -->
+  <path d="M320 77 C258 123 184 146 124 152 C113 292 152 454 320 562 C488 454 527 292 516 152 C456 146 382 123 320 77 Z" fill="#172028"/>
 
-  <!-- 3. Coral-Red Inner Accent Border -->
-  <path d="M 320 60 C 261 107 174 136 98 150 C 86 286 123 462 320 582 C 517 462 554 286 542 150 C 466 136 379 107 320 60 Z"
-        fill="none" stroke="#e25a3b" stroke-width="6.5" stroke-linejoin="round"/>
+  <!-- Coral-Red Inner Border -->
+  <path d="M320 94 C262 137 193 158 138 164 C128 294 164 443 320 544 C476 443 512 294 502 164 C447 158 378 137 320 94 Z" fill="#e25a3b"/>
 
-  <!-- 4. Dark Slate Interior Plate (Subtle Two-Tone Vertical Split) -->
-  <path d="M 320 71 C 264 115 182 143 109 156 C 98 285 133 452 320 568 Z" fill="#2c353f"/>
-  <path d="M 320 71 C 376 115 458 143 531 156 C 542 285 507 452 320 568 Z" fill="#1b2229"/>
+  <!-- Dark Slate Shield Interior (Left Half) -->
+  <path d="M320 107 C266 147 201 167 149 173 C140 296 174 434 320 530 Z" fill="#232b34"/>
+  <!-- Dark Slate Shield Interior (Right Half) -->
+  <path d="M320 107 C374 147 439 167 491 173 C500 296 466 434 320 530 Z" fill="#181f26"/>
 
-  <!-- 5. RJ45 Jack Outer Dark Bezel -->
-  <rect x="188" y="210" width="264" height="220" rx="22" fill="#12181f" stroke="#0d1117" stroke-width="3"/>
-  <!-- RJ45 Jack Metallic Slate Body -->
-  <rect x="196" y="218" width="248" height="204" rx="16" fill="url(#jackFrame)" stroke="#4c5968" stroke-width="2.5"/>
+  <!-- RJ45 Ethernet Jack Outer Dark Shadow Frame -->
+  <rect x="190" y="230" width="260" height="196" rx="22" fill="#0d1217" stroke="#090d11" stroke-width="3"/>
 
-  <!-- 6. Top-Left Green Status LED -->
-  <rect x="212" y="229" width="48" height="30" rx="6" fill="#161d24" stroke="#2f3a46" stroke-width="2"/>
-  <rect x="219" y="235" width="34" height="18" rx="3.5" fill="#28c76f" filter="url(#glowGreen)"/>
-  <rect x="223" y="238" width="26" height="5" rx="2" fill="#9ef7c1" opacity="0.85"/>
+  <!-- Bright Silver Metallic RJ45 Housing -->
+  <rect x="198" y="238" width="244" height="180" rx="16" fill="url(#silverHousing)" stroke="url(#silverInnerBevel)" stroke-width="3"/>
+  <!-- Metallic Top Specular Edge -->
+  <path d="M214 240 L426 240" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" opacity="0.9"/>
+  <!-- Metallic Bottom Shadow Edge -->
+  <path d="M214 416 L426 416" stroke="#64748b" stroke-width="2.5" stroke-linecap="round"/>
 
-  <!-- 7. Top-Right Orange Status LED -->
-  <rect x="380" y="229" width="48" height="30" rx="6" fill="#161d24" stroke="#2f3a46" stroke-width="2"/>
-  <rect x="387" y="235" width="34" height="18" rx="3.5" fill="#f58216" filter="url(#glowOrange)"/>
-  <rect x="391" y="238" width="26" height="5" rx="2" fill="#ffd28a" opacity="0.85"/>
+  <!-- Recessed Jack Cavern (Stepped RJ45 Silhouette) -->
+  <path d="M286 258 L354 258 L354 274 L374 274 L374 294 L416 294 L416 394 L224 394 L224 294 L266 294 L266 274 L286 274 Z" fill="#11161c" stroke="#64748b" stroke-width="2.5"/>
+  <!-- Inner Metallic Chamfer Highlight -->
+  <path d="M224 394 L242 378 L398 378 L416 394" fill="none" stroke="#94a3b8" stroke-width="2"/>
+  <rect x="242" y="378" width="156" height="14" fill="#334155"/>
 
-  <!-- 8. RJ45 Port Cavity (Stepped Top Clip Notch + Side Tabs) -->
-  <path d="M 284 233 L 356 233 L 356 254 L 376 254 L 376 277 L 422 277 L 422 315 L 413 315 L 413 348 L 422 348 L 422 396 L 218 396 L 218 348 L 227 348 L 227 315 L 218 315 L 218 277 L 264 277 L 264 254 L 284 254 Z"
-        fill="#11171e" stroke="#4d5a69" stroke-width="2.5" stroke-linejoin="round"/>
+  <!-- Left Side Retaining Notches -->
+  <rect x="216" y="324" width="12" height="24" rx="2" fill="#94a3b8"/>
+  <!-- Right Side Retaining Notches -->
+  <rect x="412" y="324" width="12" height="24" rx="2" fill="#94a3b8"/>
 
-  <!-- Bottom Chamfered Floor inside Port Cavity -->
-  <path d="M 220 394 L 238 378 L 402 378 L 420 394 Z" fill="#232b34"/>
+  <!-- Left LED Bezel & Glowing Green Light -->
+  <rect x="214" y="254" width="44" height="26" rx="6" fill="#475569" stroke="#f1f5f9" stroke-width="1.5"/>
+  <rect x="219" y="259" width="34" height="16" rx="4" fill="url(#greenLed)" filter="url(#greenGlow)"/>
+  <rect x="223" y="261" width="26" height="4" rx="2" fill="#bbf7d0" opacity="0.8"/>
 
-  <!-- 9. Eight Cornflower-Blue Contact Pins -->
-  <g fill="#5b8ef2">
-    <rect x="256" y="346" width="8" height="44" rx="2"/>
-    <rect x="273" y="346" width="8" height="44" rx="2"/>
-    <rect x="290" y="346" width="8" height="44" rx="2"/>
-    <rect x="307" y="346" width="8" height="44" rx="2"/>
-    <rect x="324" y="346" width="8" height="44" rx="2"/>
-    <rect x="341" y="346" width="8" height="44" rx="2"/>
-    <rect x="358" y="346" width="8" height="44" rx="2"/>
-    <rect x="375" y="346" width="8" height="44" rx="2"/>
+  <!-- Right LED Bezel & Glowing Orange Light -->
+  <rect x="382" y="254" width="44" height="26" rx="6" fill="#475569" stroke="#f1f5f9" stroke-width="1.5"/>
+  <rect x="387" y="259" width="34" height="16" rx="4" fill="url(#orangeLed)" filter="url(#orangeGlow)"/>
+  <rect x="391" y="261" width="26" height="4" rx="2" fill="#fed7aa" opacity="0.8"/>
+
+  <!-- 8 RJ45 Contact Pins -->
+  <g fill="url(#pinMetal)">
+    <rect x="255" y="346" width="8" height="36" rx="2"/>
+    <rect x="272" y="346" width="8" height="36" rx="2"/>
+    <rect x="289" y="346" width="8" height="36" rx="2"/>
+    <rect x="306" y="346" width="8" height="36" rx="2"/>
+    <rect x="323" y="346" width="8" height="36" rx="2"/>
+    <rect x="340" y="346" width="8" height="36" rx="2"/>
+    <rect x="357" y="346" width="8" height="36" rx="2"/>
+    <rect x="374" y="346" width="8" height="36" rx="2"/>
   </g>
 </svg>
