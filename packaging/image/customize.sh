@@ -28,6 +28,11 @@ mkdir -p "$T/etc/repart.d"
 printf "[Partition]\nType=root\n" > "$T/etc/repart.d/50-root.conf"
 
 echo vsfw > "$T/etc/hostname"
+# apt on a small disk: compressed package lists, no translations, no source cache
+# (about 64 MB after an update instead of 183 MB).
+printf '%s\n' '// vsfw: small disk. Package lists stay compressed, no translations, no source cache.' \
+  'Acquire::GzipIndexes "true";' 'Acquire::CompressionTypes::Order:: "gz";' \
+  'Acquire::Languages "none";' 'Dir::Cache::srcpkgcache "";' > "$T/etc/apt/apt.conf.d/90vsfw-small-disk"
 # Debian links /etc/default/locale to /etc/locale.conf but ships no such file: without
 # it, every SSH login logs "pam_env: Unable to open env file". C.UTF-8 is built in.
 printf "LANG=C.UTF-8\n" > "$T/etc/locale.conf"

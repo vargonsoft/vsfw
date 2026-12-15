@@ -53,7 +53,10 @@ mmdebstrap --variant=apt --mode=root --components=main --include="$PACKAGES" "$@
   --customize-hook="copy-in $DEB /tmp" \
   --customize-hook='chroot "$1" sh -c "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends /tmp/vsfw_*.deb && rm /tmp/vsfw_*.deb"' \
   --customize-hook="sh packaging/image/customize.sh \"\$1\" $ROOT_UUID $ESP_UUID" \
-  trixie "$TREE" http://deb.debian.org/debian
+  trixie "$TREE" \
+  "deb http://deb.debian.org/debian trixie main" \
+  "deb http://deb.debian.org/debian trixie-updates main" \
+  "deb http://security.debian.org/debian-security trixie-security main"
 
 # Root partition: the files plus 20% and 48 MiB for the file system and first boot.
 DEFS=$OUT/repart

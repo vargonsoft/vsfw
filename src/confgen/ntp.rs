@@ -41,7 +41,9 @@ pub fn chrony_conf(c: &Config) -> String {
     l!("# Step the clock when it is far off during the first updates (e.g. after boot without a battery-backed clock).");
     l!("makestep 1.0 3");
     l!("rtcsync");
-    l!("leapsectz right/UTC");
+    // Leap seconds from tzdata's list (chrony 4.4+). The "right/" zones that leapsectz
+    // reads are not in the image, which chrony reported at every start.
+    l!("leapseclist /usr/share/zoneinfo/leap-seconds.list");
     let served: Vec<&Interface> = c.ntp.serve.iter().filter_map(|id| c.iface(id)).filter(|i| i.enabled && !i.is_wan()).collect();
     if served.is_empty() {
         l!("# Not serving time to other hosts.");
@@ -106,6 +108,7 @@ mod tests {
         assert!(!s.contains("10.0.0.5"));
         assert!(s.contains("server nts.netnod.se iburst nts\n") && s.contains("ntsdumpdir /var/lib/chrony\n"));
         assert!(s.contains("port 0"));
+        assert!(s.contains("leapseclist /usr/share/zoneinfo/leap-seconds.list\n") && !s.contains("leapsectz"));
         c.ntp.serve = vec!["lan".into()];
         let s = chrony_conf(&c);
         assert!(s.contains("allow 10.0.0.1/24") && !s.contains("port 0"));
