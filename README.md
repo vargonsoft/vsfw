@@ -115,35 +115,107 @@ vsfw is small:
 
 ## Install
 
-### Disk image
+Download a release from the
+[releases page](https://github.com/vargonsoft/vsfw/releases). Each one has:
 
-`packaging/image/build-image.sh` builds a minimal Debian 13 system for
-x86-64 with vsfw preinstalled. It comes in two forms: UEFI (systemd-boot), or
-legacy BIOS (`--bios`, GRUB).
+| File | Use |
+|---|---|
+| `vsfw-<version>-x86_64-uefi.qcow2` | Virtual machines with UEFI firmware (Proxmox: OVMF) |
+| `vsfw-<version>-x86_64-bios.qcow2` | Virtual machines with legacy BIOS (Proxmox's default, SeaBIOS) |
+| `vsfw-<version>-x86_64-uefi.raw.zst` | A disk or USB drive, for a PC that boots with UEFI |
+| `vsfw-<version>-x86_64-bios.raw.zst` | A disk or USB drive, for a PC with legacy BIOS |
+| `vsfw_<version>_amd64.deb` | An existing Debian 13 system |
+| `SHA256SUMS` | Checksums of the files above |
+
+Pick UEFI unless the machine only has legacy BIOS. The images are a minimal
+Debian 13 with vsfw preinstalled.
 
 ```sh
-sh packaging/build-deb.sh
-sudo sh packaging/image/build-image.sh          # target/image/vsfw-<version>-x86_64-uefi.raw and .qcow2
-sudo sh packaging/image/build-image.sh --bios   # ...-bios.raw and .qcow2
+V=2026.12.15.101          # the release to install
+U=https://github.com/vargonsoft/vsfw/releases/download/v$V
+curl -LO $U/vsfw-$V-x86_64-uefi.qcow2 -LO $U/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
 ```
 
-Write the `.raw` file to a disk, or import the `.qcow2` into a virtual
-machine. In Proxmox, use OVMF (UEFI) for the UEFI image, with an EFI disk
-without pre-enrolled keys, or the default SeaBIOS for the BIOS image.
+### Proxmox VE
 
-At first boot:
-- The root partition grows to fill the disk.
-- The console (screen and serial port) opens the vsfw menu: assign the
-  network ports, set the admin password, apply, then continue in the web
-  interface.
-
-Root has no password; the menu includes a shell. SSH accepts keys only.
-
-### Package on an existing Debian 13 system
+Run these on the Proxmox host as root. Replace the parts that differ on
+your host:
+- `100`: a free VM ID;
+- `local-lvm`: the storage to use;
+- `vmbr0` and `vmbr1`: the bridges for WAN (towards the modem) and LAN.
 
 ```sh
-sh packaging/build-deb.sh                       # needs Rust; target/vsfw_<version>_<arch>.deb
-sudo apt install ./target/vsfw_*.deb
+cd /root && curl -LO $U/vsfw-$V-x86_64-uefi.qcow2   # with V and U set as above
+qm create 100 --name vsfw --ostype l26 --machine q35 --cpu host --cores 1 --memory 512 \
+  --bios ovmf --efidisk0 local-lvm:1,efitype=4m,pre-enrolled-keys=0 \
+  --scsihw virtio-scsi-single --scsi0 local-lvm:0,import-from=/root/vsfw-$V-x86_64-uefi.qcow2 \
+  --boot order=scsi0 --net0 virtio,bridge=vmbr0 --net1 virtio,bridge=vmbr1 \
+  --serial0 socket --onboot 1
+qm disk resize 100 scsi0 1G    # optional: the root partition grows to fill the disk at first boot
+qm start 100
+```
+
+Then open the VM's console in the Proxmox web interface, or the serial
+console with `qm terminal 100` (Ctrl-O to leave).
+
+Notes:
+- **Legacy BIOS:** use the `bios` image, and leave out `--bios ovmf` and
+  `--efidisk0`.
+- **Secure Boot:** the EFI disk must be made without pre-enrolled keys
+  (`pre-enrolled-keys=0`). The UEFI image does not boot with Secure Boot on.
+- **Memory:** 256 MB is enough; 512 MB leaves room to spare.
+- **Network:** with PCI passthrough, the VM can use real network cards in
+  place of the bridges.
+
+### A PC, from a USB drive or its own disk
+
+Write the raw image to the disk the firewall will boot from. That can be:
+- a USB drive, to try vsfw or to run it from the drive;
+- the PC's internal disk, written from a live USB system or by moving the
+  disk to another computer for a moment.
+
+On Linux:
+
+```sh
+curl -LO $U/vsfw-$V-x86_64-uefi.raw.zst -LO $U/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+lsblk                                   # find the target disk, e.g. /dev/sdb
+zstd -dc vsfw-$V-x86_64-uefi.raw.zst | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
+```
+
+**`dd` overwrites the whole target disk without asking. Check the device
+name twice.**
+
+On Windows or macOS, decompress the `.raw.zst` file first (`zstd -d`, or
+7-Zip with zstd support). Then write the `.raw` file with a disk image
+writer such as balenaEtcher or Rufus (DD mode).
+
+Then boot the PC from that disk:
+- **UEFI image:** turn Secure Boot off in the firmware settings.
+- **BIOS image:** use legacy or CSM boot.
+- The disk can be as small as 512 MB; the root partition grows to fill it at
+  first boot.
+
+### First boot
+
+The console, both screen and serial port (115200 baud), opens the vsfw
+menu. From there:
+1. assign the network ports to WAN and LAN;
+2. set the admin password;
+3. apply.
+
+Then carry on in the web interface: `https://<LAN address>/`, port 443.
+
+Root has no password; the menu includes a shell. SSH accepts keys only.
+Kernel and security updates install with apt, as on any Debian system.
+
+### On an existing Debian 13 system
+
+```sh
+curl -LO $U/vsfw_${V}_amd64.deb -LO $U/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+sudo apt install ./vsfw_${V}_amd64.deb
 sudo vsfw passwd admin                          # asks twice; restarts the web interface
 ```
 
@@ -155,34 +227,11 @@ sudo -u vsfw vsfw import config.xml --map vtnet1=ens18 --map vtnet0=ens19 -o /et
 sudo systemctl restart vsfw
 ```
 
-dnsmasq, chrony and nftables are installed as dependencies. The optional
-features need their own packages:
-- `miniupnpd` for UPnP;
-- `unbound` and `dns-root-data` for resolver mode;
-- `tailscale` for Tailscale.
-
-### Versions
-
-Versions are dates: **`YYYY.MM.DD.N`**.
-- The date is the date of the last commit.
-- `N` is the number of commits in the history.
-
-So every commit has its own version, and versions only go up.
-`packaging/version.sh` prints the version of the checkout. A build with
-uncommitted changes adds `+dirty`. Ready-made packages, disk images and
-checksums are on the
-[releases page](https://github.com/vargonsoft/vsfw/releases).
-
-### Releases and an apt repository
-
-```sh
-sh packaging/release.sh --image --sign <gpg key>
-```
-
-This builds the package, the disk images, `SHA256SUMS` and a signed apt
-repository in `target/apt`. Publish that directory with any web server, and
-firewalls can then install and upgrade vsfw with apt. The `.sources` stanza
-is in the script's header.
+Nothing on the network changes until Apply is selected.
+- dnsmasq, chrony and nftables are installed as dependencies.
+- The optional features need their own packages: `miniupnpd` for UPnP,
+  `unbound` and `dns-root-data` for resolver mode, and `tailscale` for
+  Tailscale.
 
 ## Console
 
@@ -207,6 +256,54 @@ vsfw passwd admin                                          # set a password (hid
 vsfw serve                                                 # the web interface
 vsfw --help                                                # everything else
 ```
+
+## Building from source
+
+Build on Debian 13 with Rust installed.
+
+### Versions
+
+Versions are dates: **`YYYY.MM.DD.N`**.
+- The date is the date of the last commit.
+- `N` is the number of commits in the history.
+
+So every commit has its own version, and versions only go up.
+`packaging/version.sh` prints the version of the checkout. A build with
+uncommitted changes adds `+dirty`.
+
+### The package
+
+```sh
+sh packaging/build-deb.sh                       # target/vsfw_<version>_amd64.deb
+```
+
+### The disk images
+
+`packaging/image/build-image.sh` builds the images: UEFI (systemd-boot), or
+legacy BIOS with `--bios` (GRUB). They leave out documentation, translations,
+and drivers a firewall does not use (graphics, sound, wireless, cameras, most
+file systems). The build needs root.
+
+The smoke test boots an image in QEMU with 256 MB of RAM. It sets the image
+up from the console, applies, and logs in to the web interface.
+
+```sh
+sudo sh packaging/image/build-image.sh          # target/image/vsfw-<version>-x86_64-uefi.raw and .qcow2
+sudo sh packaging/image/build-image.sh --bios   # ...-bios.raw and .qcow2
+python3 -I packaging/image/smoke-test.py target/image/vsfw-<version>-x86_64-uefi.qcow2
+python3 -I packaging/image/smoke-test.py --bios target/image/vsfw-<version>-x86_64-bios.qcow2
+```
+
+### Releases and an apt repository
+
+```sh
+sh packaging/release.sh --image --sign <gpg key>
+```
+
+This builds the package, the disk images, `SHA256SUMS` and a signed apt
+repository in `target/apt`. Publish that directory with any web server, and
+firewalls can then install and upgrade vsfw with apt. The `.sources` stanza
+is in the script's header.
 
 ## Development
 
