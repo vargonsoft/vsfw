@@ -403,6 +403,31 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
             secret: false,
         });
     }
+    if c.backup.schedule != "off" && !c.backup.passphrase.is_empty() {
+        let b = &c.backup;
+        files.push(GenFile {
+            path: "/etc/systemd/system/vsfw-backup.service".into(),
+            mode: 0o644,
+            content: format!(
+                "# {}\n[Unit]\nDescription=vsfw automatic backup\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=oneshot\nExecStart={} backup run\n",
+                crate::confgen::HEADER,
+                crate::VSFW_BIN
+            ),
+            purpose: "Makes a backup and copies it to the destinations (started by vsfw-backup.timer)".into(),
+            secret: false,
+        });
+        let (when, cal) = if b.schedule == "weekly" { (format!("{} {}", b.weekday, b.time), format!("{} *-*-* {}:00", b.weekday, b.time)) } else { (format!("daily {}", b.time), format!("*-*-* {}:00", b.time)) };
+        files.push(GenFile {
+            path: "/etc/systemd/system/vsfw-backup.timer".into(),
+            mode: 0o644,
+            content: format!(
+                "# {}\n[Unit]\nDescription=vsfw automatic backup, {when}\n\n[Timer]\nOnCalendar={cal}\nRandomizedDelaySec=5min\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n",
+                crate::confgen::HEADER
+            ),
+            purpose: "Time of the automatic backups".into(),
+            secret: false,
+        });
+    }
     if c.tailscale.enabled {
         let p = crate::tailscale::Policy {
             hostname: c.tailscale.hostname.clone(),

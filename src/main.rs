@@ -1,4 +1,5 @@
 mod acme;
+mod backup;
 mod apply;
 mod confgen;
 mod ddns;
@@ -178,6 +179,29 @@ enum Cmd {
         #[arg(long)]
         key_stdin: bool,
     },
+    /// Full backups. Needs root. Actions: run (make one and copy it to the destinations;
+    /// the vsfw-backup service), create (make one, no copies), restore (--file F or --name N,
+    /// the passphrase on standard input), copy --dest D --name N, test --dest D, ssh-key,
+    /// known-hosts, install-smb, verify (--file or --name; decrypt and list, change nothing).
+    Backup {
+        action: String,
+        #[arg(short, long, default_value = "/etc/vsfw/config.toml")]
+        config: PathBuf,
+        #[arg(long, default_value = "/var/lib/vsfw")]
+        state: PathBuf,
+        /// A destination's name.
+        #[arg(long)]
+        dest: Option<String>,
+        /// A backup file to restore.
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// A backup on the firewall (/var/lib/vsfw/backups), by name.
+        #[arg(long)]
+        name: Option<String>,
+        /// Who restores (recorded in the history).
+        #[arg(long, default_value = "root")]
+        user: String,
+    },
     /// Monitor the WAN gateways (the vsfw-gwmon service).
     Gwmon {
         #[arg(long, default_value = gwmon::POLICY)]
@@ -239,6 +263,7 @@ fn main() -> Result<()> {
         }
         Cmd::Rollback { dir } => apply::rollback(&dir),
         Cmd::Gwmon { policy } => gwmon::run(&policy),
+        Cmd::Backup { action, config, state, dest, file, name, user } => cmd_backup(&action, &config, &state, dest.as_deref(), file.as_deref(), name.as_deref(), &user),
         Cmd::Tailscale { action, policy, key_stdin } => match action.as_str() {
             "install" => tailscale::install(),
             "start-install" => tailscale::start_install(),
@@ -389,6 +414,80 @@ fn cmd_passwd(config: &Path, user: &str, state: &Path) -> Result<()> {
         eprintln!("Restart the web interface to use it: sudo systemctl restart vsfw");
     }
     Ok(())
+}
+
+fn cmd_backup(action: &str, config: &Path, state: &Path, dest: Option<&str>, file: Option<&Path>, name: Option<&str>, user: &str) -> Result<()> {
+    // Through sudo (the web interface), only the firewall's own files: a restore writes there.
+    if std::env::var_os("SUDO_USER").is_some() && (config != Path::new("/etc/vsfw/config.toml") || state != Path::new("/var/lib/vsfw")) {
+        anyhow::bail!("--config and --state cannot be changed through sudo");
+    }
+    let load = || model::Config::load(config);
+    let find_dest = |c: &model::Config| -> Result<model::BackupDest> {
+        let d = dest.context("--dest is required")?;
+        c.backup.destinations.iter().find(|x| x.name == d).cloned().with_context(|| format!("no destination named '{d}'"))
+    };
+    match action {
+        "run" => backup::run(config, dest),
+        "create" => {
+            println!("{}", backup::create(&load()?)?.display());
+            Ok(())
+        }
+        "restore" => {
+            let path = match (file, name) {
+                (Some(f), _) => f.to_path_buf(),
+                (None, Some(n)) => backup::local_path(n).with_context(|| format!("no backup named {n}"))?,
+                _ => anyhow::bail!("--file or --name is required"),
+            };
+            let data = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+            let mut pass = String::new();
+            std::io::Read::read_to_string(&mut std::io::Read::take(std::io::stdin(), 4096), &mut pass)?;
+            for line in backup::restore(&data, pass.trim_end_matches(['\r', '\n']), config, state, user)? {
+                println!("{line}");
+            }
+            Ok(())
+        }
+        "copy" => {
+            let c = load()?;
+            let d = find_dest(&c)?;
+            let n = name.context("--name is required")?;
+            let p = backup::local_path(n).with_context(|| format!("no backup named {n}"))?;
+            let note = backup::copy_to(&c, &d, &p)?;
+            println!("Copied to {}{note}.", d.name);
+            Ok(())
+        }
+        "test" => {
+            let c = load()?;
+            println!("{}", backup::test(&c, &find_dest(&c)?)?);
+            Ok(())
+        }
+        "ssh-key" => {
+            println!("{}", backup::ssh_public_key()?);
+            Ok(())
+        }
+        "known-hosts" => {
+            print!("{}", backup::known_hosts());
+            Ok(())
+        }
+        "install-smb" => backup::install_smb(),
+        "verify" => {
+            let path = match (file, name) {
+                (Some(f), _) => f.to_path_buf(),
+                (None, Some(n)) => backup::local_path(n).with_context(|| format!("no backup named {n}"))?,
+                _ => anyhow::bail!("--file or --name is required"),
+            };
+            let data = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+            let mut pass = String::new();
+            std::io::Read::read_to_string(&mut std::io::Read::take(std::io::stdin(), 4096), &mut pass)?;
+            let (m, tmp) = backup::unpack(&data, pass.trim_end_matches(['\r', '\n']))?;
+            let _ = std::fs::remove_dir_all(tmp);
+            println!("Backup of {} made {} UTC by vsfw {}. Holds:", m.hostname, backup::stamp(m.created), m.vsfw);
+            for f in m.files {
+                println!("  /{f}");
+            }
+            Ok(())
+        }
+        _ => anyhow::bail!("unknown action '{action}'"),
+    }
 }
 
 pub fn write_file(path: &Path, content: &str, mode: u32) -> Result<()> {

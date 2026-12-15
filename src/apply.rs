@@ -579,12 +579,15 @@ fn units(log: &mut Log) {
         log.quiet("systemctl", &["disable", "--now", "tailscaled.service"]);
     }
     // Timers. Automatic updates: the timer only (starting the service would install updates now).
-    for t in ["vsfw-updates.timer", "vsfw-schedules.timer", "vsfw-tables.timer"] {
+    for t in ["vsfw-updates.timer", "vsfw-schedules.timer", "vsfw-tables.timer", "vsfw-backup.timer"] {
         if exists(&format!("/etc/systemd/system/{t}")) {
             log.run("systemctl", &["enable", t]);
             log.run("systemctl", &["restart", t]);
         } else {
             log.quiet("systemctl", &["disable", "--now", t]);
+            // A failed last run would keep both listed as failed after their files are gone.
+            let svc = t.replace(".timer", ".service");
+            log.quiet("systemctl", &["reset-failed", t, &svc]);
         }
     }
     // With its unit file gone, systemd forgets the unit's ExecStop at daemon-reload,

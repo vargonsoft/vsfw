@@ -24,6 +24,7 @@ pub const EVENTS: &[(&str, &str, &str)] = &[
     ("ddns", "Dynamic DNS", "A Dynamic DNS update fails."),
     ("updates", "Updates", "Automatic updates installed, failed, or need a restart."),
     ("services", "Service failures", "A vsfw service stops with an error."),
+    ("backup", "Backups", "An automatic backup, or copying it to a destination, fails."),
 ];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -48,6 +49,7 @@ pub fn classify(e: &Entry) -> Option<(&'static str, String)> {
             return Some(("rollback", "A configuration change was not confirmed in time and was rolled back.".into()));
         }
         "vsfw-ddns" if m.contains(" failed: ") => return Some(("ddns", m.into())),
+        "vsfw-backup" if m.starts_with("Backup failed") || m.contains(": copy failed: ") => return Some(("backup", m.into())),
         "vsfw-updates" if m.starts_with("Installed updates:") || m.starts_with("A restart is needed") || m.starts_with("Restarting:") => {
             return Some(("updates", m.into()));
         }
@@ -61,7 +63,11 @@ pub fn classify(e: &Entry) -> Option<(&'static str, String)> {
     }
     // systemd's own message about a unit: "vsfw-x.service: Failed with result 'exit-code'."
     if e.unit_about.starts_with("vsfw") && m.contains(": Failed with result") {
-        let what = if e.unit_about == "vsfw-updates.service" { "updates" } else { "services" };
+        let what = match e.unit_about.as_str() {
+            "vsfw-updates.service" => "updates",
+            "vsfw-backup.service" => "backup",
+            _ => "services",
+        };
         return Some((what, m.into()));
     }
     None
@@ -290,20 +296,55 @@ fn header_text(s: &str) -> String {
 }
 
 fn message(m: &NotifyEmail, host: &str, subject: &str, body: &str) -> String {
+    headers(m, &m.to, host, subject) + "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n" + &dot_stuff(body)
+}
+
+/// A message with a file attached (base64).
+fn message_with_file(m: &NotifyEmail, to: &[String], host: &str, subject: &str, body: &str, name: &str, data: &[u8]) -> String {
+    use base64::Engine;
+    let boundary = format!("vsfw-{}", SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    let b64 = base64::engine::general_purpose::STANDARD.encode(data);
+    let mut o = headers(m, to, host, subject);
+    o += &format!("Content-Type: multipart/mixed; boundary=\"{boundary}\"\r\n\r\n");
+    o += &format!("--{boundary}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n{}\r\n", dot_stuff(body));
+    o += &format!("--{boundary}\r\nContent-Type: application/octet-stream; name=\"{name}\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"{name}\"\r\n\r\n");
+    for chunk in b64.as_bytes().chunks(76) {
+        o += std::str::from_utf8(chunk).unwrap_or("");
+        o += "\r\n";
+    }
+    o += &format!("--{boundary}--\r\n");
+    o
+}
+
+/// Send a file by email through the notification mail server, to `to` (blank: its recipients).
+pub fn send_file(m: &NotifyEmail, to: &[String], host: &str, subject: &str, body: &str, name: &str, data: &[u8]) -> Result<()> {
+    let to = if to.is_empty() { m.to.clone() } else { to.to_vec() };
+    if m.server.is_empty() || m.from.is_empty() || to.is_empty() {
+        bail!("no mail server, sender or recipient (System > Notifications > Email)");
+    }
+    let msg = message_with_file(m, &to, host, subject, body, name, data);
+    send_raw(m, &to, host, &msg)
+}
+
+fn headers(m: &NotifyEmail, to: &[String], host: &str, subject: &str) -> String {
     let now = SystemTime::now();
     let id = now.duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let domain = m.from.rsplit('@').next().unwrap_or("localhost");
     let mut h = String::new();
     h.push_str(&format!("Date: {}\r\n", rfc5322(now)));
     h.push_str(&format!("From: {} <{}>\r\n", header_text(&format!("vsfw {host}")), m.from));
-    h.push_str(&format!("To: {}\r\n", m.to.join(", ")));
+    h.push_str(&format!("To: {}\r\n", to.join(", ")));
     h.push_str(&format!("Subject: {}\r\n", header_text(subject)));
     h.push_str(&format!("Message-ID: <{id}.vsfw@{domain}>\r\n"));
-    h.push_str("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\nAuto-Submitted: auto-generated\r\n\r\n");
-    h + &dot_stuff(body)
+    h.push_str("MIME-Version: 1.0\r\nAuto-Submitted: auto-generated\r\n");
+    h
 }
 
 fn send_email(m: &NotifyEmail, host: &str, subject: &str, body: &str) -> Result<()> {
+    send_raw(m, &m.to, host, &message(m, host, subject, body))
+}
+
+fn send_raw(m: &NotifyEmail, to: &[String], host: &str, msg: &str) -> Result<()> {
     let mut last = anyhow!("{}: no address", m.server);
     let mut tcp = None;
     for addr in (m.server.as_str(), m.port).to_socket_addrs().with_context(|| m.server.clone())? {
@@ -344,11 +385,11 @@ fn send_email(m: &NotifyEmail, host: &str, subject: &str, body: &str) -> Result<
         s.cmd(&format!("AUTH PLAIN {token}"), '2').map_err(|e| anyhow!("login refused: {}", e.root_cause()))?;
     }
     s.cmd(&format!("MAIL FROM:<{}>", m.from), '2')?;
-    for to in &m.to {
-        s.cmd(&format!("RCPT TO:<{to}>"), '2')?;
+    for t in to {
+        s.cmd(&format!("RCPT TO:<{t}>"), '2')?;
     }
     s.cmd("DATA", '3')?;
-    s.s.get_mut().write_all(message(m, host, subject, body).as_bytes())?;
+    s.s.get_mut().write_all(msg.as_bytes())?;
     s.cmd(".", '2')?;
     let _ = s.cmd("QUIT", '2');
     Ok(())

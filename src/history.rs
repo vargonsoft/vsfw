@@ -172,7 +172,7 @@ pub fn diff<'a>(a: &'a str, b: &'a str) -> Vec<(Op, &'a str)> {
 pub fn mask(line: &str) -> String {
     if let Some((k, _)) = line.split_once('=') {
         let key = k.trim().to_ascii_lowercase();
-        if ["password", "hash", "secret", "psk", "token", "private_key"].iter().any(|s| key.contains(s)) {
+        if ["password", "passphrase", "hash", "secret", "psk", "token", "private_key"].iter().any(|s| key.contains(s)) {
             return format!("{}= \"••••••\"", k);
         }
     }

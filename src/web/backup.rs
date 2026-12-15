@@ -46,6 +46,32 @@ fn download(name: String, text: String) -> Response {
 
 pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
     let ctx = st.ctx(&s).await;
+    let c = st.config().await;
+    let full = tokio::task::spawn_blocking(move || super::fullbackup::panels(&c)).await.unwrap_or_default();
+    let body = html! {
+        (super::fullbackup::backup_tabs(HERE))
+        (full)
+        (panel("Configuration File Only", html! {
+            p { "The configuration alone, as a text file (TOML), without the firewall's state. It contains password hashes and Dynamic DNS passwords unencrypted; store it securely. "
+                "To bring in a pfSense configuration, use " a href="/status/import" { "Import pfSense Config" } "." }
+            div.form-actions { a.btn.btn-default href={ (HERE) "/download" } { "Download configuration" } }
+        }))
+        form method="post" action={ (HERE) "/restore" } enctype="multipart/form-data" data-confirm="Replace the current configuration with the uploaded file?" {
+            (panel("Restore a Configuration File", html! {
+                p { "Upload a configuration file downloaded from vsfw. It replaces the current configuration; select " strong { "Apply" } " afterwards to activate it." }
+                div.form-row {
+                    label for="file" { "Configuration file" }
+                    div.field { input #file type="file" name="file" accept=".toml,text/plain" required; }
+                }
+                div.form-actions { button.btn.btn-default type="submit" { "Restore" } }
+            }))
+        }
+    };
+    html(page(&ctx, &["System", "Backup & History"], body))
+}
+
+pub async fn history_view(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
+    let ctx = st.ctx(&s).await;
     let current = st.config().await.to_toml().unwrap_or_default();
     let dir = st.state_dir().to_path_buf();
     let (list, current_id) = tokio::task::spawn_blocking(move || {
@@ -56,20 +82,7 @@ pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
     .await
     .unwrap_or_default();
     let body = html! {
-        (panel("Backup", html! {
-            p { "Download the configuration as a file. The file contains password hashes and Dynamic DNS passwords; store it securely." }
-            div.form-actions { a.btn.btn-primary href={ (HERE) "/download" } { "Download configuration" } }
-        }))
-        form method="post" action={ (HERE) "/restore" } enctype="multipart/form-data" data-confirm="Replace the current configuration with the uploaded file?" {
-            (panel("Restore", html! {
-                p { "Upload a configuration downloaded from vsfw. It replaces the current configuration; select " strong { "Apply" } " afterwards to activate it. To bring in a pfSense configuration, use " a href="/status/import" { "Import pfSense Config" } "." }
-                div.form-row {
-                    label for="file" { "Configuration file" }
-                    div.field { input #file type="file" name="file" accept=".toml,text/plain" required; }
-                }
-                div.form-actions { button.btn.btn-default type="submit" { "Restore" } }
-            }))
-        }
+        (super::fullbackup::backup_tabs("/system/backup/history"))
         (panel_flush("History", html! {
             p.panel-note { "A version is saved after every change, " (history::KEEP) " versions are kept. Restoring a version makes it the current configuration; earlier versions stay in the list." }
             div.table-wrap { table.table {
@@ -96,7 +109,7 @@ pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
             } }
         }))
     };
-    html(page(&ctx, &["System", "Backup & History"], body))
+    html(page(&ctx, &["System", "Backup & History", "History"], body))
 }
 
 pub async fn download_current(State(st): State<S>) -> Response {
@@ -221,7 +234,7 @@ pub async fn version(State(st): State<S>, Extension(s): Extension<Sess>, Path(id
             p.help { "Passwords, password hashes and keys are hidden." }
         }))
         div.form-actions {
-            a.btn.btn-default href=(HERE) { "Back" }
+            a.btn.btn-default href={ (HERE) "/history" } { "Back" }
             " "
             (restore_btn(&id, "Restore this version", "btn-primary"))
         }

@@ -9,6 +9,7 @@ mod tailscale;
 mod notify;
 mod shaper;
 mod backup;
+mod fullbackup;
 mod diag;
 mod traffic;
 mod users;
@@ -652,6 +653,18 @@ fn router(st: S) -> Router {
         .route("/system/general", get(pages::general).post(pages::general_save))
         .route("/system/logging", get(pages::logging).post(pages::logging_save))
         .route("/system/backup", get(backup::view))
+        .route("/system/backup/history", get(backup::history_view))
+        .route("/system/backup/settings", post(fullbackup::save_settings))
+        .route("/system/backup/now", post(fullbackup::now))
+        .route("/system/backup/file/{name}", get(fullbackup::download_file))
+        .route("/system/backup/file/{name}/restore", get(fullbackup::restore_local_form).post(fullbackup::restore_local))
+        .route("/system/backup/restore-file", post(fullbackup::restore_file))
+        .route("/system/backup/destinations", get(fullbackup::dests))
+        .route("/system/backup/destinations/new", get(fullbackup::new_dest).post(fullbackup::create_dest))
+        .route("/system/backup/destinations/install-smb", post(fullbackup::install_smb))
+        .route("/system/backup/destinations/{idx}", get(fullbackup::edit_dest).post(fullbackup::update_dest))
+        .route("/system/backup/destinations/{idx}/test", post(fullbackup::test_dest))
+        .route("/system/backup/destinations/{idx}/delete", post(fullbackup::delete_dest))
         .route("/system/backup/download", get(backup::download_current))
         .route("/system/backup/restore", post(backup::restore_upload))
         .route("/system/backup/history/{id}", get(backup::version))

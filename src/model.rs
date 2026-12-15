@@ -54,6 +54,8 @@ pub struct Config {
     pub geoip: Geoip,
     /// VPN > Tailscale.
     pub tailscale: Tailscale,
+    /// System > Backup: full backups, automatic backups and where they are copied.
+    pub backup: Backup,
 }
 
 /// Email and webhook notifications (the vsfw-notify service).
@@ -185,6 +187,155 @@ impl Default for Updates {
 
 pub fn valid_hhmm(s: &str) -> bool {
     matches!(s.split_once(':'), Some((h, m)) if h.len() == 2 && m.len() == 2 && h.parse::<u8>().is_ok_and(|h| h < 24) && m.parse::<u8>().is_ok_and(|m| m < 60))
+}
+
+/// System > Backup. A full backup holds the configuration and the firewall's state
+/// (certificates, SSH host keys, DHCP leases, Tailscale identity, history), encrypted
+/// with the passphrase (see crate::backup).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Backup {
+    /// Encrypts every full backup. Without it the firewall makes none.
+    pub passphrase: String,
+    /// Automatic backups: off | daily | weekly.
+    pub schedule: String,
+    /// Local time "HH:MM".
+    pub time: String,
+    /// Weekly backups: Mon .. Sun.
+    pub weekday: String,
+    /// Backups kept on the firewall (/var/lib/vsfw/backups).
+    pub keep: u32,
+    /// Where each new backup is copied.
+    pub destinations: Vec<BackupDest>,
+}
+
+impl Default for Backup {
+    fn default() -> Self {
+        Backup { passphrase: String::new(), schedule: "off".into(), time: "03:30".into(), weekday: "Sun".into(), keep: 7, destinations: vec![] }
+    }
+}
+
+/// A place backups are copied to. The fields used depend on the kind.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct BackupDest {
+    pub name: String,
+    /// sftp | smb | webdav | s3 | email
+    pub kind: String,
+    pub enabled: bool,
+    /// sftp, smb: server name or address. 0 port: the protocol's default.
+    pub host: String,
+    pub port: u16,
+    /// sftp, smb: folder on the server; s3: key prefix (folder) in the bucket.
+    pub path: String,
+    /// sftp, smb, webdav: sign-in. sftp without a password uses the firewall's backup key.
+    pub username: String,
+    pub password: String,
+    /// smb: share name and (optional) domain or workgroup.
+    pub share: String,
+    pub domain: String,
+    /// webdav: the folder's URL.
+    pub url: String,
+    /// s3: endpoint URL (https://s3.<region>.amazonaws.com, a Backblaze B2 or MinIO address).
+    pub endpoint: String,
+    pub region: String,
+    pub bucket: String,
+    pub access_key: String,
+    pub secret_key: String,
+    /// email: recipients; blank: those of System > Notifications.
+    pub to: Vec<String>,
+    /// Backups kept there (older ones are deleted); 0: all. Not for email.
+    pub keep: u32,
+}
+
+pub const BACKUP_KINDS: &[(&str, &str)] = &[
+    ("sftp", "SFTP (SSH server, NAS)"),
+    ("smb", "SMB / Windows share (NAS)"),
+    ("webdav", "WebDAV (Nextcloud, ownCloud, NAS)"),
+    ("s3", "S3-compatible storage (AWS, Backblaze B2, MinIO, Wasabi)"),
+    ("email", "Email attachment"),
+];
+
+pub const WEEKDAYS: &[&str] = &["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+pub fn validate_backup(b: &Backup) -> Vec<String> {
+    let mut e = vec![];
+    if !b.passphrase.is_empty() && b.passphrase.chars().count() < 10 {
+        e.push("Backup: the passphrase needs at least 10 characters.".into());
+    }
+    if !["off", "daily", "weekly"].contains(&b.schedule.as_str()) {
+        e.push(format!("Backup: unknown schedule '{}'.", b.schedule));
+    }
+    if b.schedule != "off" && b.passphrase.is_empty() {
+        e.push("Backup: automatic backups need a passphrase.".into());
+    }
+    if !valid_hhmm(&b.time) {
+        e.push(format!("Backup: '{}' is not a time (HH:MM).", b.time));
+    }
+    if !WEEKDAYS.contains(&b.weekday.as_str()) {
+        e.push(format!("Backup: '{}' is not a weekday (Mon .. Sun).", b.weekday));
+    }
+    if !(1..=365).contains(&b.keep) {
+        e.push("Backup: keep 1 to 365 backups on the firewall.".into());
+    }
+    for (n, d) in b.destinations.iter().enumerate() {
+        if b.destinations[..n].iter().any(|x| x.name == d.name) {
+            e.push(format!("Backup destination '{}': the name is used twice.", d.name));
+        }
+        e.extend(validate_backup_dest(d).into_iter().map(|x| format!("Backup destination '{}': {x}", d.name)));
+    }
+    e
+}
+
+pub fn validate_backup_dest(d: &BackupDest) -> Vec<String> {
+    let mut e = vec![];
+    let need = |e: &mut Vec<String>, v: &str, what: &str| {
+        if v.trim().is_empty() {
+            e.push(format!("{what} is required."));
+        }
+    };
+    if d.name.trim().is_empty() || d.name.chars().any(|c| c.is_control()) {
+        e.push("a name is required.".into());
+    }
+    let url_ok = |u: &str| u.starts_with("https://") || u.starts_with("http://");
+    match d.kind.as_str() {
+        "sftp" => {
+            need(&mut e, &d.host, "The server");
+            need(&mut e, &d.username, "The user name");
+        }
+        "smb" => {
+            need(&mut e, &d.host, "The server");
+            need(&mut e, &d.share, "The share");
+            need(&mut e, &d.username, "The user name");
+        }
+        "webdav" => {
+            if !url_ok(&d.url) {
+                e.push("the folder URL must start with https:// or http://.".into());
+            }
+        }
+        "s3" => {
+            if !url_ok(&d.endpoint) {
+                e.push("the endpoint must start with https:// or http://.".into());
+            }
+            need(&mut e, &d.bucket, "The bucket");
+            need(&mut e, &d.region, "The region");
+            need(&mut e, &d.access_key, "The access key");
+            need(&mut e, &d.secret_key, "The secret key");
+        }
+        "email" => {
+            if d.to.iter().any(|t| !t.contains('@')) {
+                e.push("each recipient must be an email address.".into());
+            }
+        }
+        k => e.push(format!("unknown kind '{k}'.")),
+    }
+    if [&d.host, &d.path, &d.share, &d.username, &d.domain, &d.bucket].iter().any(|v| v.chars().any(|c| c.is_control() || c == '"')) {
+        e.push("names and paths cannot hold quotes or control characters.".into());
+    }
+    if !d.host.is_empty() && !is_hostname_or_ip(&d.host) {
+        e.push(format!("'{}' is not a host name or address.", d.host));
+    }
+    e
 }
 
 pub fn validate_updates(u: &Updates) -> Vec<String> {
@@ -410,6 +561,7 @@ impl Default for Config {
             notifications: Notifications::default(),
             geoip: Geoip::default(),
             tailscale: Tailscale::default(),
+            backup: Backup::default(),
             ntp: Ntp::default(),
             system: System::default(),
             management: Management::default(),
@@ -2711,6 +2863,7 @@ pub fn validate(c: &Config) -> Vec<String> {
         }
     }
     e.extend(validate_tailscale(c));
+    e.extend(validate_backup(&c.backup));
     // Upstream servers come from the list, or from the ISP when a WAN uses DHCP.
     let isp = c.system.isp_dns && c.active().any(|i| i.is_wan() && (i.ipv4 == "dhcp" || i.ipv6 == "dhcp6"));
     if c.dns.enabled && c.system.dns_servers.is_empty() && !isp {

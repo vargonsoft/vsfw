@@ -52,7 +52,7 @@ pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
                 None => {
                     div.alert.alert-info {
                         "The applied configuration is not in the saved history, so the changes cannot be listed or discarded here. "
-                        "Earlier versions are under " a href="/system/backup" { "System › Backup & History" } "."
+                        "Earlier versions are under " a href="/system/backup/history" { "System › Backup & History › History" } "."
                     }
                 }
             }

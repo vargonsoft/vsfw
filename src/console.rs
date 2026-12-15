@@ -296,6 +296,76 @@ impl Con<'_> {
         Ok(())
     }
 
+    /// Restore a full backup: one kept on the firewall, on a USB stick, or from a URL.
+    fn restore_backup(&self) -> Result<()> {
+        let mut found: Vec<(String, std::path::PathBuf)> = crate::backup::local().into_iter().map(|(n, ..)| (format!("{n} (on the firewall)"), Path::new(crate::backup::DIR).join(n))).collect();
+        let mnt = Path::new("/run/vsfw-usb");
+        let mut mounted = vec![];
+        // Removable disks (and any unmounted partition): mounted read-only to look for backups.
+        for line in run("lsblk", &["-rno", "NAME,FSTYPE,MOUNTPOINT"]).lines() {
+            let f: Vec<&str> = line.split(' ').collect();
+            let (name, fstype, mp) = (f.first().copied().unwrap_or(""), f.get(1).copied().unwrap_or(""), f.get(2).copied().unwrap_or(""));
+            if !["vfat", "exfat", "ext4", "ext3", "ext2"].contains(&fstype) || !mp.is_empty() {
+                continue;
+            }
+            let dir = mnt.join(name);
+            let _ = std::fs::create_dir_all(&dir);
+            if Command::new("mount").args(["-o", "ro"]).arg(format!("/dev/{name}")).arg(&dir).status().is_ok_and(|s| s.success()) {
+                mounted.push(dir.clone());
+                for p in find_backups(&dir, 2) {
+                    found.push((format!("{} (on {name})", p.file_name().unwrap_or_default().to_string_lossy()), p));
+                }
+            }
+        }
+        println!();
+        if found.is_empty() {
+            println!("No backup files (*.vsfwbak) on the firewall or on a USB stick.");
+        } else {
+            println!("Backups found (newest of each place first):");
+            for (n, (label, _)) in found.iter().enumerate() {
+                println!("  {:>2}) {label}", n + 1);
+            }
+        }
+        println!("   u) Download from a web address (http or https)");
+        let a = ask("Backup to restore (Enter cancels): ");
+        let data = match a.as_deref() {
+            None | Some("") => None,
+            Some("u") | Some("U") => match ask("Address: ") {
+                Some(url) if url.starts_with("http://") || url.starts_with("https://") => match download(&url) {
+                    Ok(d) => Some(d),
+                    Err(e) => {
+                        println!("Download failed: {e:#}");
+                        None
+                    }
+                },
+                _ => None,
+            },
+            Some(x) => x.parse::<usize>().ok().and_then(|n| found.get(n.checked_sub(1)?)).and_then(|(_, p)| std::fs::read(p).ok()),
+        };
+        for d in &mounted {
+            let _ = Command::new("umount").arg(d).status();
+            let _ = std::fs::remove_dir(d);
+        }
+        let Some(data) = data else { return Ok(()) };
+        let Some(pass) = secret("Backup passphrase: ") else { return Ok(()) };
+        println!("The configuration and the firewall's state files (certificate, SSH host keys, leases, Tailscale) are replaced.");
+        if !yes("Restore this backup?") {
+            return Ok(());
+        }
+        match crate::backup::restore(&data, &pass, self.config, self.state, "console") {
+            Ok(log) => {
+                for l in log {
+                    println!("  {l}");
+                }
+                // The web interface reads the restored certificate and configuration.
+                let _ = Command::new("systemctl").args(["try-restart", "vsfw.service"]).status();
+                println!("\nCheck the interface assignment (option 1), then apply (option 5).");
+            }
+            Err(e) => println!("Not restored: {e:#}"),
+        }
+        Ok(())
+    }
+
     fn apply(&self) -> Result<()> {
         if crate::apply::pending(self.apply_dir).is_some() {
             println!("\nA change is already waiting for confirmation. Keep or roll it back first.");
@@ -346,6 +416,7 @@ impl Con<'_> {
             println!("  3) Reset a user's password        8) Power off");
             println!("  4) Restore an earlier configuration");
             println!("  5) Apply the configuration        s) Shell");
+            println!("  b) Restore a full backup (file on the firewall, USB stick or web address)");
             if pending {
                 println!("  9) Keep or roll back the pending change");
             }
@@ -356,6 +427,7 @@ impl Con<'_> {
                 "2" => self.set_ip(),
                 "3" => self.password(),
                 "4" => self.restore(),
+                "b" | "B" => self.restore_backup(),
                 "5" => self.apply(),
                 "9" if pending => {
                     self.keep_or_roll_back();
@@ -396,4 +468,30 @@ pub fn run_menu(config: &Path, state: &Path, apply_dir: &Path) -> Result<()> {
         bail!("the console menu needs root (sudo vsfw console)");
     }
     Con { config, state, apply_dir }.menu()
+}
+
+/// Backup files under `dir`, `depth` folder levels deep.
+fn find_backups(dir: &Path, depth: u32) -> Vec<std::path::PathBuf> {
+    let mut v = vec![];
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() && depth > 0 {
+                v.extend(find_backups(&p, depth - 1));
+            } else if p.extension().is_some_and(|x| x == "vsfwbak") {
+                v.push(p);
+            }
+        }
+    }
+    v.sort();
+    v.reverse();
+    v
+}
+
+fn download(url: &str) -> Result<Vec<u8>> {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(120))).build().into();
+    let mut r = agent.get(url).call()?;
+    Ok(r.body_mut().with_config().limit(256 * 1024 * 1024).read_to_vec()?)
 }
