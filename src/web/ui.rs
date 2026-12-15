@@ -131,7 +131,7 @@ pub fn page(ctx: &Ctx, crumbs: &[&str], body: Markup) -> Markup {
                                 span.apply-short { "Changes not applied." }
                             }
                             span.apply-actions {
-                                a.btn.btn-default.btn-sm href="/status/generated" { "Preview" }
+                                a.btn.btn-default.btn-sm href="/apply/changes" { "Review" }
                                 form method="post" action="/apply" {
                                     button.btn.btn-success.btn-sm type="submit" { "✓ Apply Changes" }
                                 }

@@ -13,6 +13,7 @@ mod traffic;
 mod users;
 mod leases;
 mod upnp;
+mod changes;
 mod logs;
 mod ntp;
 mod routing;
@@ -681,6 +682,8 @@ fn router(st: S) -> Router {
         .route("/services/ntp/server/{op}", post(ntp::server_op))
         .route("/status/generated", get(status::generated))
         .route("/apply", post(status::apply))
+        .route("/apply/changes", get(changes::view))
+        .route("/apply/discard", post(changes::discard))
         .route("/apply/confirm", post(status::apply_confirm))
         .route("/apply/rollback", post(status::apply_rollback))
         .route("/status/apply", get(status::apply_status))
@@ -852,6 +855,8 @@ mod privilege_tests {
         assert_eq!(need("/"), Need::Anyone);
         assert_eq!(need("/system/account/password"), Need::Anyone);
         assert_eq!(need("/apply/confirm"), Need::Apply);
+        assert_eq!(need("/apply/discard"), Need::Apply);
+        assert_eq!(need("/apply/changes"), Need::Apply);
         assert_eq!(need("/system/users/bob"), Need::Admin);
         assert_eq!(need("/system/backup/restore"), Need::Admin);
         assert_eq!(need("/status/import"), Need::Admin);

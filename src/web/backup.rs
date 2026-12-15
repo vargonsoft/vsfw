@@ -169,7 +169,7 @@ fn plain(text: &str) -> Markup {
     html! { pre.diff { @for l in text.lines() { span.ctx { (history::mask(l)) "\n" } } } }
 }
 
-fn diff_table(old: &str, new: &str) -> Markup {
+pub(crate) fn diff_table(old: &str, new: &str) -> Markup {
     let d = history::diff(old, new);
     // Changed lines with 3 lines of context around them.
     let near: Vec<bool> = (0..d.len()).map(|i| d[i.saturating_sub(3)..(i + 4).min(d.len())].iter().any(|e| e.0 != Op::Same)).collect();
