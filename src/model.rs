@@ -332,6 +332,12 @@ pub fn validate_backup_dest(d: &BackupDest) -> Vec<String> {
     if [&d.host, &d.path, &d.share, &d.username, &d.domain, &d.bucket].iter().any(|v| v.chars().any(|c| c.is_control() || c == '"')) {
         e.push("names and paths cannot hold quotes or control characters.".into());
     }
+    if d.kind == "smb" && [&d.path, &d.share].iter().any(|v| v.contains(';')) {
+        e.push("the share and the folder cannot hold a semicolon.".into());
+    }
+    if [&d.password, &d.secret_key, &d.access_key].iter().any(|v| v.chars().any(|c| c.is_control())) {
+        e.push("passwords and keys cannot hold control characters.".into());
+    }
     if !d.host.is_empty() && !is_hostname_or_ip(&d.host) {
         e.push(format!("'{}' is not a host name or address.", d.host));
     }

@@ -487,7 +487,7 @@ pub fn test(c: &Config, d: &BackupDest) -> Result<String> {
 fn put_remote(c: &Config, d: &BackupDest, name: &str, data: &[u8]) -> Result<()> {
     match d.kind.as_str() {
         "sftp" => sftp(d, &format!("put {} {}", q(&local_tmp(name, data)?.display().to_string()), q(&remote(d, name)))).map(drop),
-        "smb" => smb(d, &format!("put {} {}", q(&local_tmp(name, data)?.display().to_string()), q(name))).map(drop),
+        "smb" => smb(d, &format!("put {} {}", sq(&local_tmp(name, data)?.display().to_string()), sq(&smb_path(d, name)))).map(drop),
         "webdav" => webdav(d, "PUT", name, data).map(drop),
         "s3" => s3(d, "PUT", Some(name), data).map(drop),
         "email" => crate::notify::send_file(
@@ -506,7 +506,7 @@ fn put_remote(c: &Config, d: &BackupDest, name: &str, data: &[u8]) -> Result<()>
 fn list_remote(d: &BackupDest) -> Result<Vec<String>> {
     match d.kind.as_str() {
         "sftp" => Ok(sftp(d, &format!("ls -1 {}", q(if d.path.is_empty() { "." } else { &d.path })))?.lines().filter(|l| !l.starts_with("sftp>")).map(|l| l.trim().rsplit('/').next().unwrap_or("").to_string()).collect()),
-        "smb" => Ok(smb(d, "ls")?.lines().filter_map(|l| l.trim_start().split("  ").next().map(|n| n.trim().to_string())).filter(|n| n.starts_with(PREFIX)).collect()),
+        "smb" => Ok(smb(d, &format!("ls {}", sq(&smb_path(d, "*"))))?.lines().filter_map(|l| l.trim_start().split("  ").next().map(|n| n.trim().to_string())).filter(|n| n.starts_with(PREFIX)).collect()),
         "webdav" => {
             let xml = webdav(d, "PROPFIND", "", &[])?;
             Ok(dav_names(&xml))
@@ -519,7 +519,7 @@ fn list_remote(d: &BackupDest) -> Result<Vec<String>> {
 fn delete_remote(d: &BackupDest, name: &str) -> Result<()> {
     match d.kind.as_str() {
         "sftp" => sftp(d, &format!("rm {}", q(&remote(d, name)))).map(drop),
-        "smb" => smb(d, &format!("del {}", q(name))).map(drop),
+        "smb" => smb(d, &format!("del {}", sq(&smb_path(d, name)))).map(drop),
         "webdav" => webdav(d, "DELETE", name, &[]).map(drop),
         "s3" => s3(d, "DELETE", Some(name), &[]).map(drop),
         _ => Ok(()),
@@ -528,6 +528,18 @@ fn delete_remote(d: &BackupDest, name: &str) -> Result<()> {
 
 fn q(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// smbclient argument: quoted; names and folders hold no quotes (validate_backup_dest).
+fn sq(s: &str) -> String {
+    format!("\"{s}\"")
+}
+
+/// A file in the destination's folder, as smbclient takes it ("/" works as the separator).
+fn smb_path(d: &BackupDest, name: &str) -> String {
+    let dir = d.path.replace('\\', "/");
+    let dir = dir.trim_matches('/');
+    if dir.is_empty() { name.to_string() } else { format!("{dir}/{name}") }
 }
 
 fn remote(d: &BackupDest, name: &str) -> String {
@@ -614,11 +626,9 @@ fn smb(d: &BackupDest, cmds: &str) -> Result<String> {
         a.push_str(&format!("domain = {}\n", d.domain));
     }
     crate::write_file(&auth, &a, 0o600)?;
-    let mut all = String::new();
-    if !d.path.is_empty() {
-        all.push_str(&format!("cd {}; ", q(&d.path)));
-    }
-    all.push_str(cmds);
+    // Full paths in every command, no "cd": smbclient goes on after a failed cd, so a missing
+    // folder would put the files at the top of the share.
+    let all = cmds;
     let out = Command::new(SMBCLIENT)
         .arg(format!("//{}/{}", d.host, d.share))
         .arg("-A")
@@ -629,9 +639,11 @@ fn smb(d: &BackupDest, cmds: &str) -> Result<String> {
     let _ = std::fs::remove_file(&auth);
     let out = out.context("running smbclient")?;
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    // smbclient reports some failures only in its output.
-    if !out.status.success() || text.lines().any(|l| l.starts_with("NT_STATUS_")) {
-        let line = text.lines().find(|l| l.contains("NT_STATUS_")).or_else(|| text.lines().rev().find(|l| !l.trim().is_empty())).unwrap_or("smbclient failed");
+    // smbclient reports some failures only in its output, and exits 0 after them. A listing's
+    // file lines are indented, so a file name cannot pass for an error.
+    let err = |l: &&str| l.contains("NT_STATUS_") && !l.starts_with(' ') && !l.contains("NT_STATUS_NO_SUCH_FILE listing");
+    if !out.status.success() || text.lines().any(|l| err(&l)) {
+        let line = text.lines().find(err).or_else(|| text.lines().rev().find(|l| !l.trim().is_empty())).unwrap_or("smbclient failed");
         bail!("{}", line.trim());
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -639,6 +651,8 @@ fn smb(d: &BackupDest, cmds: &str) -> Result<String> {
 
 /// Install smbclient from Debian (for SMB destinations).
 pub fn install_smb() -> Result<()> {
+    // Current package lists (an old list may not hold the package, or name an old version).
+    let _ = Command::new("apt-get").args(["update", "-q"]).status();
     let st = Command::new("apt-get").args(["install", "-y", "-q", "--no-install-recommends", "smbclient"]).env("DEBIAN_FRONTEND", "noninteractive").status()?;
     let _ = Command::new("apt-get").arg("clean").status();
     if !st.success() {
@@ -846,6 +860,16 @@ mod tests {
     }
 
     /// The example in AWS's Signature Version 4 documentation (IAM ListUsers).
+    #[test]
+    fn smb_paths() {
+        let mut d = BackupDest { kind: "smb".into(), ..Default::default() };
+        assert_eq!(smb_path(&d, "a.vsfwbak"), "a.vsfwbak");
+        d.path = "\\backups\\fw\\".into();
+        assert_eq!(smb_path(&d, "a.vsfwbak"), "backups/fw/a.vsfwbak");
+        d.path = "/backups/".into();
+        assert_eq!(smb_path(&d, "*"), "backups/*");
+    }
+
     #[test]
     fn sigv4_documented_example() {
         let auth = sigv4(
