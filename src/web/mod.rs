@@ -12,6 +12,7 @@ mod diag;
 mod traffic;
 mod users;
 mod leases;
+mod upnp;
 mod logs;
 mod ntp;
 mod routing;
@@ -587,6 +588,7 @@ fn router(st: S) -> Router {
         .route("/system/routing/routes/{idx}/{op}", post(routing::route_op))
         .route("/status/routes", get(routing::status_routes))
         .route("/status/leases", get(leases::view))
+        .route("/status/upnp", get(upnp::view))
         .route("/login/code", get(login_code_get).post(login_code_post))
         .route("/system/notifications", get(notify::view).post(notify::save))
         .route("/system/notifications/test", post(notify::test))

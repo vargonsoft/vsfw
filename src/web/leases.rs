@@ -49,7 +49,7 @@ fn in_net(ip: &str, cidr: &str) -> bool {
 }
 
 /// "in 3 h 12 min" / "expired"
-fn remaining(expires: u64, now: u64) -> String {
+pub(crate) fn remaining(expires: u64, now: u64) -> String {
     if expires == 0 {
         return "never".into();
     }

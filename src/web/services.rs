@@ -1067,6 +1067,9 @@ pub async fn upnp(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
                     }
                     div.help { "Clients on the selected interfaces can create mappings for ports 1024-65535." }
                 } }
+                div.form-row { span.label { "Current mappings" } div.field.static-value {
+                    a href="/status/upnp" { (super::upnp::count(st.state_dir())) " (Status › UPnP Mappings)" }
+                } }
                 (select_field("WAN address", "wan_address", &u.wan_address, &[
                     ("public", "Public: map ports only while the WAN address is public"),
                     ("private", "Private allowed: the WAN is behind another router that forwards to it"),
