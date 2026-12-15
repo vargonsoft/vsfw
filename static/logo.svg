@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640" width="640" height="640">
+  <defs>
+    <linearGradient id="shieldBlueLeft" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6298f7"/>
+      <stop offset="55%" stop-color="#5386e4"/>
+      <stop offset="100%" stop-color="#4370c9"/>
+    </linearGradient>
+    <linearGradient id="shieldBlueRight" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4c7ee0"/>
+      <stop offset="55%" stop-color="#3e6bc4"/>
+      <stop offset="100%" stop-color="#3158a8"/>
+    </linearGradient>
+    <linearGradient id="jackFrame" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#3d4956"/>
+      <stop offset="100%" stop-color="#28313b"/>
+    </linearGradient>
+    <filter id="glowGreen" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="4.5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="glowOrange" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="4.5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- 1. Outer Cornflower-Blue Shield (Left & Right Faceted Halves) -->
+  <path d="M 320 20 C 254 72 156 105 68 120 C 54 275 95 480 320 620 Z" fill="url(#shieldBlueLeft)"/>
+  <path d="M 320 20 C 386 72 484 105 572 120 C 586 275 545 480 320 620 Z" fill="url(#shieldBlueRight)"/>
+  <path d="M 320 20 C 254 72 156 105 68 120 C 54 275 95 480 320 620 C 545 480 586 275 572 120 C 484 105 386 72 320 20 Z"
+        fill="none" stroke="#365fb2" stroke-width="2.5" stroke-linejoin="round"/>
+
+  <!-- 2. Dark Navy-Charcoal Outer Rim -->
+  <path d="M 320 44 C 258 93 166 124 85 138 C 72 282 111 471 320 598 C 529 471 568 282 555 138 C 474 124 382 93 320 44 Z"
+        fill="#172028"/>
+
+  <!-- 3. Coral-Red Inner Accent Border -->
+  <path d="M 320 60 C 261 107 174 136 98 150 C 86 286 123 462 320 582 C 517 462 554 286 542 150 C 466 136 379 107 320 60 Z"
+        fill="none" stroke="#e25a3b" stroke-width="6.5" stroke-linejoin="round"/>
+
+  <!-- 4. Dark Slate Interior Plate (Subtle Two-Tone Vertical Split) -->
+  <path d="M 320 71 C 264 115 182 143 109 156 C 98 285 133 452 320 568 Z" fill="#2c353f"/>
+  <path d="M 320 71 C 376 115 458 143 531 156 C 542 285 507 452 320 568 Z" fill="#1b2229"/>
+
+  <!-- 5. RJ45 Jack Outer Dark Bezel -->
+  <rect x="188" y="210" width="264" height="220" rx="22" fill="#12181f" stroke="#0d1117" stroke-width="3"/>
+  <!-- RJ45 Jack Metallic Slate Body -->
+  <rect x="196" y="218" width="248" height="204" rx="16" fill="url(#jackFrame)" stroke="#4c5968" stroke-width="2.5"/>
+
+  <!-- 6. Top-Left Green Status LED -->
+  <rect x="212" y="229" width="48" height="30" rx="6" fill="#161d24" stroke="#2f3a46" stroke-width="2"/>
+  <rect x="219" y="235" width="34" height="18" rx="3.5" fill="#28c76f" filter="url(#glowGreen)"/>
+  <rect x="223" y="238" width="26" height="5" rx="2" fill="#9ef7c1" opacity="0.85"/>
+
+  <!-- 7. Top-Right Orange Status LED -->
+  <rect x="380" y="229" width="48" height="30" rx="6" fill="#161d24" stroke="#2f3a46" stroke-width="2"/>
+  <rect x="387" y="235" width="34" height="18" rx="3.5" fill="#f58216" filter="url(#glowOrange)"/>
+  <rect x="391" y="238" width="26" height="5" rx="2" fill="#ffd28a" opacity="0.85"/>
+
+  <!-- 8. RJ45 Port Cavity (Stepped Top Clip Notch + Side Tabs) -->
+  <path d="M 284 233 L 356 233 L 356 254 L 376 254 L 376 277 L 422 277 L 422 315 L 413 315 L 413 348 L 422 348 L 422 396 L 218 396 L 218 348 L 227 348 L 227 315 L 218 315 L 218 277 L 264 277 L 264 254 L 284 254 Z"
+        fill="#11171e" stroke="#4d5a69" stroke-width="2.5" stroke-linejoin="round"/>
+
+  <!-- Bottom Chamfered Floor inside Port Cavity -->
+  <path d="M 220 394 L 238 378 L 402 378 L 420 394 Z" fill="#232b34"/>
+
+  <!-- 9. Eight Cornflower-Blue Contact Pins -->
+  <g fill="#5b8ef2">
+    <rect x="256" y="346" width="8" height="44" rx="2"/>
+    <rect x="273" y="346" width="8" height="44" rx="2"/>
+    <rect x="290" y="346" width="8" height="44" rx="2"/>
+    <rect x="307" y="346" width="8" height="44" rx="2"/>
+    <rect x="324" y="346" width="8" height="44" rx="2"/>
+    <rect x="341" y="346" width="8" height="44" rx="2"/>
+    <rect x="358" y="346" width="8" height="44" rx="2"/>
+    <rect x="375" y="346" width="8" height="44" rx="2"/>
+  </g>
+</svg>

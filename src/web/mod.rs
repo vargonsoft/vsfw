@@ -485,7 +485,7 @@ async fn auth(State(st): State<S>, mut req: Request, next: Next) -> Response {
         return (StatusCode::FORBIDDEN, "Cross-site request rejected.").into_response();
     }
     let path = req.uri().path();
-    if path.starts_with("/static/") || path == "/login" || path == "/login/code" {
+    if path.starts_with("/static/") || path == "/favicon.ico" || path == "/login" || path == "/login/code" {
         return next.run(req).await;
     }
     let ttl = session_ttl(&st).await;
@@ -639,6 +639,19 @@ async fn static_css() -> Response {
     ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], include_str!("../../static/style.css")).into_response()
 }
 
+async fn static_logo() -> Response {
+    ([(header::CONTENT_TYPE, "image/svg+xml"), (header::CACHE_CONTROL, "max-age=86400")], include_str!("../../static/logo.svg")).into_response()
+}
+
+async fn static_logo_180() -> Response {
+    ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "max-age=86400")], include_bytes!("../../static/logo-180.png").as_slice()).into_response()
+}
+
+/// Also served as /favicon.ico, which browsers ask for on their own (PNG content is accepted there).
+async fn static_favicon() -> Response {
+    ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "max-age=86400")], include_bytes!("../../static/favicon-48.png").as_slice()).into_response()
+}
+
 async fn static_js() -> Response {
     ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../../static/app.js")).into_response()
 }
@@ -649,6 +662,10 @@ fn router(st: S) -> Router {
         .route("/logout", post(logout))
         .route("/static/style.css", get(static_css))
         .route("/static/app.js", get(static_js))
+        .route("/static/logo.svg", get(static_logo))
+        .route("/static/logo-180.png", get(static_logo_180))
+        .route("/static/favicon-48.png", get(static_favicon))
+        .route("/favicon.ico", get(static_favicon))
         .route("/", get(pages::dashboard))
         .route("/system/general", get(pages::general).post(pages::general_save))
         .route("/system/logging", get(pages::logging).post(pages::logging_save))

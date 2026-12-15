@@ -75,11 +75,13 @@ pub fn page(ctx: &Ctx, crumbs: &[&str], body: Markup) -> Markup {
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (ctx.hostname) " - " (title) }
                 link rel="stylesheet" href="/static/style.css";
+                (icons())
                 script src="/static/app.js" defer {}
             }
             body {
                 nav.topbar {
-                    a.brand href="/" {
+                    a.brand href="/" aria-label="vsfw: dashboard" {
+                        img.brand-logo src="/static/logo.svg" alt="" width="30" height="30";
                         span.brand-mark { "vs" }
                         span.brand-name { "fw" }
                     }
@@ -160,10 +162,11 @@ pub fn code_page(error: Option<&str>) -> Markup {
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { "Two-factor code - vsfw" }
                 link rel="stylesheet" href="/static/style.css";
+                (icons())
             }
             body.login-body {
                 div.login-box {
-                    div.login-brand { span.brand-mark { "vs" } span.brand-name { "fw" } }
+                    (login_brand())
                     @if let Some(e) = error { div.alert.alert-danger { (e) } }
                     form method="post" action="/login/code" {
                         label for="c" { "Code from the authenticator app" }
@@ -186,10 +189,11 @@ pub fn login_page(error: Option<&str>, no_users: bool) -> Markup {
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { "Log in - vsfw" }
                 link rel="stylesheet" href="/static/style.css";
+                (icons())
             }
             body.login-body {
                 div.login-box {
-                    div.login-brand { span.brand-mark { "vs" } span.brand-name { "fw" } }
+                    (login_brand())
                     @if no_users {
                         div.alert.alert-warning {
                             "No users are configured. To create one, run the following command on the firewall: "
@@ -222,10 +226,11 @@ pub fn restart_page() -> Markup {
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { "Restarting - vsfw" }
                 link rel="stylesheet" href="/static/style.css";
+                (icons())
             }
             body.login-body {
                 div.login-box.restart-box {
-                    div.login-brand { span.brand-mark { "vs" } span.brand-name { "fw" } }
+                    (login_brand())
                     h2 { "Restarting" }
                     p #restart-state { "The firewall is shutting down." }
                     p.restart-timer { "Waiting " span #restart-secs { "0:00" } }
@@ -604,5 +609,24 @@ mod restart_tests {
         }
         // The probe and the timer are inline: /static/app.js is gone while the firewall is down.
         assert!(h.contains("/login?probe=") && !h.contains("app.js"));
+    }
+}
+
+/// Favicon and home-screen icon links, for every page's head.
+fn icons() -> Markup {
+    html! {
+        link rel="icon" type="image/svg+xml" href="/static/logo.svg";
+        link rel="icon" type="image/png" sizes="48x48" href="/static/favicon-48.png";
+        link rel="apple-touch-icon" href="/static/logo-180.png";
+    }
+}
+
+/// The logo above the wordmark, on the login, code and restart pages.
+fn login_brand() -> Markup {
+    html! {
+        div.login-brand {
+            img.login-logo src="/static/logo.svg" alt="" width="96" height="96";
+            div { span.brand-mark { "vs" } span.brand-name { "fw" } }
+        }
     }
 }
