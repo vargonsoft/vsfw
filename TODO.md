@@ -11,10 +11,10 @@ run against a real ISP.
   release through that repository is tested. Still to do: a public place to
   publish the repository, and the signing key's custody.
 - **Disk image leftovers** (`packaging/image`). Built and boot-tested in
-  QEMU only (UEFI, virtio). Still to do:
-  - a kernel update through apt on a running image (kernel-install writing
-    the new entry to the ESP) is untested;
-  - legacy BIOS boot (only UEFI now), and testing on real hardware and Proxmox;
+  QEMU, and running on the owner's Proxmox VM (UEFI), where a kernel update
+  through apt (kernel-install writing the new entry to the ESP) worked on
+  2026-12-14. Still to do:
+  - legacy BIOS boot (only UEFI now), and testing on real hardware;
   - optional appliance-style updates (A/B root partitions, no apt).
 - **Dynamic DNS (built in).** Only Namecheap has run against the real
   service; the other 45 are built from their documented APIs and tested
@@ -23,7 +23,9 @@ run against a real ISP.
   pfSense: services that have shut down (Google Domains, Yandex, DHS, DyNS,
   GratisDNS) and those pfSense drives through their web login (Hover,
   one.com).
-- **IPv6 against a real ISP (built, tested locally).** WAN DHCPv6 with
+- **IPv6 against a real ISP.** Running on the owner's router since
+  2026-12-14 (DHCPv6 prefix delegation, LAN SLAAC and DHCPv6) with no
+  known problems; renumbering has not happened there yet. WAN DHCPv6 with
   prefix delegation, WAN router advertisements, LAN router advertisements
   (all modes, priority, interval, router lifetime, RDNSS and DNSSL) and
   renumbering are tested on an isolated network only. When the delegated
