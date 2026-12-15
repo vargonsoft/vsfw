@@ -396,7 +396,7 @@ document.addEventListener("submit", (e) => {
   const f = e.target;
   if (e.defaultPrevented || !f.dataset.busy) return;
   // Diagnostics with data-stream: post with fetch and show the output as it arrives.
-  const out = f.dataset.stream && document.querySelector("pre[data-stream-out]");
+  const out = f.dataset.stream && document.querySelector("[data-stream-out]");
   if (out) {
     e.preventDefault();
     runStream(f, out);
@@ -406,25 +406,74 @@ document.addEventListener("submit", (e) => {
 // Back/forward cache: a page left while busy comes back usable.
 window.addEventListener("pageshow", () => document.querySelectorAll("form[data-busy]").forEach((f) => setBusy(f, false)));
 
+// <pre data-stream-out>: the output text as it comes.
+// <tbody data-stream-out="trace">: one JSON line per traceroute hop, in any order.
 const runStream = async (f, out) => {
+  const trace = out.dataset.streamOut === "trace";
   const panel = out.closest(".panel");
+  const err = document.querySelector("[data-stream-err]");
+  const fail = (msg) => {
+    if (err && trace) {
+      err.textContent = msg;
+      err.hidden = false;
+      out.replaceChildren();
+      if (panel) panel.hidden = true;
+    }
+    else out.textContent += (out.textContent ? "\n" : "") + msg;
+  };
   out.textContent = "";
-  if (panel) panel.hidden = false;
+  if (err) err.hidden = true;
+  if (panel) panel.hidden = trace; // a route table appears with its first hop
+  let rest = "";
+  const take = (text) => {
+    if (!trace) { out.textContent += text; return; }
+    rest += text;
+    const lines = rest.split("\n");
+    rest = lines.pop();
+    for (const l of lines) if (l.trim()) traceHop(out, JSON.parse(l), fail);
+  };
   try {
     const r = await fetch(f.dataset.stream, { method: "POST", body: new URLSearchParams(new FormData(f)) });
     if (sessionEnded(r)) return;
-    if (!r.body) { out.textContent = await r.text(); return; }
+    if (!r.ok) { fail((await r.text()) || "The request failed."); return; }
     const reader = r.body.getReader();
     const dec = new TextDecoder();
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      out.textContent += dec.decode(value, { stream: true });
+      take(dec.decode(value, { stream: true }));
     }
-    out.textContent += dec.decode();
-  } catch (err) {
-    out.textContent += (out.textContent ? "\n" : "") + "The connection to the firewall was lost.";
+    take(dec.decode() + "\n");
+    // Rows still waiting got no line: they were past the destination.
+    if (trace) out.querySelectorAll("tr[data-waiting]").forEach((tr) => tr.remove());
+  } catch (e) {
+    fail("The connection to the firewall was lost.");
   } finally {
     setBusy(f, false);
   }
+};
+
+// One traceroute hop: rows up to it exist (earlier ones "waiting…" until their answer);
+// the destination's row is the last.
+const traceHop = (tbody, h, fail) => {
+  if (h.error) { fail(h.error); return; }
+  tbody.closest(".panel").hidden = false;
+  const cell = (cls, ...kids) => { const td = document.createElement("td"); if (cls) td.className = cls; td.append(...kids); return td; };
+  const muted = (t) => { const s = document.createElement("span"); s.className = "muted"; s.textContent = t; return s; };
+  while (tbody.rows.length < h.hop) {
+    const tr = tbody.insertRow();
+    tr.dataset.waiting = "";
+    tr.append(cell("", String(tbody.rows.length)), cell("mono", muted("waiting…")), cell("small"));
+  }
+  const tr = tbody.rows[h.hop - 1];
+  delete tr.dataset.waiting;
+  const addr = h.address === null ? [muted("no answer")] : [h.address];
+  if (h.destination) {
+    const b = document.createElement("span");
+    b.className = "badge badge-ok";
+    b.textContent = "destination";
+    addr.push(" ", b);
+    while (tbody.rows.length > h.hop) tbody.deleteRow(-1);
+  }
+  tr.replaceChildren(cell("", String(h.hop)), cell("mono", ...addr), cell("small", h.time));
 };

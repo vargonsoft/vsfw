@@ -360,9 +360,14 @@ fn stream(cmd: &'static str, args: Vec<String>, secs: u64) -> Response {
         }
         let _ = child.kill().await;
     });
+    stream_body(rx, "text/plain; charset=utf-8")
+}
+
+/// A response whose body is what arrives on `rx`, sent as it comes.
+fn stream_body(rx: tokio::sync::mpsc::Receiver<axum::body::Bytes>, content_type: &'static str) -> Response {
     (
         [
-            (axum::http::header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (axum::http::header::CONTENT_TYPE, content_type),
             (axum::http::header::CACHE_CONTROL, "no-store"),
             (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
@@ -395,62 +400,89 @@ fn hop(out: &str) -> Option<(String, bool)> {
     None
 }
 
+/// One traceroute probe: `ping -t <ttl> -c 1`. Returns the hop (address, reached the target),
+/// the round-trip time (only the destination's reply has one) and ping's output.
+fn probe(ttl: u8, host: &str, fam: &str, src: &str) -> (Option<(String, bool)>, String, String) {
+    let t = ttl.to_string();
+    let mut a = vec!["-n", "-c", "1", "-W", "3", "-t", t.as_str()];
+    if fam == "4" || fam == "6" {
+        a.push(if fam == "4" { "-4" } else { "-6" });
+    }
+    if crate::diag::valid_device(src) {
+        a.extend(["-I", src]);
+    }
+    a.push(host);
+    let o = run("ping", &a, 6);
+    let ms = o.split("time=").nth(1).and_then(|t| t.split_whitespace().next()).map(|t| format!("{t} ms")).unwrap_or_default();
+    (hop(&o), ms, o)
+}
+
+/// A probe failed before sending (a bad name, no route): ping's message. Every probe fails
+/// the same way, so the first to finish reports it.
+fn probe_error(h: &Option<(String, bool)>, o: &str) -> Option<String> {
+    (h.is_none() && !o.contains("PING")).then(|| o.trim().to_string())
+}
+
+/// Traceroute's form: (host, family, source, maximum hops), or an error message.
+fn trace_args(f: &F) -> std::result::Result<(String, String, String, u8), String> {
+    let host = fget(f, "host");
+    if !valid_host(&host) {
+        return Err("Invalid host.".into());
+    }
+    Ok((host, fget(f, "family"), fget(f, "source"), fget(f, "max").parse::<u8>().unwrap_or(20).clamp(1, 40)))
+}
+
+/// One probe per hop limit, all at once: each router on the way answers "time to live
+/// exceeded"; the target answers the echo. Results come in the order they arrive.
+fn trace_probes(host: String, fam: String, src: String, max: u8) -> tokio::task::JoinSet<(u8, Option<(String, bool)>, String, String)> {
+    let mut set = tokio::task::JoinSet::new();
+    for ttl in 1..=max {
+        let (host, fam, src) = (host.clone(), fam.clone(), src.clone());
+        set.spawn_blocking(move || {
+            let (h, ms, o) = probe(ttl, &host, &fam, &src);
+            (ttl, h, ms, o)
+        });
+    }
+    set
+}
+
 pub async fn traceroute(State(st): State<S>, Extension(s): Extension<Sess>, Form(f): Form<F>) -> Response {
     let ctx = st.ctx(&s).await;
     let c = st.config().await;
     let max = fget(&f, "max").parse::<u8>().unwrap_or(20).clamp(1, 40);
-    let host = fget(&f, "host");
     let mut rows: Vec<(u8, Option<(String, bool)>, String)> = vec![];
     let mut err = String::new();
     if !f.is_empty() {
-        if !valid_host(&host) {
-            err = "Invalid host.".into();
-        } else {
-            // One ping per hop limit, all at once: each router on the way answers
-            // "time to live exceeded"; the target answers the echo.
-            let (fam, src) = (fget(&f, "family"), fget(&f, "source"));
-            let mut tasks = vec![];
-            for ttl in 1..=max {
-                let (host, fam, src) = (host.clone(), fam.clone(), src.clone());
-                tasks.push(tokio::task::spawn_blocking(move || {
-                    let t = ttl.to_string();
-                    let mut a = vec!["-n", "-c", "1", "-W", "3", "-t", t.as_str()];
-                    if fam == "4" || fam == "6" {
-                        a.push(if fam == "4" { "-4" } else { "-6" });
-                    }
-                    if crate::diag::valid_device(&src) {
-                        a.extend(["-I", src.as_str()]);
-                    }
-                    a.push(host.as_str());
-                    let o = run("ping", &a, 6);
-                    // ping reports a round-trip time only for the destination's reply.
-                    let ms = o.split("time=").nth(1).and_then(|t| t.split_whitespace().next()).map(|t| format!("{t} ms")).unwrap_or_default();
-                    (ttl, hop(&o), ms, o)
-                }));
-            }
-            for t in tasks {
-                if let Ok((ttl, h, ms, o)) = t.await {
-                    if ttl == 1 && h.is_none() && !o.contains("PING") {
-                        err = o.trim().to_string();
-                    }
-                    let done = h.as_ref().is_some_and(|x| x.1);
-                    rows.push((ttl, h, ms));
-                    if done {
+        match trace_args(&f) {
+            Err(e) => err = e,
+            Ok((host, fam, src, max)) => {
+                let mut set = trace_probes(host, fam, src, max);
+                while let Some(Ok((ttl, h, ms, o))) = set.join_next().await {
+                    if let Some(e) = probe_error(&h, &o) {
+                        err = e;
+                        rows.clear();
                         break;
                     }
+                    rows.push((ttl, h, ms));
+                }
+                rows.sort_by_key(|r| r.0);
+                if let Some(d) = rows.iter().position(|r| r.1.as_ref().is_some_and(|x| x.1)) {
+                    rows.truncate(d + 1);
                 }
             }
         }
     }
     let extra = number_field("Maximum hops", "max", max, "1 to 40.");
     let body = html! {
-        (tool_form(&c, &f, "/diagnostics/traceroute", None, extra))
-        @if !err.is_empty() { div.alert.alert-danger { (err) } }
-        @if !rows.is_empty() {
-            (panel_flush("Route", html! {
+        (tool_form(&c, &f, "/diagnostics/traceroute", Some("/diagnostics/traceroute/stream"), extra))
+        div.alert.alert-danger data-stream-err hidden[err.is_empty()] { (err) }
+        // Filled hop by hop while the probes run (static/app.js); without scripts the form posts as usual.
+        section.panel hidden[rows.is_empty()] {
+            div.panel-heading { h2 { "Route" } }
+            div.panel-body.flush {
                 table.table {
                     thead { tr { th { "Hop" } th { "Address" } th { "Time" } } }
-                    tbody {
+                    tbody data-stream-out="trace" {
                         @for (ttl, h, ms) in &rows {
                             tr {
                                 td { (ttl) }
@@ -460,11 +492,46 @@ pub async fn traceroute(State(st): State<S>, Extension(s): Extension<Sess>, Form
                         }
                     }
                 }
-            }))
-            p.help { "Each hop is found with an echo request limited to that many hops. Routers on the way report only their address; the destination's reply carries the round-trip time." }
+            }
         }
+        p.help { "Each hop is found with an echo request limited to that many hops. Routers on the way report only their address; the destination's reply carries the round-trip time." }
     };
     html(page(&ctx, &["Diagnostics", "Traceroute"], body))
+}
+
+/// Traceroute as it happens: one JSON line per hop, in the order the answers come:
+/// {"hop":3,"address":"10.0.0.1","destination":false,"time":""} (address null: no answer),
+/// or {"error":"..."}. Hops past the destination are not sent.
+pub async fn traceroute_stream(Form(f): Form<F>) -> Response {
+    let (host, fam, src, max) = match trace_args(&f) {
+        Ok(a) => a,
+        Err(e) => return (axum::http::StatusCode::BAD_REQUEST, e).into_response(),
+    };
+    let (tx, rx) = tokio::sync::mpsc::channel::<axum::body::Bytes>(64);
+    tokio::spawn(async move {
+        let mut set = trace_probes(host, fam, src, max);
+        let mut dest: Option<u8> = None;
+        let line = |v: serde_json::Value| axum::body::Bytes::from(format!("{v}\n"));
+        // Every probe ends within about 6 s (ping -W 3, killed at 6 s).
+        while let Some(Ok((ttl, h, ms, o))) = set.join_next().await {
+            if let Some(e) = probe_error(&h, &o) {
+                let _ = tx.send(line(serde_json::json!({ "error": e }))).await;
+                return;
+            }
+            // The lowest hop that reaches the target is the destination; the page drops rows past it.
+            if h.as_ref().is_some_and(|x| x.1) && dest.is_none_or(|d| ttl < d) {
+                dest = Some(ttl);
+            }
+            if dest.is_some_and(|d| ttl > d) {
+                continue;
+            }
+            let v = serde_json::json!({ "hop": ttl, "address": h.as_ref().map(|x| &x.0), "destination": h.as_ref().is_some_and(|x| x.1), "time": ms });
+            if tx.send(line(v)).await.is_err() {
+                return; // the browser went away
+            }
+        }
+    });
+    stream_body(rx, "application/x-ndjson")
 }
 
 // ---------- Diagnostics > DNS Lookup ----------
