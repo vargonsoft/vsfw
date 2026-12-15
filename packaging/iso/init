@@ -1,0 +1,124 @@
+#!/bin/busybox sh
+# vsfw installer: /init of the installer ISO's initramfs (packaging/iso/build-iso.sh).
+# Finds the installation media, asks for a disk, writes the disk image that matches the
+# firmware (uefi or bios), reads it back to check it, then restarts or powers off.
+/bin/busybox --install -s /bin
+export PATH=/bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev 2>/dev/null
+exec </dev/console >/dev/console 2>&1
+dmesg -n 1
+set -o pipefail
+
+VERSION=$(cat /etc/vsfw-version)
+
+halt_menu() {
+    while true; do
+        printf '\nEnter: restart.  off: power off.  shell: a shell (exit returns here).\n> '
+        read -r a
+        case "$a" in
+            off) sync; poweroff -f ;;
+            shell) sh ;;
+            *) sync; reboot -f ;;
+        esac
+    done
+}
+fail() {
+    printf '\nError: %s\n' "$*"
+    halt_menu
+}
+
+echo
+echo "vsfw $VERSION installer"
+echo "Loading drivers..."
+while read -r m; do insmod "/lib/modules/$m" 2>/dev/null; done < /lib/modules/load
+
+# The installation media: an ISO 9660 file system holding this version's images.
+# USB and CD drives can take several seconds to appear.
+MEDIA=
+i=0
+while [ -z "$MEDIA" ] && [ $i -lt 30 ]; do
+    for d in /sys/block/*; do
+        d=${d##*/}
+        case "$d" in loop*|ram*|zram*) continue ;; esac
+        mount -t iso9660 -o ro "/dev/$d" /media 2>/dev/null || continue
+        if [ "$(cat /media/vsfw/version 2>/dev/null)" = "$VERSION" ]; then
+            MEDIA=$d
+            break
+        fi
+        umount /media
+    done
+    [ -n "$MEDIA" ] || { sleep 1; i=$((i + 1)); }
+done
+[ -n "$MEDIA" ] || fail "the installation media was not found (no CD or USB drive with vsfw $VERSION)."
+
+if [ -d /sys/firmware/efi ]; then FW=uefi; else FW=bios; fi
+set -- $(grep "^$FW " /media/vsfw/images)
+NAME=$2
+IMAGE=/media/vsfw/$NAME
+SIZE=$3
+SUM=$4
+[ -f "$IMAGE" ] || fail "$IMAGE is missing from the installation media."
+echo "Firmware: $FW. Image: $NAME."
+
+gb() { awk -v b="$1" 'BEGIN { printf "%.1f GB", b / 1000000000 }'; }
+
+# Disks that can take the image: not the media, not CD drives, large enough.
+pick_disk() {
+    N=0
+    LIST=
+    echo
+    echo "Disks:"
+    for d in /sys/block/*; do
+        d=${d##*/}
+        case "$d" in loop*|ram*|zram*|sr*|dm-*|md*|nbd*|fd*) continue ;; esac
+        [ "$d" = "$MEDIA" ] && continue
+        bytes=$(( $(cat "/sys/block/$d/size") * 512 ))
+        [ "$bytes" -ge "$SIZE" ] || continue
+        model=$(cat "/sys/block/$d/device/model" 2>/dev/null | sed 's/ *$//')
+        parts=$(ls "/sys/block/$d" | grep "^$d" | tr '\n' ' ')
+        N=$((N + 1))
+        LIST="$LIST $d"
+        printf '  %d) %-10s %10s  %s%s\n' $N "$d" "$(gb $bytes)" "${model:-unknown model}" \
+            "${parts:+  (has partitions: ${parts% })}"
+    done
+    [ $N -gt 0 ] || fail "no disk of at least $(gb $SIZE) was found."
+    while true; do
+        printf '\nInstall vsfw on which disk? [1-%d, q to quit]: ' $N
+        read -r a
+        [ "$a" = q ] && halt_menu
+        case "$a" in ''|*[!0-9]*) continue ;; esac
+        [ "$a" -ge 1 ] && [ "$a" -le $N ] || continue
+        set -- $LIST
+        shift $((a - 1))
+        DISK=$1
+        return
+    done
+}
+
+while true; do
+    pick_disk
+    bytes=$(( $(cat "/sys/block/$DISK/size") * 512 ))
+    printf '\nEverything on /dev/%s (%s) will be erased.\nType yes to continue, anything else to choose again: ' "$DISK" "$(gb $bytes)"
+    read -r a
+    [ "$a" = yes ] && break
+done
+
+echo
+echo "Writing $NAME to /dev/$DISK..."
+zstd -dc --progress "$IMAGE" | dd of="/dev/$DISK" bs=4M conv=fsync 2>/dev/null ||
+    fail "writing to /dev/$DISK failed."
+sync
+echo "Checking what was written..."
+got=$(head -c "$SIZE" "/dev/$DISK" | sha256sum | cut -d' ' -f1)
+[ "$got" = "$SUM" ] || fail "the disk does not match the image (checksum $got, expected $SUM)."
+blockdev --rereadpt "/dev/$DISK" 2>/dev/null
+echo "Verified."
+echo
+echo "vsfw $VERSION is installed on /dev/$DISK."
+echo "Remove the installation media, or make /dev/$DISK the first boot device."
+echo "At first boot the root partition grows to fill the disk, and the console"
+echo "menu opens: assign the network ports, set the admin password, apply."
+umount /media 2>/dev/null
+halt_menu

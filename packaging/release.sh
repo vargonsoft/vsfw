@@ -4,7 +4,8 @@
 #
 # Output:
 #   target/release/<version>/  vsfw_<version>_<arch>.deb, with --image also the disk
-#                              images vsfw-<version>-x86_64-{uefi,bios}.qcow2 and .raw.zst;
+#                              images vsfw-<version>-x86_64-{uefi,bios}.qcow2 and .raw.zst
+#                              and the installer ISO vsfw-<version>-x86_64.iso;
 #                              SHA256SUMS (and SHA256SUMS.asc with --sign)
 #   DIR (default target/apt)   an apt repository; publish it as is with any web server.
 #                              Each release's package is added to pool/, so the
@@ -22,7 +23,8 @@
 # Without --sign the repository is unsigned, and apt accepts it only with
 # "Trusted: yes" in the .sources file: for testing only.
 #
-# The image needs root (sudo is used) and the tools listed in packaging/image/build-image.sh;
+# The images need root (sudo is used) and the tools listed in packaging/image/build-image.sh
+# and packaging/iso/build-iso.sh;
 # the repository needs apt-ftparchive (apt-utils).
 set -eu
 cd "$(dirname "$0")/.."
@@ -60,6 +62,8 @@ if [ $IMAGE = 1 ]; then
         cp "target/image/$img.qcow2" "$OUT/"
         zstd -q -T0 -19 -f "target/image/$img.raw" -o "$OUT/$img.raw.zst"
     done
+    # The installer ISO holds both .raw.zst images (packaging/iso).
+    sudo sh packaging/iso/build-iso.sh "$OUT" >/dev/null
 fi
 (cd "$OUT" && sha256sum -- * > SHA256SUMS)
 if [ -n "$KEY" ]; then

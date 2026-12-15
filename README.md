@@ -120,6 +120,7 @@ Download a release from the
 
 | File | Use |
 |---|---|
+| `vsfw-<version>-x86_64.iso` | The installer: boot it from a CD, a USB drive or a VM's CD drive, and it installs vsfw on a disk |
 | `vsfw-<version>-x86_64-bios.qcow2` | Virtual machines with legacy BIOS (SeaBIOS); the one to use on Proxmox |
 | `vsfw-<version>-x86_64-uefi.qcow2` | Virtual machines with UEFI firmware (OVMF) |
 | `vsfw-<version>-x86_64-uefi.raw.zst` | A disk or USB drive, for a PC that boots with UEFI |
@@ -127,9 +128,11 @@ Download a release from the
 | `vsfw_<version>_amd64.deb` | An existing Debian 13 system |
 | `SHA256SUMS` | Checksums of the files above |
 
-On Proxmox, use the BIOS image (see below). On a PC, pick UEFI unless the
-machine only has legacy BIOS. The images are a minimal
-Debian 13 with vsfw preinstalled.
+The installer ISO is the simplest way in, on a PC or in a virtual machine.
+The disk images are the same systems, ready to import or write directly:
+on Proxmox, use the BIOS image (see below); on a PC, pick UEFI unless the
+machine only has legacy BIOS. Every image is a minimal Debian 13 with vsfw
+preinstalled.
 
 ```sh
 V=2026.12.15.101          # the release to install
@@ -137,6 +140,27 @@ U=https://github.com/vargonsoft/vsfw/releases/download/v$V
 curl -LO $U/vsfw-$V-x86_64-bios.qcow2 -LO $U/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
 ```
+
+### The installer ISO
+
+The ISO boots from a CD, a USB drive or a virtual machine's CD drive, with
+legacy BIOS or UEFI. It holds both disk images, and writes the one that
+matches the firmware it booted with:
+1. Choose **Install vsfw** in the boot menu, or the serial console entry to
+   install over a serial port (115200 baud).
+2. Pick the target disk. The list shows each disk's size, model and any
+   existing partitions, and leaves out the installation media.
+3. Type `yes` to erase that disk. The installer writes the image, reads it
+   back and checks it against the image's checksum.
+4. Remove the ISO, or make the disk the first boot device, and restart.
+
+The target disk needs at least 512 MB. The installer runs in 256 MB of RAM.
+
+For a USB drive, write the ISO itself to the drive, the same way as the
+raw images below: `sudo dd if=vsfw-$V-x86_64.iso of=/dev/sdX bs=4M
+conv=fsync status=progress`, or balenaEtcher or Rufus (DD mode). Then pick
+the USB drive in the PC's boot menu: with legacy BIOS, a PC boots only the
+first hard disk unless told otherwise, and a USB drive counts as one.
 
 ### Proxmox VE
 
@@ -163,6 +187,21 @@ qm start 100
 
 Then open the VM's console in the Proxmox web interface, or the serial
 console with `qm terminal 100` (Ctrl-O to leave).
+
+**With the installer ISO instead:** upload `vsfw-$V-x86_64.iso` to an ISO
+storage (here `local`), then create the VM with an empty 1 GB disk and the
+ISO in its CD drive:
+
+```sh
+qm create 100 --name vsfw --ostype l26 --machine q35 --cpu host --cores 1 --memory 256 \
+  --scsihw virtio-scsi-single --scsi0 local-lvm:1 --ide2 local:iso/vsfw-$V-x86_64.iso,media=cdrom \
+  --boot 'order=scsi0;ide2' --net0 virtio,bridge=vmbr0 --net1 virtio,bridge=vmbr1 \
+  --serial0 socket --onboot 1
+qm start 100
+```
+
+The empty disk is first in the boot order, so the VM starts from the ISO
+until vsfw is installed, and from the disk after that.
 
 Notes:
 - **Memory:** 256 MB is enough. Measured in a 256 MB SeaBIOS VM after
@@ -304,13 +343,27 @@ python3 -I packaging/image/smoke-test.py target/image/vsfw-<version>-x86_64-uefi
 python3 -I packaging/image/smoke-test.py --bios target/image/vsfw-<version>-x86_64-bios.qcow2
 ```
 
+### The installer ISO
+
+```sh
+sudo sh packaging/iso/build-iso.sh target/release/<version>   # needs the two .raw.zst images there
+python3 -I packaging/iso/install-test.py target/release/<version>/vsfw-<version>-x86_64.iso
+python3 -I packaging/iso/install-test.py --bios target/release/<version>/vsfw-<version>-x86_64.iso
+```
+
+The installer is a small initramfs: busybox, zstd, the disk, USB and CD
+drivers of the build machine's Debian kernel, and `packaging/iso/init`.
+`grub-mkrescue` makes the ISO bootable under BIOS and UEFI. The install test
+boots the ISO in QEMU with a blank disk, installs through the serial menu,
+then runs the image smoke test on the installed disk.
+
 ### Releases and an apt repository
 
 ```sh
 sh packaging/release.sh --image --sign <gpg key>
 ```
 
-This builds the package, the disk images, `SHA256SUMS` and a signed apt
+This builds the package, the disk images, the installer ISO, `SHA256SUMS` and a signed apt
 repository in `target/apt`. Publish that directory with any web server, and
 firewalls can then install and upgrade vsfw with apt. The `.sources` stanza
 is in the script's header.
