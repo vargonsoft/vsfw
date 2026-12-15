@@ -7,6 +7,7 @@ description = "pfSense-style web UI and config manager for a Debian firewall"
 [dependencies]
 anyhow = "1.0.105"
 axum = { version = "0.8.9", features = ["multipart"] }
+futures-core = "0.3"
 axum-server = { version = "0.9.2", features = ["tls-rustls-no-provider"] }
 base64 = "0.23.1"
 bcrypt = "0.19.3"

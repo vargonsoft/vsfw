@@ -246,9 +246,9 @@ fn run(cmd: &str, args: &[&str], secs: u64) -> String {
     child.wait_with_output().map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))).unwrap_or_default()
 }
 
-fn tool_form(c: &Config, f: &F, action: &str, extra: Markup) -> Markup {
+fn tool_form(c: &Config, f: &F, action: &str, stream: Option<&str>, extra: Markup) -> Markup {
     html! {
-        form method="post" action=(action) {
+        form method="post" action=(action) data-busy="Running…" data-stream=[stream] {
             (panel("Settings", html! {
                 (text_field("Host", "host", &fget(f, "host"), "Host name or IP address."))
                 (select_field("IP version", "family", &fget(f, "family"), &fam_opts(), ""))
@@ -264,36 +264,118 @@ fn output(title: &str, text: &str) -> Markup {
     html! { @if !text.is_empty() { (panel_flush(title, html! { pre.code { (text) } })) } }
 }
 
+/// ping's arguments from the form, or an error message.
+fn ping_args(f: &F) -> std::result::Result<Vec<String>, String> {
+    let host = fget(f, "host");
+    if !valid_host(&host) {
+        return Err("Invalid host.".into());
+    }
+    let count = fget(f, "count").parse::<u32>().unwrap_or(3).clamp(1, 10);
+    let mut a: Vec<String> = ["-n", "-c", &count.to_string(), "-W", "2"].map(String::from).to_vec();
+    match fget(f, "family").as_str() {
+        "4" => a.push("-4".into()),
+        "6" => a.push("-6".into()),
+        _ => {}
+    }
+    let src = fget(f, "source");
+    if crate::diag::valid_device(&src) {
+        a.extend(["-I".to_string(), src]);
+    }
+    a.push(host);
+    Ok(a)
+}
+
 pub async fn ping(State(st): State<S>, Extension(s): Extension<Sess>, Form(f): Form<F>) -> Response {
     let ctx = st.ctx(&s).await;
     let c = st.config().await;
     let count = fget(&f, "count").parse::<u32>().unwrap_or(3).clamp(1, 10);
-    let host = fget(&f, "host");
     let mut out = String::new();
     if !f.is_empty() {
-        if !valid_host(&host) {
-            out = "Invalid host.".into();
-        } else {
-            let (fam, src) = (fget(&f, "family"), fget(&f, "source"));
-            let n = count.to_string();
-            out = tokio::task::spawn_blocking(move || {
-                let mut a = vec!["-n", "-c", n.as_str(), "-W", "2"];
-                if fam == "4" || fam == "6" {
-                    a.push(if fam == "4" { "-4" } else { "-6" });
-                }
-                if crate::diag::valid_device(&src) {
-                    a.extend(["-I", src.as_str()]);
-                }
-                a.push(host.as_str());
-                run("ping", &a, 30)
-            })
-            .await
-            .unwrap_or_default();
-        }
+        out = match ping_args(&f) {
+            Err(e) => e,
+            Ok(a) => tokio::task::spawn_blocking(move || run("ping", &a.iter().map(String::as_str).collect::<Vec<_>>(), 30)).await.unwrap_or_default(),
+        };
     }
     let extra = number_field("Count", "count", count, "Number of echo requests, 1 to 10.");
-    let body = html! { (tool_form(&c, &f, "/diagnostics/ping", extra)) (output("Result", &out)) };
+    let body = html! {
+        (tool_form(&c, &f, "/diagnostics/ping", Some("/diagnostics/ping/stream"), extra))
+        // Filled while the command runs (static/app.js); without scripts the form posts as usual.
+        section.panel hidden[out.is_empty()] {
+            div.panel-heading { h2 { "Result" } }
+            div.panel-body.flush { pre.code data-stream-out { (out) } }
+        }
+    };
     html(page(&ctx, &["Diagnostics", "Ping"], body))
+}
+
+/// A channel's chunks as a response body.
+struct Chunks(tokio::sync::mpsc::Receiver<axum::body::Bytes>);
+
+impl futures_core::Stream for Chunks {
+    type Item = std::result::Result<axum::body::Bytes, std::convert::Infallible>;
+    fn poll_next(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<Self::Item>> {
+        self.0.poll_recv(cx).map(|o| o.map(Ok))
+    }
+}
+
+/// Run a command and send its output (stdout and stderr) as it comes, for up to `secs`.
+/// The command is killed when the time is up or the browser goes away.
+fn stream(cmd: &'static str, args: Vec<String>, secs: u64) -> Response {
+    use tokio::io::AsyncReadExt;
+    let (tx, rx) = tokio::sync::mpsc::channel::<axum::body::Bytes>(32);
+    tokio::spawn(async move {
+        let child = tokio::process::Command::new(cmd)
+            .args(&args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn();
+        let mut child = match child {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = tx.send(format!("{cmd}: {e}\n").into()).await;
+                return;
+            }
+        };
+        let pump = |mut r: Box<dyn tokio::io::AsyncRead + Unpin + Send>, tx: tokio::sync::mpsc::Sender<axum::body::Bytes>| async move {
+            let mut buf = vec![0u8; 4096];
+            while let Ok(n) = r.read(&mut buf).await {
+                if n == 0 || tx.send(axum::body::Bytes::copy_from_slice(&buf[..n])).await.is_err() {
+                    break;
+                }
+            }
+        };
+        let out = pump(Box::new(child.stdout.take().expect("piped")), tx.clone());
+        let err = pump(Box::new(child.stderr.take().expect("piped")), tx.clone());
+        let both = async {
+            tokio::join!(out, err);
+        };
+        tokio::select! {
+            _ = both => {}
+            _ = tokio::time::sleep(std::time::Duration::from_secs(secs)) => {
+                let _ = tx.send("(stopped: time limit)\n".into()).await;
+            }
+            _ = tx.closed() => {}
+        }
+        let _ = child.kill().await;
+    });
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (axum::http::header::CACHE_CONTROL, "no-store"),
+            (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        axum::body::Body::from_stream(Chunks(rx)),
+    )
+        .into_response()
+}
+
+pub async fn ping_stream(Form(f): Form<F>) -> Response {
+    match ping_args(&f) {
+        Ok(a) => stream("ping", a, 30),
+        Err(e) => (axum::http::StatusCode::BAD_REQUEST, e).into_response(),
+    }
 }
 
 /// One traceroute hop from `ping -t <ttl> -c 1` output: (address, reached the target).
@@ -362,7 +444,7 @@ pub async fn traceroute(State(st): State<S>, Extension(s): Extension<Sess>, Form
     }
     let extra = number_field("Maximum hops", "max", max, "1 to 40.");
     let body = html! {
-        (tool_form(&c, &f, "/diagnostics/traceroute", extra))
+        (tool_form(&c, &f, "/diagnostics/traceroute", None, extra))
         @if !err.is_empty() { div.alert.alert-danger { (err) } }
         @if !rows.is_empty() {
             (panel_flush("Route", html! {
@@ -434,7 +516,7 @@ pub async fn dns_lookup(State(st): State<S>, Extension(s): Extension<Sess>, Form
     }
     let types: Vec<(&str, &str)> = crate::dnsq::TYPES.iter().map(|t| (t.0, t.0)).collect();
     let body = html! {
-        form method="post" {
+        form method="post" data-busy="Running…" {
             (panel("Settings", html! {
                 (text_field("Host", "host", &host, "Name to look up; an IP address is looked up in reverse (PTR)."))
                 (select_field("Record type", "type", &qtype, &types, ""))
@@ -504,7 +586,7 @@ pub async fn test_port(State(st): State<S>, Extension(s): Extension<Sess>, Form(
         });
     }
     let body = html! {
-        form method="post" {
+        form method="post" data-busy="Running…" {
             (panel("Settings", html! {
                 (text_field("Host", "host", &host, "Host name or IP address."))
                 (text_field("Port", "port", &port, "TCP port."))
@@ -575,7 +657,7 @@ pub async fn capture(State(st): State<S>, Extension(s): Extension<Sess>, Form(f)
     let mut devs = vec![("any".to_string(), "All interfaces".to_string())];
     devs.extend(c.interfaces.iter().filter(|i| i.enabled).map(|i| (i.device.clone(), format!("{} ({})", i.label(), i.device))));
     let body = html! {
-        form method="post" {
+        form method="post" data-busy="Running…" {
             (panel("Settings", html! {
                 (select_field("Interface", "device", if dev.is_empty() { "any" } else { &dev }, &as_opts(&devs), ""))
                 (text_field("Filter", "filter", &filter, "Optional tcpdump filter, for example: host 10.0.0.5 and port 443"))

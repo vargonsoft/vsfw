@@ -713,6 +713,7 @@ fn router(st: S) -> Router {
         .route("/diagnostics/arp", get(diag::arp))
         .route("/diagnostics/ndp", get(diag::ndp))
         .route("/diagnostics/ping", get(diag::ping).post(diag::ping))
+        .route("/diagnostics/ping/stream", post(diag::ping_stream))
         .route("/diagnostics/traceroute", get(diag::traceroute).post(diag::traceroute))
         .route("/diagnostics/dns", get(diag::dns_lookup).post(diag::dns_lookup))
         .route("/diagnostics/port", get(diag::test_port).post(diag::test_port))

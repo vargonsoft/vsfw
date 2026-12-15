@@ -375,3 +375,56 @@ document.addEventListener("change", (e) => {
   };
   setTimeout(tick, 2000);
 })();
+
+// Forms marked data-busy: the submit button shows that the request is running.
+const setBusy = (form, on) => {
+  const b = form.querySelector("button[type=submit]");
+  if (!b) return;
+  if (on) {
+    b.dataset.label = b.textContent;
+    b.style.minWidth = b.offsetWidth + "px";
+    b.textContent = form.dataset.busy;
+    b.disabled = true;
+    b.setAttribute("aria-busy", "true");
+  } else if (b.dataset.label !== undefined) {
+    b.textContent = b.dataset.label;
+    b.disabled = false;
+    b.removeAttribute("aria-busy");
+  }
+};
+document.addEventListener("submit", (e) => {
+  const f = e.target;
+  if (e.defaultPrevented || !f.dataset.busy) return;
+  // Diagnostics with data-stream: post with fetch and show the output as it arrives.
+  const out = f.dataset.stream && document.querySelector("pre[data-stream-out]");
+  if (out) {
+    e.preventDefault();
+    runStream(f, out);
+  }
+  setBusy(f, true);
+});
+// Back/forward cache: a page left while busy comes back usable.
+window.addEventListener("pageshow", () => document.querySelectorAll("form[data-busy]").forEach((f) => setBusy(f, false)));
+
+const runStream = async (f, out) => {
+  const panel = out.closest(".panel");
+  out.textContent = "";
+  if (panel) panel.hidden = false;
+  try {
+    const r = await fetch(f.dataset.stream, { method: "POST", body: new URLSearchParams(new FormData(f)) });
+    if (sessionEnded(r)) return;
+    if (!r.body) { out.textContent = await r.text(); return; }
+    const reader = r.body.getReader();
+    const dec = new TextDecoder();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      out.textContent += dec.decode(value, { stream: true });
+    }
+    out.textContent += dec.decode();
+  } catch (err) {
+    out.textContent += (out.textContent ? "\n" : "") + "The connection to the firewall was lost.";
+  } finally {
+    setBusy(f, false);
+  }
+};
