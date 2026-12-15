@@ -104,7 +104,7 @@ fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(60)))
         .http_status_as_error(false)
-        .user_agent(concat!("vsfw/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("vsfw/", env!("VSFW_VERSION")))
         .build()
         .into()
 }

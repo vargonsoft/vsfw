@@ -161,6 +161,18 @@ features need their own packages:
 - `unbound` and `dns-root-data` for resolver mode;
 - `tailscale` for Tailscale.
 
+### Versions
+
+Versions are dates: **`YYYY.MM.DD.N`**.
+- The date is the date of the last commit.
+- `N` is the number of commits in the history.
+
+So every commit has its own version, and versions only go up.
+`packaging/version.sh` prints the version of the checkout. A build with
+uncommitted changes adds `+dirty`. Ready-made packages, disk images and
+checksums are on the
+[releases page](https://github.com/vargonsoft/vsfw/releases).
+
 ### Releases and an apt repository
 
 ```sh

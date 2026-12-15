@@ -60,7 +60,7 @@ fn download(url: &str) -> Result<Vec<u8>> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(60)))
-        .user_agent(concat!("vsfw/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("vsfw/", env!("VSFW_VERSION")))
         .build()
         .into();
     let mut r = agent.get(url).call().with_context(|| format!("downloading {url}"))?;

@@ -77,7 +77,7 @@ pub async fn dashboard(State(st): State<S>, Extension(s): Extension<Sess>) -> Re
                         tr { th { "User" } td { (s.user) } }
                         tr { th { "System" } td { (si.os) } }
                         tr { th { "Kernel" } td { (si.kernel) } }
-                        tr { th { "Version" } td { "vsfw " (env!("CARGO_PKG_VERSION")) } }
+                        tr { th { "Version" } td { "vsfw " (env!("VSFW_VERSION")) } }
                         tr { th { "CPU" } td { (si.cpu_model) br; span.muted { (si.cpus) " CPUs" } } }
                         tr { th { "CPU usage" } td {
                             @match st.cpu_percent() {

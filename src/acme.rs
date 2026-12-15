@@ -126,7 +126,7 @@ fn agent(ca_file: &str) -> Result<ureq::Agent> {
     let mut b = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(30)))
         .http_status_as_error(false)
-        .user_agent(concat!("vsfw/", env!("CARGO_PKG_VERSION")));
+        .user_agent(concat!("vsfw/", env!("VSFW_VERSION")));
     if !ca_file.is_empty() {
         let pem = std::fs::read(ca_file).with_context(|| format!("reading {ca_file}"))?;
         let certs: Vec<_> = ureq::tls::parse_pem(&pem)

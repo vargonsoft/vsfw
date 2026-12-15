@@ -108,7 +108,7 @@ impl Con<'_> {
 
     fn status(&self) {
         let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
-        println!("\n vsfw {} on {}", env!("CARGO_PKG_VERSION"), host.trim());
+        println!("\n vsfw {} on {}", env!("VSFW_VERSION"), host.trim());
         println!(" {}", "-".repeat(70));
         let Ok(c) = self.load() else {
             println!(" The configuration at {} cannot be read.", self.config.display());

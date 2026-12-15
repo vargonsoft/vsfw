@@ -165,7 +165,7 @@ pub fn make(c: &Config, pass: &str) -> Result<(String, Vec<u8>)> {
     if !files.iter().any(|f| f == "etc/vsfw/config.toml") {
         bail!("/etc/vsfw/config.toml does not exist");
     }
-    let m = Manifest { format: 1, vsfw: env!("CARGO_PKG_VERSION").into(), hostname: c.system.hostname.clone(), created: t, files: files.clone() };
+    let m = Manifest { format: 1, vsfw: env!("VSFW_VERSION").into(), hostname: c.system.hostname.clone(), created: t, files: files.clone() };
     let tmp = tmpdir("backup")?;
     std::fs::write(tmp.join(MANIFEST), serde_json::to_string_pretty(&m)?)?;
     let out = Command::new("tar")
@@ -672,7 +672,7 @@ fn agent() -> ureq::Agent {
         .http_status_as_error(false)
         // WebDAV's PROPFIND.
         .allow_non_standard_methods(true)
-        .user_agent(concat!("vsfw/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("vsfw/", env!("VSFW_VERSION")))
         .build()
         .into()
 }

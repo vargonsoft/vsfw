@@ -41,10 +41,14 @@ done
 command -v apt-ftparchive >/dev/null || { echo "apt-ftparchive is missing (apt-get install apt-utils)" >&2; exit 1; }
 [ -z "$KEY" ] || command -v gpg >/dev/null || { echo "gpg is missing" >&2; exit 1; }
 
-VERSION=${VSFW_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
+VERSION=$(sh packaging/version.sh)
+export VSFW_VERSION=$VERSION
+case "$VERSION" in
+    *+dirty|*~dev) echo "Version $VERSION: commit first (or build from a git checkout, or set VSFW_VERSION)" >&2; exit 1 ;;
+esac
 ARCH=$(dpkg --print-architecture)
 DEB=target/vsfw_${VERSION}_${ARCH}.deb
-VSFW_VERSION=$VERSION sh packaging/build-deb.sh >/dev/null
+sh packaging/build-deb.sh >/dev/null
 OUT=target/release/$VERSION
 rm -rf "$OUT"
 mkdir -p "$OUT"

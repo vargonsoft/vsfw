@@ -146,7 +146,7 @@ pub fn page(ctx: &Ctx, crumbs: &[&str], body: Markup) -> Markup {
                     }
                     (body)
                 }
-                footer.footer { "vsfw " (env!("CARGO_PKG_VERSION")) " · " (ctx.hostname) }
+                footer.footer { "vsfw " (env!("VSFW_VERSION")) " · " (ctx.hostname) }
             }
         }
     }
