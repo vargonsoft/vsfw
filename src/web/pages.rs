@@ -86,7 +86,7 @@ pub async fn dashboard(State(st): State<S>, Extension(s): Extension<Sess>) -> Re
                     }
                 }))
                 @for i in cfg.interfaces.iter().filter(|i| i.enabled) {
-                    (panel(&format!("Traffic: {}", i.label()), super::traffic::chart(&st, &i.device, &i.label(), "hour", true)))
+                    (panel(&format!("Traffic: {} (last 5 minutes)", i.label()), super::traffic::chart(&st, &i.device, &i.label(), "hour", true)))
                 }
             }
             div.dash-col {

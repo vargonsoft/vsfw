@@ -29,14 +29,23 @@ fn stats(p: &[Pt]) -> [(f64, f64, f64); 2] {
     [f(|x| x.1), f(|x| x.2)]
 }
 
-/// A chart (drawn by app.js) with its figures as a table.
+/// Span of the dashboard's compact charts, in seconds: short enough that each
+/// 5-second point visibly moves the line.
+pub const COMPACT_WINDOW: u64 = 300;
+
+/// A chart (drawn by app.js) with its figures as a table. A compact chart shows
+/// only the last `COMPACT_WINDOW` seconds; app.js redraws both every 5 seconds.
 pub fn chart(st: &S, dev: &str, label: &str, range: &str, compact: bool) -> Markup {
-    let pts = st.traffic.lock().unwrap().points(dev, range);
+    let mut pts = st.traffic.lock().unwrap().points(dev, range);
+    let window = compact.then_some(COMPACT_WINDOW);
+    if let (Some(w), Some(last)) = (window, pts.last().map(|p| p.0)) {
+        pts.retain(|p| p.0 + w >= last);
+    }
     let [rx, tx] = stats(&pts);
     html! {
         div.traffic {
-            div.traffic-chart data-dev=(dev) data-range=(range) data-compact=[compact.then_some("1")] aria-label={ "Traffic on " (label) } {}
-            table.table.traffic-figures {
+            div.traffic-chart data-dev=(dev) data-range=(range) data-compact=[compact.then_some("1")] data-window=[window] aria-label={ "Traffic on " (label) } {}
+            table.table.traffic-figures.no-stack {
                 thead { tr { th {} th { "Now" } th { "Average" } th { "Peak" } } }
                 tbody {
                     tr { th { span.key.key-in {} "In" } td { (fmt_bps(rx.0)) } td { (fmt_bps(rx.1)) } td { (fmt_bps(rx.2)) } }

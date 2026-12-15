@@ -29,6 +29,24 @@ document.addEventListener("keydown", (e) => {
 window.addEventListener("pageshow", () => setMenu(false));
 window.matchMedia("(min-width: 901px)").addEventListener("change", (m) => { if (m.matches) setMenu(false); });
 
+// A background request answered with the login page: the session ended (it expired, or
+// the web interface restarted). Say so once, at the top of the page.
+const sessionEnded = (r) => {
+  if (!r.redirected || !new URL(r.url).pathname.startsWith("/login")) return false;
+  if (!document.querySelector(".session-ended")) {
+    const d = document.createElement("div");
+    d.className = "alert alert-danger session-ended";
+    d.append("The session has ended, so this page no longer updates. ");
+    const a = document.createElement("a");
+    a.href = "/login";
+    a.textContent = "Log in again";
+    d.append(a, ".");
+    const main = document.querySelector("main, .container");
+    if (main) main.prepend(d);
+  }
+  return true;
+};
+
 // Tables with a heading row show as cards on phones: each cell carries its column's heading.
 const labelTables = (root) => root.querySelectorAll("table.table").forEach((t) => {
   const head = t.tHead && t.tHead.rows[0];
@@ -66,9 +84,9 @@ labelTables(document);
     busy = true;
     try {
       const r = await fetch(location.pathname, { headers: { Accept: "text/html" }, cache: "no-store" });
-      if (!r.ok || r.redirected || new URL(r.url).pathname !== location.pathname) {
+      if (sessionEnded(r) || !r.ok || r.redirected) {
         stopped = true;
-        note.textContent = "Updates stopped: reload the page";
+        note.textContent = "Not updating";
         return;
       }
       const doc = new DOMParser().parseFromString(await r.text(), "text/html");
@@ -267,10 +285,33 @@ document.addEventListener("change", (e) => {
     });
   }
 
+  // Now, average and peak of the points shown, in the table under the chart.
+  function figures(box, pts) {
+    const t = box.parentElement.querySelector(".traffic-figures tbody");
+    if (!t) return;
+    [1, 2].forEach((k, row) => {
+      const v = pts.map((p) => p[k] || 0);
+      const cells = t.rows[row] && t.rows[row].cells;
+      if (!cells || cells.length < 4) return;
+      cells[1].textContent = fmt(v.length ? v[v.length - 1] : 0);
+      cells[2].textContent = fmt(v.length ? v.reduce((a, b) => a + b, 0) / v.length : 0);
+      cells[3].textContent = fmt(Math.max(0, ...v));
+    });
+  }
+
   async function load(box) {
     try {
       const r = await fetch(`/status/traffic/data?dev=${encodeURIComponent(box.dataset.dev)}&range=${box.dataset.range}`);
-      if (r.ok) draw(box, await r.json());
+      if (sessionEnded(r)) return;
+      if (!r.ok) return;
+      const data = await r.json();
+      const w = Number(box.dataset.window || 0);
+      if (w && data.points.length) {
+        const last = data.points[data.points.length - 1][0];
+        data.points = data.points.filter((p) => p[0] + w >= last);
+      }
+      draw(box, data);
+      figures(box, data.points);
     } catch (_) { /* keep the last drawing */ }
   }
 
