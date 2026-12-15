@@ -10,6 +10,10 @@ Conflicts=getty@%i.service serial-getty@%i.service
 Before=getty@%i.service serial-getty@%i.service
 
 [Service]
+# A serial port without a UART behind it (a VM with no serial port still has
+# /dev/ttyS0; its sysfs type is 0, "unknown") skips the menu: the unit stays
+# inactive instead of failing. Screens (tty1) and other ports have no such check.
+ExecCondition=/bin/sh -c 'case "%I" in ttyS*) ! grep -qx 0 /sys/class/tty/%I/type ;; esac'
 ExecStart=/usr/sbin/vsfw console
 StandardInput=tty
 StandardOutput=tty
