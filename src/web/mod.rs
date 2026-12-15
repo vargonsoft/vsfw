@@ -752,12 +752,13 @@ pub async fn serve(cfg_path: PathBuf, state_dir: PathBuf, listen: Option<String>
         tls: std::sync::OnceLock::new(),
         acme_lock: tokio::sync::Mutex::new(()),
     });
-    // Sample the interface counters; keep the day and month history on disk every 5 minutes.
+    // Sample the interface counters each second; keep the history on disk every 5 minutes.
     {
         let st = st.clone();
         tokio::spawn(async move {
             let path = st.state_dir.join("traffic.json");
             let mut tick = tokio::time::interval(Duration::from_secs(crate::traffic::SAMPLE_SECS));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             // Keep the history when the service stops (upgrade, restart, shutdown).
             let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
             for n in 1u64.. {
@@ -769,8 +770,9 @@ pub async fn serve(cfg_path: PathBuf, state_dir: PathBuf, listen: Option<String>
                     let _ = st.traffic.lock().unwrap().save(&path);
                     std::process::exit(0);
                 }
-                st.traffic.lock().unwrap().sample(crate::apply::now());
-                if n % 60 == 0 {
+                let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+                st.traffic.lock().unwrap().sample(ms);
+                if n % (300 / crate::traffic::SAMPLE_SECS) == 0 {
                     let res = st.traffic.lock().unwrap().save(&path);
                     if let Err(e) = res {
                         eprintln!("Saving the traffic history failed: {e}");

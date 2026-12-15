@@ -29,8 +29,8 @@ fn stats(p: &[Pt]) -> [(f64, f64, f64); 2] {
     [f(|x| x.1), f(|x| x.2)]
 }
 
-/// Span of the dashboard's compact charts, in seconds: short enough that each
-/// 5-second point visibly moves the line.
+/// Span of the dashboard's compact charts (range "live", a point each second), in
+/// seconds: short enough that each point visibly moves the line.
 pub const COMPACT_WINDOW: u64 = 300;
 
 /// A chart (drawn by app.js) with its figures as a table. A compact chart shows

@@ -213,7 +213,10 @@ document.addEventListener("change", (e) => {
       el("text", { x: W / 2, y: H / 2, "text-anchor": "middle", class: "empty" }, svg).textContent = "Collecting data…";
       return;
     }
-    const t0 = pts[0][0], t1 = pts[pts.length - 1][0];
+    // A chart limited to a recent window always spans the whole window; data fills in
+    // from the right.
+    const win = Number(box.dataset.window || 0);
+    const t1 = pts[pts.length - 1][0], t0 = win ? t1 - win : pts[0][0];
     const rows = box.dataset.compact ? 2 : 4;
     // Round gridline steps (1, 2, 2.5 or 5 times a power of ten).
     const ystep = nice(Math.max(...pts.map((p) => Math.max(p[1], p[2]))) / rows);
@@ -227,7 +230,7 @@ document.addEventListener("change", (e) => {
     }
     // Time labels: a chart limited to a recent window counts back from "now"; others show
     // clock times. As many labels as fit without touching (about 7 px per character).
-    const rel = Number(box.dataset.window || 0) > 0;
+    const rel = win > 0;
     const label = (t) => {
       if (!rel) return timeLabel(t, range, t1 - t0);
       const ago = Math.round((t1 - t) / 30) / 2; // minutes, to the half minute
@@ -327,7 +330,14 @@ document.addEventListener("change", (e) => {
   const boxes = [...document.querySelectorAll(".traffic-chart")];
   boxes.forEach(load);
   const live = boxes.filter((b) => b.dataset.range !== "month");
-  if (live.length) setInterval(() => { if (!document.hidden) live.forEach(load); }, live.some((b) => b.dataset.range === "hour") ? 5000 : 60000);
+  // The dashboard's "live" charts gain a point each second, the hour charts every 5 s.
+  const every = live.some((b) => b.dataset.range === "live") ? 1000 : live.some((b) => b.dataset.range === "hour") ? 5000 : 60000;
+  let inflight = false;
+  if (live.length) setInterval(async () => {
+    if (document.hidden || inflight || document.querySelector(".session-ended")) return;
+    inflight = true;
+    try { await Promise.all(live.map(load)); } finally { inflight = false; }
+  }, every);
   let rt;
   window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => boxes.forEach(load), 200); });
 })();
