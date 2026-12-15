@@ -120,24 +120,30 @@ Download a release from the
 
 | File | Use |
 |---|---|
-| `vsfw-<version>-x86_64-uefi.qcow2` | Virtual machines with UEFI firmware (Proxmox: OVMF) |
-| `vsfw-<version>-x86_64-bios.qcow2` | Virtual machines with legacy BIOS (Proxmox's default, SeaBIOS) |
+| `vsfw-<version>-x86_64-bios.qcow2` | Virtual machines with legacy BIOS (SeaBIOS); the one to use on Proxmox |
+| `vsfw-<version>-x86_64-uefi.qcow2` | Virtual machines with UEFI firmware (OVMF) |
 | `vsfw-<version>-x86_64-uefi.raw.zst` | A disk or USB drive, for a PC that boots with UEFI |
 | `vsfw-<version>-x86_64-bios.raw.zst` | A disk or USB drive, for a PC with legacy BIOS |
 | `vsfw_<version>_amd64.deb` | An existing Debian 13 system |
 | `SHA256SUMS` | Checksums of the files above |
 
-Pick UEFI unless the machine only has legacy BIOS. The images are a minimal
+On Proxmox, use the BIOS image (see below). On a PC, pick UEFI unless the
+machine only has legacy BIOS. The images are a minimal
 Debian 13 with vsfw preinstalled.
 
 ```sh
 V=2026.12.15.101          # the release to install
 U=https://github.com/vargonsoft/vsfw/releases/download/v$V
-curl -LO $U/vsfw-$V-x86_64-uefi.qcow2 -LO $U/SHA256SUMS
+curl -LO $U/vsfw-$V-x86_64-bios.qcow2 -LO $U/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
 ```
 
 ### Proxmox VE
+
+Use the **BIOS image** on Proxmox. Proxmox's UEFI firmware reserves the top
+64 MB of the VM's memory before Linux starts. In a 256 MB VM, that leaves
+the system about 145 MB under UEFI, against about 210 MB under SeaBIOS
+(Proxmox's default).
 
 Run these on the Proxmox host as root. Replace the parts that differ on
 your host:
@@ -146,10 +152,9 @@ your host:
 - `vmbr0` and `vmbr1`: the bridges for WAN (towards the modem) and LAN.
 
 ```sh
-cd /root && curl -LO $U/vsfw-$V-x86_64-uefi.qcow2   # with V and U set as above
+cd /root && curl -LO $U/vsfw-$V-x86_64-bios.qcow2   # with V and U set as above
 qm create 100 --name vsfw --ostype l26 --machine q35 --cpu host --cores 1 --memory 256 \
-  --bios ovmf --efidisk0 local-lvm:1,efitype=4m,pre-enrolled-keys=0 \
-  --scsihw virtio-scsi-single --scsi0 local-lvm:0,import-from=/root/vsfw-$V-x86_64-uefi.qcow2 \
+  --scsihw virtio-scsi-single --scsi0 local-lvm:0,import-from=/root/vsfw-$V-x86_64-bios.qcow2 \
   --boot order=scsi0 --net0 virtio,bridge=vmbr0 --net1 virtio,bridge=vmbr1 \
   --serial0 socket --onboot 1
 qm disk resize 100 scsi0 1G    # optional: the root partition grows to fill the disk at first boot
@@ -160,15 +165,16 @@ Then open the VM's console in the Proxmox web interface, or the serial
 console with `qm terminal 100` (Ctrl-O to leave).
 
 Notes:
-- **Legacy BIOS:** use the `bios` image, and leave out `--bios ovmf` and
-  `--efidisk0`.
-- **Secure Boot:** the EFI disk must be made without pre-enrolled keys
-  (`pre-enrolled-keys=0`). The UEFI image does not boot with Secure Boot on.
-- **Memory:** 256 MB is enough. Measured in a 256 MB VM after setup, about
-  120 MB is still available.
-- **UEFI or BIOS:** either works. OVMF keeps about 6 MB of the VM's memory
-  for itself: the system sees 206 MB under UEFI and 212 MB under SeaBIOS.
-  Kernel updates through apt are tested on the UEFI image.
+- **Memory:** 256 MB is enough. Measured in a 256 MB SeaBIOS VM after
+  setup, about 120 MB is still available.
+- **UEFI instead:** use the `uefi` image and add `--bios ovmf --efidisk0
+  local-lvm:1,efitype=4m,pre-enrolled-keys=0`. Give the VM 64 MB more
+  (320 MB) to make up for the reserved block. The EFI disk must be made
+  without pre-enrolled keys: the UEFI image does not boot with Secure Boot
+  on.
+- **Kernel updates:** these are tested through apt on a UEFI Proxmox VM.
+  On the BIOS image, a GRUB package update has not been tested yet (see
+  [TODO.md](TODO.md)).
 - **Network:** with PCI passthrough, the VM can use real network cards in
   place of the bridges.
 
