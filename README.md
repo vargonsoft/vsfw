@@ -147,7 +147,7 @@ your host:
 
 ```sh
 cd /root && curl -LO $U/vsfw-$V-x86_64-uefi.qcow2   # with V and U set as above
-qm create 100 --name vsfw --ostype l26 --machine q35 --cpu host --cores 1 --memory 512 \
+qm create 100 --name vsfw --ostype l26 --machine q35 --cpu host --cores 1 --memory 256 \
   --bios ovmf --efidisk0 local-lvm:1,efitype=4m,pre-enrolled-keys=0 \
   --scsihw virtio-scsi-single --scsi0 local-lvm:0,import-from=/root/vsfw-$V-x86_64-uefi.qcow2 \
   --boot order=scsi0 --net0 virtio,bridge=vmbr0 --net1 virtio,bridge=vmbr1 \
@@ -164,7 +164,11 @@ Notes:
   `--efidisk0`.
 - **Secure Boot:** the EFI disk must be made without pre-enrolled keys
   (`pre-enrolled-keys=0`). The UEFI image does not boot with Secure Boot on.
-- **Memory:** 256 MB is enough; 512 MB leaves room to spare.
+- **Memory:** 256 MB is enough. Measured in a 256 MB VM after setup, about
+  120 MB is still available.
+- **UEFI or BIOS:** either works. OVMF keeps about 6 MB of the VM's memory
+  for itself: the system sees 206 MB under UEFI and 212 MB under SeaBIOS.
+  Kernel updates through apt are tested on the UEFI image.
 - **Network:** with PCI passthrough, the VM can use real network cards in
   place of the bridges.
 
