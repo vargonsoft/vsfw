@@ -28,6 +28,9 @@ mkdir -p "$T/etc/repart.d"
 printf "[Partition]\nType=root\n" > "$T/etc/repart.d/50-root.conf"
 
 echo vsfw > "$T/etc/hostname"
+# Debian links /etc/default/locale to /etc/locale.conf but ships no such file: without
+# it, every SSH login logs "pam_env: Unable to open env file". C.UTF-8 is built in.
+printf "LANG=C.UTF-8\n" > "$T/etc/locale.conf"
 printf "127.0.0.1 localhost\n127.0.1.1 vsfw\n::1 localhost ip6-localhost ip6-loopback\n" > "$T/etc/hosts"
 # Persistent journal (its size is set in System > Logging).
 mkdir -p "$T/var/log/journal"
