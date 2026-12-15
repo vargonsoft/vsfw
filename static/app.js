@@ -225,10 +225,19 @@ document.addEventListener("change", (e) => {
       el("line", { x1: m.l, x2: W - m.r, y1: yy, y2: yy, class: "grid" }, svg);
       el("text", { x: m.l - 6, y: yy + 4, "text-anchor": "end", class: "axis" }, svg).textContent = fmt(v);
     }
-    const ticks = Math.max(2, Math.floor((W - m.l) / 150));
+    // Time labels: a chart limited to a recent window counts back from "now"; others show
+    // clock times. As many labels as fit without touching (about 7 px per character).
+    const rel = Number(box.dataset.window || 0) > 0;
+    const label = (t) => {
+      if (!rel) return timeLabel(t, range, t1 - t0);
+      const ago = Math.round((t1 - t) / 30) / 2; // minutes, to the half minute
+      return ago === 0 ? "now" : `${ago} min ago`;
+    };
+    const longest = rel ? "2.5 min ago".length : Math.max(label(t0).length, label(t1).length, 5);
+    const ticks = Math.max(1, Math.min(6, Math.floor((W - m.l - m.r) / (longest * 7 + 24))));
     for (let i = 0; i <= ticks; i++) {
       const t = t0 + ((t1 - t0) * i) / ticks;
-      el("text", { x: x(t), y: H - 4, "text-anchor": i === 0 ? "start" : i === ticks ? "end" : "middle", class: "axis" }, svg).textContent = timeLabel(t, range, t1 - t0);
+      el("text", { x: x(t), y: H - 4, "text-anchor": i === 0 ? "start" : i === ticks ? "end" : "middle", class: "axis" }, svg).textContent = label(t);
     }
     // Break the lines where samples are missing (the web interface was not running).
     const segs = [[]];
