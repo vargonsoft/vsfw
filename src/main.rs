@@ -233,11 +233,16 @@ fn main() -> Result<()> {
             "check" => updates::check(),
             "install" => updates::install(security, reboot, &apply_dir),
             "start" => updates::start_now(),
+            // The latest "Install now" run, for the web interface (the journal needs root).
+            "log" => {
+                print!("{}", updates::last_run_log(400));
+                Ok(())
+            }
             "reboot" => {
                 std::process::Command::new("systemctl").arg("reboot").status()?;
                 Ok(())
             }
-            _ => anyhow::bail!("unknown action '{action}' (check, install, start or reboot)"),
+            _ => anyhow::bail!("unknown action '{action}' (check, install, start, log or reboot)"),
         },
         Cmd::Sqm { policy, stop } => {
             if stop { sqm::stop() } else { sqm::start(&policy) }

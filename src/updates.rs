@@ -138,6 +138,34 @@ pub fn start_now() -> Result<()> {
     Ok(())
 }
 
+/// The messages of the latest "Install now" run, oldest first: from its last
+/// "Started" line in the journal, at most `max` lines. Empty when there is none.
+pub fn last_run_log(max: usize) -> String {
+    let Ok(out) = Command::new("journalctl").args(["--no-pager", "-q", "-o", "short-iso", "-n", "3000", "-u", NOW_UNIT]).output() else {
+        return String::new();
+    };
+    tidy_run_log(&String::from_utf8_lossy(&out.stdout), max)
+}
+
+/// Cut journal lines to the latest run and shorten each to "HH:MM:SS message".
+pub fn tidy_run_log(journal: &str, max: usize) -> String {
+    let lines: Vec<&str> = journal.lines().collect();
+    let start = lines.iter().rposition(|l| l.contains(&format!("Started {NOW_UNIT}"))).unwrap_or(0);
+    let run = &lines[start..];
+    let run = &run[run.len().saturating_sub(max)..];
+    run.iter()
+        .map(|l| {
+            // "2026-12-14T22:48:53-05:00 host ident[pid]: message"
+            let mut p = l.splitn(3, ' ');
+            match (p.next(), p.next(), p.next()) {
+                (Some(ts), Some(_host), Some(rest)) if ts.len() >= 19 => format!("{} {rest}", &ts[11..19]),
+                _ => l.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Whether "Install now" is still running.
 pub fn running_now() -> bool {
     Command::new("systemctl").args(["is-active", "--quiet", NOW_UNIT]).status().is_ok_and(|s| s.success())
@@ -146,6 +174,21 @@ pub fn running_now() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_log_is_the_latest_run() {
+        let j = "2026-12-13T04:00:01-05:00 fw systemd[1]: Started vsfw-upgrade-now.service - vsfw: install updates now.
+2026-12-13T04:00:09-05:00 fw vsfw[10]: old run
+2026-12-14T22:50:00-05:00 fw systemd[1]: Started vsfw-upgrade-now.service - vsfw: install updates now.
+2026-12-14T22:50:02-05:00 fw vsfw[20]: Unpacking openssl (3.5.10-1~deb13u1) over (3.5.4-1~deb13u1) ...
+2026-12-14T22:50:30-05:00 fw systemd[1]: vsfw-upgrade-now.service: Deactivated successfully.";
+        let t = tidy_run_log(j, 100);
+        assert!(!t.contains("old run"), "{t}");
+        assert!(t.starts_with("22:50:00 systemd[1]: Started vsfw-upgrade-now"), "{t}");
+        assert!(t.contains("\n22:50:02 vsfw[20]: Unpacking openssl"));
+        assert_eq!(tidy_run_log(j, 1), "22:50:30 systemd[1]: vsfw-upgrade-now.service: Deactivated successfully.");
+        assert_eq!(tidy_run_log("", 10), "");
+    }
 
     #[test]
     fn upgradable() {

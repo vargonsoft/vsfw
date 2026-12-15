@@ -209,6 +209,67 @@ pub fn login_page(error: Option<&str>, no_users: bool) -> Markup {
     }
 }
 
+/// Shown after "Restart now": counts the seconds, waits for the firewall to go down and
+/// come back, then opens the login page (sessions do not survive a restart). The script
+/// is inline: /static is not reachable while the firewall is down.
+pub fn restart_page() -> Markup {
+    html! {
+        (DOCTYPE)
+        html lang="en" {
+            head {
+                meta charset="utf-8";
+                meta name="viewport" content="width=device-width, initial-scale=1";
+                title { "Restarting - vsfw" }
+                link rel="stylesheet" href="/static/style.css";
+            }
+            body.login-body {
+                div.login-box.restart-box {
+                    div.login-brand { span.brand-mark { "vs" } span.brand-name { "fw" } }
+                    h2 { "Restarting" }
+                    p #restart-state { "The firewall is shutting down." }
+                    p.restart-timer { "Waiting " span #restart-secs { "0:00" } }
+                    p.muted.small #restart-note { "The login page opens when the firewall is back, usually within a minute." }
+                    noscript { p { "Reload " a href="/login" { "the login page" } " in a minute." } }
+                }
+                script { (PreEscaped(RESTART_JS)) }
+            }
+        }
+    }
+}
+
+const RESTART_JS: &str = r#"
+(() => {
+  const t0 = Date.now();
+  const secs = document.getElementById("restart-secs");
+  const state = document.getElementById("restart-state");
+  const note = document.getElementById("restart-note");
+  let down = false;
+  setInterval(() => {
+    const s = Math.floor((Date.now() - t0) / 1000);
+    secs.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+    if (!down && s >= 90) note.textContent = "The firewall still answers: the restart may not have started. Reload this page or open the login page to check.";
+    if (down && s >= 300) note.textContent = "Still waiting. Check the firewall's console if it does not come back.";
+  }, 1000);
+  const probe = async () => {
+    try {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 3000);
+      const r = await fetch(`/login?probe=${Date.now()}`, { cache: "no-store", signal: ctl.signal });
+      clearTimeout(timer);
+      if (r.ok && down) {
+        state.textContent = "The firewall is back. Opening the login page.";
+        location.replace("/login");
+        return;
+      }
+    } catch (_) {
+      if (!down) { down = true; state.textContent = "The firewall is down. Waiting for it to come back."; }
+    }
+    setTimeout(probe, 2000);
+  };
+  setTimeout(probe, 2000);
+})();
+"#;
+
 fn multiline(s: &str) -> Markup {
     html! {
         @for (i, line) in s.lines().enumerate() {
@@ -531,3 +592,16 @@ pub const ICON_PASS: &str = r#"<svg viewBox="0 0 24 24"><path d="M9 16.2 4.8 12l
 pub const ICON_BLOCK: &str = r#"<svg viewBox="0 0 24 24"><path d="M19 6.4 17.6 5 12 10.6 6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12z"/></svg>"#;
 pub const ICON_REJECT: &str = r#"<svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 15h-2v-2h2zm0-4h-2V7h2z"/></svg>"#;
 pub const ICON_ADD: &str = r#"<svg viewBox="0 0 24 24"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z"/></svg>"#;
+
+#[cfg(test)]
+mod restart_tests {
+    #[test]
+    fn restart_page_needs_nothing_from_the_server() {
+        let h = super::restart_page().into_string();
+        for id in ["restart-state", "restart-secs", "restart-note"] {
+            assert!(h.contains(&format!("id=\"{id}\"")), "{id}");
+        }
+        // The probe and the timer are inline: /static/app.js is gone while the firewall is down.
+        assert!(h.contains("/login?probe=") && !h.contains("app.js"));
+    }
+}

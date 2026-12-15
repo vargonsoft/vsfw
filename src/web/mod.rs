@@ -653,6 +653,7 @@ fn router(st: S) -> Router {
         .route("/system/notifications/test", post(notify::test))
         .route("/system/updates", get(updates::view).post(updates::save))
         .route("/system/updates/check", post(updates::check))
+        .route("/system/updates/log", get(updates::log))
         .route("/system/updates/install", post(updates::install))
         .route("/system/updates/reboot", post(updates::reboot))
         .route("/system/certificate", get(cert::view).post(cert::save))

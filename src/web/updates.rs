@@ -11,10 +11,11 @@ struct Info {
     checked: u64,
     reboot: Option<String>,
     running: bool,
+    log: String,
 }
 
 fn info() -> Info {
-    Info { pkgs: crate::updates::pending(), checked: crate::updates::last_check(), reboot: crate::updates::reboot_needed(), running: crate::updates::running_now() }
+    Info { pkgs: crate::updates::pending(), checked: crate::updates::last_check(), reboot: crate::updates::reboot_needed(), running: crate::updates::running_now(), log: String::new() }
 }
 
 fn form(c: &Config, i: &Info, errs: &[String]) -> Markup {
@@ -22,7 +23,16 @@ fn form(c: &Config, i: &Info, errs: &[String]) -> Markup {
     let sec = i.pkgs.iter().filter(|p| p.security).count();
     html! {
         (errors(errs))
-        @if i.running { div.alert.alert-info { "Updates are being installed. " a href="/status/logs/updates" { "Follow the log" } "; reload this page when it is done." } }
+        @if i.running || !i.log.is_empty() {
+            @let title = if i.running { "Installing Updates" } else { "Last Installation" };
+            (panel_flush(title, html! {
+                p.panel-note {
+                    @if i.running { "Updates are being installed. The log below follows the installation; the page reloads when it is done." }
+                    @else { "The log of the last installation started here. " a href="/status/logs/updates" { "All update logs" } }
+                }
+                pre.code.log id="update-log" data-update-log=[i.running.then_some("/system/updates/log")] { (i.log) }
+            }))
+        }
         @if let Some(why) = &i.reboot {
             div.alert.alert-warning {
                 "A restart is needed: " (why) ". "
@@ -71,7 +81,8 @@ async fn show(st: &S, s: &Sess, errs: &[String]) -> Response {
     let ctx = st.ctx(s).await;
     let c = st.config().await;
     let errs = errs.to_vec();
-    let body = tokio::task::spawn_blocking(move || form(&c, &info(), &errs)).await.unwrap_or_default();
+    let log = st.privileged(&["updates", "log"]).await.unwrap_or_default();
+    let body = tokio::task::spawn_blocking(move || form(&c, &Info { log, ..info() }, &errs)).await.unwrap_or_default();
     html(page(&ctx, &["System", "Updates"], body))
 }
 
@@ -97,6 +108,13 @@ pub async fn save(State(st): State<S>, Extension(s): Extension<Sess>, Form(f): F
     }
 }
 
+/// The running installation's log for the live view: {"running": bool, "log": "..."}.
+pub async fn log(State(st): State<S>) -> Response {
+    let log = st.privileged(&["updates", "log"]).await.unwrap_or_default();
+    let running = tokio::task::spawn_blocking(crate::updates::running_now).await.unwrap_or_default();
+    axum::Json(serde_json::json!({ "running": running, "log": log })).into_response()
+}
+
 pub async fn check(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
     match st.privileged(&["updates", "check"]).await {
         Ok(_) => back(&st, &s, "/system/updates", "success", "Package lists downloaded."),
@@ -113,7 +131,7 @@ pub async fn install(State(st): State<S>, Extension(s): Extension<Sess>) -> Resp
 
 pub async fn reboot(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
     match st.privileged(&["updates", "reboot"]).await {
-        Ok(_) => back(&st, &s, "/system/updates", "success", "Restarting."),
+        Ok(_) => html(restart_page()),
         Err(e) => back(&st, &s, "/system/updates", "danger", e.trim().to_string()),
     }
 }

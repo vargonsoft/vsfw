@@ -352,3 +352,26 @@ document.addEventListener("change", (e) => {
   let rt;
   window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => boxes.forEach(load), 200); });
 })();
+
+// System > Updates: follow the installation's log while it runs, then reload the page.
+(() => {
+  const pre = document.querySelector("pre[data-update-log]");
+  if (!pre) return;
+  const follow = () => pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
+  pre.scrollTop = pre.scrollHeight;
+  const tick = async () => {
+    try {
+      const r = await fetch(pre.dataset.updateLog, { headers: { Accept: "application/json" } });
+      if (sessionEnded(r)) return;
+      if (r.ok) {
+        const d = await r.json();
+        const stay = follow();
+        if (d.log !== pre.textContent) pre.textContent = d.log;
+        if (stay) pre.scrollTop = pre.scrollHeight;
+        if (!d.running) { setTimeout(() => location.reload(), 1500); return; }
+      }
+    } catch (_) { /* the web interface may be restarting; try again */ }
+    setTimeout(tick, 2000);
+  };
+  setTimeout(tick, 2000);
+})();
