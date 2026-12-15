@@ -211,16 +211,11 @@ pub fn generate(c: &Config) -> String {
             }
             // pfSense registered static mappings in DNS even while the device was offline.
             if dns.enabled && dns.register_dhcp && is_hostname(&s.hostname) && !s.ip.is_empty() && !domain.is_empty() {
-                // A DHCPv6 static mapping with the same name: the short name in a host-record
-                // makes dnsmasq try to give that IPv6-only entry this IPv4 address and log
-                // "duplicate IP address ... in dhcp-config directive" at every start. The full
-                // name alone avoids it; the short name still resolves while the lease is active.
-                let v6_twin = c.dhcp6.iter().flat_map(|d| &d.static_maps).any(|m| m.hostname.eq_ignore_ascii_case(&s.hostname));
-                if v6_twin {
-                    l!("host-record={}.{domain},{}", s.hostname, s.ip);
-                } else {
-                    l!("host-record={}.{domain},{},{}", s.hostname, s.hostname, s.ip);
-                }
+                // A name shared with a DHCPv6 static mapping makes dnsmasq log "duplicate IP
+                // address ... in dhcp-config directive" at every start. Harmless. Writing the
+                // full name only here silences it but loses the A record while the IPv6 lease
+                // is active (tested on the router), so the short name stays.
+                l!("host-record={}.{domain},{},{}", s.hostname, s.hostname, s.ip);
             }
         }
     }
@@ -371,21 +366,6 @@ mod tests {
         // No domain: no zone.
         c.system.domain.clear();
         assert!(!generate(&c).contains("auth-"));
-    }
-
-    #[test]
-    fn ipv4_and_ipv6_static_mapping_with_one_name() {
-        let mut c = sample();
-        c.dns.enabled = true;
-        c.dns.register_dhcp = true;
-        let v6 = c.dhcp6.iter().flat_map(|d| &d.static_maps).next().expect("sample has a DHCPv6 static mapping").hostname.clone();
-        let d4 = c.dhcp4.iter_mut().next().unwrap();
-        d4.static_maps.push(StaticMap4 { mac: "02:00:00:00:00:51".into(), ip: "10.20.30.51".into(), hostname: v6.clone(), ..Default::default() });
-        d4.static_maps.push(StaticMap4 { mac: "02:00:00:00:00:52".into(), ip: "10.20.30.52".into(), hostname: "solo".into(), ..Default::default() });
-        let s = generate(&c);
-        // Full name only for the name shared with the IPv6 mapping (no dnsmasq duplicate warning).
-        assert!(s.contains(&format!("host-record={v6}.example.test,10.20.30.51\n")), "{s}");
-        assert!(s.contains("host-record=solo.example.test,solo,10.20.30.52\n"));
     }
 
     #[test]
