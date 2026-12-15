@@ -82,7 +82,7 @@ pub fn page(ctx: &Ctx, crumbs: &[&str], body: Markup) -> Markup {
                         span.brand-mark { "vs" }
                         span.brand-name { "fw" }
                     }
-                    button.menu-toggle type="button" aria-label="Menu" { "☰" }
+                    button.menu-toggle type="button" aria-label="Menu" aria-expanded="false" { "☰" }
                     ul.menu {
                         @for (name, items) in menu(ctx).into_iter()
                             .map(|(n, l)| (n, l.into_iter().filter(|(_, h)| ctx.user_rec.as_ref().is_some_and(|u| super::allowed(u, h, false))).collect::<Vec<_>>()))
@@ -126,7 +126,10 @@ pub fn page(ctx: &Ctx, crumbs: &[&str], body: Markup) -> Markup {
                         }
                     } @else if ctx.dirty {
                         div.alert.alert-warning.apply-bar {
-                            span { "The configuration has been modified. Apply the changes to activate them." }
+                            span {
+                                span.apply-long { "The configuration has been modified. Apply the changes to activate them." }
+                                span.apply-short { "Changes not applied." }
+                            }
                             span.apply-actions {
                                 a.btn.btn-default.btn-sm href="/status/generated" { "Preview" }
                                 form method="post" action="/apply" {

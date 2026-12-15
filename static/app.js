@@ -1,11 +1,50 @@
 // vsfw: menus on touch screens, and confirmation before destructive actions.
+// On narrow screens the menu is a drawer; while it is open the page behind it does not scroll.
+const setMenu = (open) => {
+  const menu = document.querySelector(".menu");
+  if (!menu) return;
+  menu.classList.toggle("open", open);
+  document.body.classList.toggle("menu-open", open);
+  const t = document.querySelector(".menu-toggle");
+  if (t) { t.setAttribute("aria-expanded", open); t.textContent = open ? "✕" : "☰"; }
+  if (open) {
+    // Open the section of the current page.
+    const here = menu.querySelector(`.dropdown-menu a[href="${location.pathname}"]`) ||
+      [...menu.querySelectorAll(".dropdown-menu a")].find((a) => location.pathname.startsWith(a.getAttribute("href") + "/"));
+    if (here) { here.setAttribute("aria-current", "page"); here.closest(".dropdown").classList.add("open"); }
+  }
+};
 document.addEventListener("click", (e) => {
   const label = e.target.closest(".dropdown-label");
   document.querySelectorAll(".dropdown.open").forEach((d) => {
     if (!label || d !== label.parentElement) d.classList.remove("open");
   });
   if (label) label.parentElement.classList.toggle("open");
-  if (e.target.closest(".menu-toggle")) document.querySelector(".menu").classList.toggle("open");
+  if (e.target.closest(".menu-toggle")) setMenu(!document.body.classList.contains("menu-open"));
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && document.body.classList.contains("menu-open")) setMenu(false);
+});
+// Back from a page restored from the cache: the drawer starts closed.
+window.addEventListener("pageshow", () => setMenu(false));
+window.matchMedia("(min-width: 901px)").addEventListener("change", (m) => { if (m.matches) setMenu(false); });
+
+// Tables with a heading row show as cards on phones: each cell carries its column's heading.
+document.querySelectorAll("table.table").forEach((t) => {
+  const head = t.tHead && t.tHead.rows[0];
+  if (!head || t.classList.contains("no-stack")) return;
+  const labels = [];
+  for (const th of head.cells) for (let i = 0; i < (th.colSpan || 1); i++) labels.push(th.textContent.trim());
+  t.classList.add("stack");
+  for (const body of t.tBodies) for (const tr of body.rows) {
+    let col = 0;
+    for (const td of tr.cells) {
+      // A cell holding only an on/off switch needs no heading: it opens the card.
+      const onlySwitch = td.children.length === 1 && td.querySelector(":scope > form > .switch, :scope > .switch");
+      if (td.colSpan === 1 && labels[col] && !onlySwitch && !td.classList.contains("actions")) td.dataset.label = labels[col];
+      col += td.colSpan || 1;
+    }
+  }
 });
 
 document.addEventListener("submit", (e) => {

@@ -119,6 +119,7 @@ code, .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; 
 .alert-info { background: color-mix(in srgb, var(--info) 10%, var(--surface)); border-color: color-mix(in srgb, var(--info) 35%, transparent); }
 .apply-bar { position: sticky; top: 60px; z-index: 40; display: flex; align-items: center; justify-content: space-between; gap: 1rem; box-shadow: var(--shadow); }
 .apply-actions { display: flex; gap: .5rem; }
+.apply-short { display: none; }
 
 /* ---------- panels ---------- */
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); margin-bottom: 1.1rem; overflow: hidden; }
@@ -239,23 +240,83 @@ pre.code { margin: 0; padding: 1rem 1.1rem; background: var(--code-bg); color: v
 .login-box .btn { margin-top: 1.3rem; padding: .6rem; }
 
 /* ---------- small screens ---------- */
+.dash > * { min-width: 0; }
+.table td, p code, p .mono, .help code { overflow-wrap: anywhere; }
 @media (max-width: 900px) {
-  .dash { grid-template-columns: 1fr; }
+  .container { padding: 1rem .75rem 2rem; }
+  .dash { grid-template-columns: minmax(0, 1fr); }
   .form-row { grid-template-columns: 1fr; gap: .3rem; }
   .form-row > label, .form-row > .label { text-align: left; padding-top: 0; }
-  .menu-toggle { display: block; }
-  .menu { display: none; position: absolute; top: 52px; left: 0; right: 0; flex-direction: column; height: auto; background: var(--topbar); padding-bottom: .5rem; }
+  .topbar { padding: 0 .75rem; gap: .5rem; }
+  .menu-toggle { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; border-radius: 8px; }
+  .menu-toggle:hover, .menu-open .menu-toggle { background: var(--topbar-hover); }
+  /* The menu is a drawer below the bar: it scrolls by itself, and the page behind it does not. */
+  .menu {
+    display: none; position: fixed; top: 52px; left: 0; right: 0; bottom: 0; z-index: 60;
+    flex-direction: column; height: auto; background: var(--topbar);
+    overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+    padding: .25rem 0 2rem;
+  }
   .menu.open { display: flex; }
-  .dropdown { height: auto; }
-  .dropdown-label { height: 44px; width: 100%; }
-  .dropdown-menu { position: static; box-shadow: none; border: 0; border-radius: 0; background: var(--topbar-hover); }
-  .dropdown-menu a { color: var(--topbar-text); padding-left: 2rem; }
-  .dropdown:hover .dropdown-menu { display: none; }
+  body.menu-open { overflow: hidden; }
+  .dropdown { height: auto; border-bottom: 1px solid rgba(255, 255, 255, .06); }
+  .dropdown-label { height: 50px; width: 100%; padding: 0 1.1rem; font-size: 1.05rem; justify-content: space-between; }
+  .dropdown.open .caret { transform: rotate(180deg); }
+  .dropdown-menu { position: static; box-shadow: none; border: 0; border-radius: 0; background: var(--topbar-hover); padding: .25rem 0; }
+  .dropdown-menu a { color: var(--topbar-text); padding: .7rem 1.1rem .7rem 2rem; font-size: 1rem; }
+  .dropdown-menu a:hover, .dropdown-menu a[aria-current] { background: rgba(255, 255, 255, .06); }
+  .dropdown:hover .dropdown-menu, .dropdown:focus-within .dropdown-menu { display: none; }
   .dropdown.open .dropdown-menu { display: block; }
+  .topbar-right { gap: .25rem; }
   .topbar-right .host { display: none; }
-  .table { font-size: .85rem; }
-  .table th, .table td { padding: .45rem .5rem; }
-  .apply-bar { flex-direction: column; align-items: stretch; }
+  .user-link { margin-right: .25rem; }
+  .crumbs { font-size: 1.15rem; margin-bottom: .8rem; }
+  .apply-bar { top: 56px; padding: .5rem .75rem; font-size: .9rem; gap: .5rem; }
+  .apply-bar .apply-long { display: none; }
+  .apply-bar .apply-short { display: inline; }
+  .apply-bar > span:first-child { flex: 1 1 auto; min-width: 0; }
+  .apply-bar .apply-actions { flex-wrap: wrap; }
+  .apply-bar:has(.apply-short) .apply-actions { flex-wrap: nowrap; flex: none; }
+  .apply-bar:not(:has(.apply-short)) { flex-direction: column; align-items: stretch; }
+  .panel-heading { flex-wrap: wrap; }
+  .toolbar { gap: .5rem; }
+  .inline-add { flex-wrap: wrap; }
+  .inline-add input { max-width: none; flex: 1 1 12rem; }
+  .totp-setup .qr { width: 160px; }
+  /* Phones zoom into fields whose text is under 16px. */
+  input[type=text], input[type=password], input[type=number], input[type=search], select, textarea { font-size: 16px; }
+}
+
+/* Tables become one card per row on phones; app.js copies each column heading to its cells. */
+@media (max-width: 700px) {
+  .table.stack thead { display: none; }
+  .table.stack, .table.stack tbody, .table.stack tr, .table.stack td { display: block; width: 100%; }
+  .table.stack tr { padding: .55rem .9rem; border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; align-items: center; }
+  .table.stack tr:last-child { border-bottom: 0; }
+  .table.stack td { border: 0; padding: .15rem 0; display: flex; gap: .75rem; align-items: baseline; min-height: 0; }
+  .table.stack td:empty { display: none; }
+  .table.stack td[data-label]::before {
+    content: attr(data-label); flex: 0 0 7.5rem; color: var(--muted); font-size: .75rem;
+    text-transform: uppercase; letter-spacing: .04em; font-weight: 600;
+  }
+  /* Cells without a heading (status icons) share the card's first line. */
+  .table.stack td:not([data-label]):not(.actions):not([colspan]) { order: -1; width: auto; margin: 0 .6rem .3rem 0; }
+  .table.stack td.actions { width: auto; text-align: left; justify-content: flex-end; padding-top: .4rem; white-space: normal; flex-wrap: wrap; }
+  .table.stack td.actions::before { content: none; }
+  .table.stack td[colspan] { display: block; }
+  .table.stack td[colspan]::before { content: none; }
+  .table.stack td.empty { padding: 1rem 0; }
+  .table.stack tr.separator { padding: 0; }
+  .table.stack tr.separator td { padding: .5rem .9rem; }
+  .table.stack tr.separator td.actions { padding-top: 0; border-left: 4px solid var(--sep, var(--info)); background: color-mix(in srgb, var(--sep, var(--info)) 12%, var(--surface)); }
+  .table.stack .w-icon, .table.stack .w-badge { width: auto; }
+}
+
+/* Larger targets for fingers. */
+@media (pointer: coarse) {
+  .icon-btn { width: 2.5rem; height: 2.5rem; }
+  .btn-sm { padding: .45rem .8rem; }
+  .switch { padding: 5px 12px 5px 5px; }
 }
 .alias-chip { font-family: var(--mono, ui-monospace, monospace); font-size: .85em; padding: 1px 6px; border-radius: 4px; background: color-mix(in srgb, var(--info) 15%, transparent); color: var(--info); text-decoration: none; }
 
