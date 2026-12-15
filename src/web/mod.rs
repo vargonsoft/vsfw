@@ -64,9 +64,19 @@ struct Session {
     pending_import: Option<Arc<PendingImport>>,
 }
 
+type FileStamp = (std::time::SystemTime, u64);
+
+fn file_stamp(p: &std::path::Path) -> Option<FileStamp> {
+    let m = std::fs::metadata(p).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
 pub struct AppState {
     cfg: RwLock<Config>,
     cfg_path: PathBuf,
+    /// Modification time and size of the config file as last loaded or saved here, to notice
+    /// edits made outside the web interface (console, command line, a text editor).
+    cfg_stamp: Mutex<Option<FileStamp>>,
     state_dir: PathBuf,
     sessions: Mutex<HashMap<String, Session>>,
     /// Live apply state (see crate::apply).
@@ -195,15 +205,52 @@ impl AppState {
         self.cfg.read().await.clone()
     }
 
+    /// Load the config file again when it changed on disk since it was last loaded or
+    /// saved here. A file that does not load (a half-written edit) is reported and skipped:
+    /// the next check tries again. Returns true when the config was replaced.
+    pub async fn reload_if_changed(&self) -> bool {
+        let mut cur = self.cfg.write().await;
+        self.reload_locked(&mut cur)
+    }
+
+    fn reload_locked(&self, cur: &mut Config) -> bool {
+        let stamp = file_stamp(&self.cfg_path);
+        if stamp.is_none() || stamp == *self.cfg_stamp.lock().unwrap() {
+            return false;
+        }
+        match Config::load(&self.cfg_path) {
+            Ok(c) => {
+                *self.cfg_stamp.lock().unwrap() = stamp;
+                if c != *cur {
+                    eprintln!("{} changed on disk; reloaded.", self.cfg_path.display());
+                    if let Err(e) = crate::history::record(&self.state_dir, &c.to_toml().unwrap_or_default(), "", "edited outside the web interface") {
+                        eprintln!("Saving the configuration history failed: {e:#}");
+                    }
+                    *cur = c;
+                    return true;
+                }
+                false
+            }
+            Err(e) => {
+                eprintln!("{} changed on disk but does not load; keeping the previous configuration: {e:#}", self.cfg_path.display());
+                *self.cfg_stamp.lock().unwrap() = stamp;
+                false
+            }
+        }
+    }
+
     /// Apply a change to a copy of the config, save it, then swap it in.
     pub async fn mutate<F>(&self, f: F) -> Result<(), Vec<String>>
     where
         F: FnOnce(&mut Config) -> Result<(), Vec<String>>,
     {
         let mut cur = self.cfg.write().await;
+        // Never save over an edit made outside the web interface.
+        self.reload_locked(&mut cur);
         let mut next = cur.clone();
         f(&mut next)?;
         next.save(&self.cfg_path).map_err(|e| vec![format!("Failed to save the configuration: {e:#}")])?;
+        *self.cfg_stamp.lock().unwrap() = file_stamp(&self.cfg_path);
         let a = ACTOR.try_with(|a| a.clone()).unwrap_or_else(|_| Actor { user: String::new(), change: "web interface".into() });
         if let Err(e) = crate::history::record(&self.state_dir, &next.to_toml().unwrap_or_default(), &a.user, &a.change) {
             eprintln!("Saving the configuration history failed: {e:#}");
@@ -756,6 +803,7 @@ pub async fn serve(cfg_path: PathBuf, state_dir: PathBuf, listen: Option<String>
     let state_dir_for_traffic = state_dir.join("traffic.json");
     let st = Arc::new(AppState {
         cfg: RwLock::new(cfg),
+        cfg_stamp: Mutex::new(file_stamp(&cfg_path)),
         cfg_path,
         state_dir,
         sessions: Mutex::new(HashMap::new()),
@@ -767,6 +815,17 @@ pub async fn serve(cfg_path: PathBuf, state_dir: PathBuf, listen: Option<String>
         tls: std::sync::OnceLock::new(),
         acme_lock: tokio::sync::Mutex::new(()),
     });
+    // Pick up config edits made outside the web interface within a couple of seconds.
+    {
+        let st = st.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(2));
+            loop {
+                tick.tick().await;
+                st.reload_if_changed().await;
+            }
+        });
+    }
     // Sample the interface counters each second; keep the history on disk every 5 minutes.
     {
         let st = st.clone();
