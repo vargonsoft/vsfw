@@ -57,9 +57,11 @@ const labelTables = (root) => root.querySelectorAll("table.table").forEach((t) =
   for (const body of t.tBodies) for (const tr of body.rows) {
     let col = 0;
     for (const td of tr.cells) {
-      // A cell holding only an on/off switch needs no heading: it opens the card.
+      // The row's own on/off switch (column "On", or the first column) needs no heading: it
+      // opens the card. Any other switch (NTS, logging, ...) keeps its heading.
       const onlySwitch = td.children.length === 1 && td.querySelector(":scope > form > .switch, :scope > .switch");
-      if (td.colSpan === 1 && labels[col] && !onlySwitch && !td.classList.contains("actions")) td.dataset.label = labels[col];
+      const rowSwitch = onlySwitch && (col === 0 || /^(on|enabled?)$/i.test(labels[col] || ""));
+      if (td.colSpan === 1 && labels[col] && !rowSwitch && !td.classList.contains("actions")) td.dataset.label = labels[col];
       col += td.colSpan || 1;
     }
   }
@@ -115,8 +117,17 @@ labelTables(document);
 
 document.addEventListener("submit", (e) => {
   const msg = e.target.dataset.confirm;
-  if (msg && !window.confirm(msg)) e.preventDefault();
+  if (msg && !window.confirm(msg)) { e.preventDefault(); return; }
+  // Switches, row buttons and forms come back to the same page: keep the scroll position.
+  sessionStorage.setItem("vsfw-scroll", JSON.stringify({ path: location.pathname, y: scrollY, at: Date.now() }));
 });
+(() => {
+  const saved = JSON.parse(sessionStorage.getItem("vsfw-scroll") || "null");
+  sessionStorage.removeItem("vsfw-scroll");
+  if (saved && saved.path === location.pathname && Date.now() - saved.at < 30000 && !location.hash) {
+    window.scrollTo(0, saved.y);
+  }
+})();
 
 // Pickers: show the free-form field only when "other" is selected.
 document.addEventListener("change", (e) => {
