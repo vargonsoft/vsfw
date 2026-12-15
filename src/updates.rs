@@ -151,7 +151,9 @@ pub fn last_run_log(max: usize) -> String {
 pub fn tidy_run_log(journal: &str, max: usize) -> String {
     let lines: Vec<&str> = journal.lines().collect();
     let start = lines.iter().rposition(|l| l.contains(&format!("Started {NOW_UNIT}"))).unwrap_or(0);
-    let run = &lines[start..];
+    // systemd logs these after the transient unit is collected; they are not part of the run.
+    let run: Vec<&str> = lines[start..].iter().copied().filter(|l| !l.contains("Failed to open /run/systemd/transient/")).collect();
+    let run = &run[..];
     let run = &run[run.len().saturating_sub(max)..];
     run.iter()
         .map(|l| {
@@ -181,7 +183,8 @@ mod tests {
 2026-12-13T04:00:09-05:00 fw vsfw[10]: old run
 2026-12-14T22:50:00-05:00 fw systemd[1]: Started vsfw-upgrade-now.service - vsfw: install updates now.
 2026-12-14T22:50:02-05:00 fw vsfw[20]: Unpacking openssl (3.5.10-1~deb13u1) over (3.5.4-1~deb13u1) ...
-2026-12-14T22:50:30-05:00 fw systemd[1]: vsfw-upgrade-now.service: Deactivated successfully.";
+2026-12-14T22:50:30-05:00 fw systemd[1]: vsfw-upgrade-now.service: Deactivated successfully.
+2026-12-14T22:52:00-05:00 fw systemd[1]: vsfw-upgrade-now.service: Failed to open /run/systemd/transient/vsfw-upgrade-now.service: No such file or directory";
         let t = tidy_run_log(j, 100);
         assert!(!t.contains("old run"), "{t}");
         assert!(t.starts_with("22:50:00 systemd[1]: Started vsfw-upgrade-now"), "{t}");
