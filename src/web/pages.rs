@@ -243,7 +243,7 @@ fn dns_servers_panel(c: &Config) -> Markup {
                         tr class=[(!on).then_some("disabled")] {
                             td {
                                 @if c.system.isp_dns { (switch_btn(&format!("/system/dns/toggle?addr={}", enc(&l.address)), on, "this DNS server", None)) }
-                                @else { span.badge.badge-muted { "Not used" } }
+                                @else { span.badge.badge-muted title="Use ISP servers is off (below)" { "Not used" } }
                             }
                             td.mono { (l.address) }
                             td { "ISP (" (source_label(&l.source)) " on " (iface_of(&l.device)) ")" }
