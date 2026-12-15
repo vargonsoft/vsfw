@@ -1398,6 +1398,12 @@ pub struct Dns {
     pub tls_servers: Vec<DotServer>,
     /// resolver: validate answers with DNSSEC.
     pub dnssec: bool,
+    /// Secondary DNS servers (addresses) allowed to copy the local domain's zone, DHCP
+    /// names included, by zone transfer (AXFR). Empty: no zone transfers.
+    pub secondaries: Vec<String>,
+    /// SOA refresh in seconds: how often secondaries check the zone for changes
+    /// (dnsmasq sends no NOTIFY).
+    pub zone_refresh: u32,
 }
 
 /// A DNS over TLS server: its address and the name its certificate must carry
@@ -1426,6 +1432,19 @@ pub fn validate_dns_upstream(d: &Dns) -> Vec<String> {
     if d.upstream == "tls" && d.tls_servers.is_empty() {
         e.push("DNS over TLS needs at least one server.".into());
     }
+    for a in &d.secondaries {
+        if a.parse::<std::net::IpAddr>().is_err() {
+            e.push(format!("Secondary DNS servers: '{a}' is not an IP address."));
+        }
+    }
+    if !d.secondaries.is_empty() {
+        if !d.enabled {
+            e.push("Zone transfers to secondary DNS servers need the DNS forwarder on.".into());
+        }
+        if !(30..=86400).contains(&d.zone_refresh) {
+            e.push("The zone refresh must be between 30 and 86400 seconds.".into());
+        }
+    }
     for s in &d.tls_servers {
         if s.address.parse::<std::net::IpAddr>().is_err() {
             e.push(format!("DNS over TLS: '{}' is not an IP address.", s.address));
@@ -1451,6 +1470,8 @@ impl Default for Dns {
             upstream: "plain".into(),
             tls_servers: vec![],
             dnssec: true,
+            secondaries: vec![],
+            zone_refresh: 60,
         }
     }
 }
@@ -2552,6 +2573,20 @@ pub fn validate(c: &Config) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn secondaries_validation() {
+        let mut d = Dns { secondaries: vec!["192.168.50.51".into(), "fd00::53".into()], ..Default::default() };
+        assert!(validate_dns_upstream(&d).is_empty());
+        d.secondaries.push("dns2.example".into());
+        assert!(validate_dns_upstream(&d).iter().any(|e| e.contains("'dns2.example' is not an IP address")));
+        d.secondaries.pop();
+        d.zone_refresh = 5;
+        assert!(validate_dns_upstream(&d).iter().any(|e| e.contains("between 30 and 86400")));
+        d.zone_refresh = 60;
+        d.enabled = false;
+        assert!(validate_dns_upstream(&d).iter().any(|e| e.contains("need the DNS forwarder on")));
+    }
+
     use super::*;
 
     #[test]

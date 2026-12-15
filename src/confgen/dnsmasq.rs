@@ -57,8 +57,14 @@ pub fn generate(c: &Config) -> String {
         let fqdn = if domain.is_empty() { c.system.hostname.clone() } else { format!("{}.{domain}", c.system.hostname) };
         let lans: Vec<&Interface> = c.active().filter(|i| !i.is_wan()).collect();
         if is_hostname(&c.system.hostname) && !lans.is_empty() {
-            l!("# The firewall's own name: its address on the interface the query arrives on.");
-            l!("localise-queries");
+            // localise-queries makes dnsmasq (2.91, 2.92) refuse every zone transfer; with
+            // secondaries, the name resolves to all of the firewall's LAN addresses instead.
+            if lans.len() > 1 && (dns.secondaries.is_empty() || domain.is_empty()) {
+                l!("# The firewall's own name: its address on the interface the query arrives on.");
+                l!("localise-queries");
+            } else {
+                l!("# The firewall's own name: its LAN address(es).");
+            }
             for i in &lans {
                 l!("interface-name={fqdn},{}", i.device);
                 if !domain.is_empty() {
@@ -79,6 +85,20 @@ pub fn generate(c: &Config) -> String {
         }
         if !dns.register_dhcp {
             l!("dhcp-ignore-names");
+        }
+        if !dns.secondaries.is_empty() && !domain.is_empty() {
+            l!("");
+            l!("# Zone transfers of {domain} (host names, DHCP names included) to the secondary");
+            l!("# DNS servers. dnsmasq sends no NOTIFY: they check the serial every refresh, and");
+            l!("# the serial (start time to begin with) goes up when DHCP names change.");
+            l!("auth-server={fqdn}");
+            let mut nets: Vec<String> = lans.iter().filter_map(|i| i.net4()).collect();
+            // The interfaces' IPv6 subnets, which follow a changing delegated prefix.
+            nets.extend(lans.iter().map(|i| format!("{}/6", i.device)));
+            l!("auth-zone={domain},{}", nets.join(","));
+            let refresh = dns.zone_refresh.max(30);
+            l!("auth-soa=0,hostmaster.{domain},{refresh},{},604800", (refresh / 2).max(15));
+            l!("auth-peer={}", dns.secondaries.join(","));
         }
         if !dns.host_overrides.is_empty() {
             l!("");
@@ -320,6 +340,28 @@ mod tests {
         assert!(s.contains("dhcp-option=tag:lan_h1,option:dns-server,1.1.1.1"));
         assert!(s.contains("dhcp-boot=tag:lan,tag:efi64,boot.efi,,10.20.30.5"));
         assert!(s.contains("host-record=firewall.example.test,firewall,10.20.30.1"));
+    }
+
+    #[test]
+    fn zone_transfers_to_secondaries() {
+        let mut c = sample();
+        let s = generate(&c);
+        assert!(!s.contains("auth-"), "off unless secondaries are set");
+        assert!(s.contains("localise-queries"), "two LANs, no secondaries: answers per interface");
+        c.dns.secondaries = vec!["10.20.30.51".into(), "10.20.30.52".into()];
+        let s = generate(&c);
+        assert!(s.contains(
+            "auth-server=pfSense.example.test\n\
+             auth-zone=example.test,10.20.30.0/24,10.40.0.0/24,ens19/6,ens19.10/6\n\
+             auth-soa=0,hostmaster.example.test,60,30,604800\n\
+             auth-peer=10.20.30.51,10.20.30.52\n"
+        ));
+        assert!(!s.contains("localise-queries"), "it makes dnsmasq refuse zone transfers");
+        c.dns.zone_refresh = 300;
+        assert!(generate(&c).contains("auth-soa=0,hostmaster.example.test,300,150,604800"));
+        // No domain: no zone.
+        c.system.domain.clear();
+        assert!(!generate(&c).contains("auth-"));
     }
 
     #[test]

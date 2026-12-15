@@ -485,6 +485,19 @@ pub async fn static6_delete(State(st): State<S>, Extension(s): Extension<Sess>, 
 
 // ---------- DNS forwarder ----------
 
+/// unbound configuration for a secondary of the local domain's zone.
+fn unbound_secondary(c: &Config) -> String {
+    let d = &c.system.domain;
+    let mut s = format!("auth-zone:\n    name: \"{d}.\"\n");
+    for ip in c.lans().filter(|i| i.enabled).filter_map(|i| i.ip4()) {
+        s.push_str(&format!("    primary: {ip}\n"));
+    }
+    s.push_str(&format!(
+        "    zonefile: \"/var/lib/unbound/{d}.zone\"\n    for-downstream: yes\n    for-upstream: yes\n    fallback-enabled: yes\n"
+    ));
+    s
+}
+
 fn dns_form(c: &Config, errs: &[String]) -> Markup {
     let d = &c.dns;
     let unbound = std::path::Path::new("/usr/sbin/unbound").exists();
@@ -515,6 +528,27 @@ fn dns_form(c: &Config, errs: &[String]) -> Markup {
                 (check_field("Rebind protection", "rebind_protection", d.rebind_protection, "Discard upstream responses that resolve to private addresses", "Mitigates DNS rebinding attacks."))
                 (textarea_field("Rebind exceptions", "rebind_ok_domains", &d.rebind_ok_domains.join("\n"), 2, "Domains exempt from rebind protection, one per line. Example: plex.direct."))
                 (textarea_field("Custom options", "custom_options", &d.custom_options.join("\n"), 3, "Additional dnsmasq directives, one per line, passed through unchanged. Syntax is verified when changes are applied."))
+            }))
+            (panel("Secondary DNS Servers", html! {
+                (textarea_field("Secondary servers", "secondaries", &d.secondaries.join("\n"), 2,
+                    "Addresses of DNS servers allowed to copy the local domain's zone (host overrides, static mappings and DHCP client names) by zone transfer, one per line. They then answer local names themselves, also while this firewall is down. Reverse (PTR) lookups are not part of the copy: keep forwarding those to this firewall. Leave blank for no zone transfers."))
+                (number_field("Zone refresh (seconds)", "zone_refresh", d.zone_refresh,
+                    "How often the secondaries check for changes; a new DHCP name reaches them within this time. 30 to 86400."))
+                @if c.lans().filter(|i| i.enabled).count() > 1 && !d.secondaries.is_empty() {
+                    div.form-row { span.label {} div.field.help {
+                        "With zone transfers on, the firewall's own name resolves to all of its LAN addresses, not only the one on the asking client's interface: dnsmasq cannot transfer zones while it answers per interface."
+                    } }
+                }
+                @if !d.secondaries.is_empty() {
+                    @if c.system.domain.is_empty() {
+                        div.form-row { span.label {} div.field { span.text-danger { "No domain is set in System › General Setup, so there is no zone to transfer." } } }
+                    } @else {
+                        div.form-row { span.label { "Secondary setup" } div.field {
+                            div.help { "On each secondary running unbound, in place of a forward-zone for " span.mono { (c.system.domain) } ":" }
+                            pre.code { (unbound_secondary(c)) }
+                        } }
+                    }
+                }
             }))
             (save_bar(""))
         }
@@ -648,6 +682,8 @@ pub async fn dns_save(State(st): State<S>, Extension(s): Extension<Sess>, Form(f
             d.rebind_protection = fon(&f, "rebind_protection");
             d.rebind_ok_domains = doms;
             d.custom_options = custom;
+            d.secondaries = flist(&f, "secondaries");
+            d.zone_refresh = fnum(&f, "zone_refresh").unwrap_or(60);
             let e = validate_dns_upstream(d);
             if !e.is_empty() {
                 return Err(e);
@@ -1088,4 +1124,17 @@ pub async fn ddns_service(State(st): State<S>, Extension(s): Extension<Sess>, Fo
         })
         .await;
     after(&st, &s, r, "/services/ddns", if on { "Dynamic DNS service enabled. Updates begin after the changes are applied." } else { "Dynamic DNS service disabled." }).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unbound_snippet_names_the_zone_and_primaries() {
+        let c = crate::confgen::tests::sample();
+        let s = unbound_secondary(&c);
+        assert!(s.starts_with("auth-zone:\n    name: \"example.test.\"\n    primary: 10.20.30.1\n    primary: 10.40.0.1\n"));
+        assert!(s.contains("zonefile: \"/var/lib/unbound/example.test.zone\""));
+    }
 }
