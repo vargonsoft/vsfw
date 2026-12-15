@@ -99,6 +99,7 @@ pub async fn dashboard(State(st): State<S>, Extension(s): Extension<Sess>) -> Re
                                     td {
                                         @if let Some(r) = role(&i.name) { strong { (r) } br; }
                                         span.muted { (i.name) }
+                                        @if !i.mac.is_empty() { br; span.mono.muted.small title="MAC address" { (i.mac) } }
                                     }
                                     td {
                                         @if i.up { span.badge.badge-ok { "up" } } @else { span.badge.badge-bad { "down" } }
@@ -433,6 +434,9 @@ pub async fn assignments(State(st): State<S>, Extension(s): Extension<Sess>) -> 
                             td.mono {
                                 (i.device)
                                 @if i.is_vlan() { br; span.muted { "VLAN " (i.vlan_tag) " on " (i.vlan_parent) } }
+                                @if let Some(m) = ifs.iter().find(|x| x.name == i.device).map(|x| &x.mac).filter(|m| !m.is_empty()) {
+                                    br; span.muted.small title="MAC address" { (m) }
+                                }
                             }
                             td.mono { (i.ipv4) }
                             td.mono { @if i.ipv6 == "track" { "track " (i.track_interface) } @else { (i.ipv6) } }
