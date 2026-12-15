@@ -118,15 +118,12 @@ impl Con<'_> {
             let live = run("ip", &["-br", "addr", "show", "dev", &i.device]);
             let mut f = live.split_whitespace();
             let state = f.nth(1).unwrap_or("missing");
-            let addrs: Vec<&str> = f.filter(|a| !a.starts_with("fe80")).collect();
-            println!(
-                " {:<10} {:<10} {:<8} {:<20} {}",
-                i.label(),
-                i.device,
-                state,
-                i.ipv4,
-                if addrs.is_empty() { "-".to_string() } else { addrs.join(" ") }
-            );
+            // Addresses only (ip also prints "metric 1024" and the like), one per line.
+            let addrs: Vec<&str> = f.filter(|a| a.contains('/') && !a.starts_with("fe80")).collect();
+            println!(" {:<10} {:<10} {:<8} {:<20} {}", i.label(), i.device, state, i.ipv4, addrs.first().unwrap_or(&"-"));
+            for a in addrs.iter().skip(1) {
+                println!(" {:<51} {a}", "");
+            }
         }
         let port = c.management.webui_port;
         for i in c.lans() {
