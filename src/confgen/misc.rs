@@ -53,12 +53,19 @@ pub const UPNP_LEASES: &str = "/var/lib/vsfw/upnp.leases";
 /// ruleset with the mappings of that moment, which the new miniupnpd would not know about;
 /// it adds the mappings in its lease file again itself. No StateDirectory=: for this root
 /// service systemd would chown /var/lib/vsfw (the web interface's, owned by vsfw) to root.
+/// miniupnpd runs as a daemon (as in Debian's own unit): its foreground option `-d`
+/// is debug mode, which logged every discovery packet (about 70,000 lines an hour
+/// on a home network) and pushed everything else out of the journal.
+pub const MINIUPNPD_PID: &str = "/run/vsfw-miniupnpd.pid";
+
 pub fn miniupnpd_unit() -> String {
     let flush = ["upnp_forward", "upnp_prerouting", "upnp_postrouting"].map(|ch| format!("-/usr/sbin/nft flush chain inet vsfw {ch}"));
-    unit("UPnP and NAT-PMP (miniupnpd)", &format!("/usr/sbin/miniupnpd -d -f {GEN_DIR}/miniupnpd.conf")).replace(
-        "ExecStart=",
-        &format!("{}ExecStart=", flush.iter().map(|f| format!("ExecStartPre={f}\n")).collect::<String>()),
-    )
+    unit("UPnP and NAT-PMP (miniupnpd)", &format!("/usr/sbin/miniupnpd -f {GEN_DIR}/miniupnpd.conf -P {MINIUPNPD_PID}"))
+        .replace("Type=simple\n", &format!("Type=forking\nPIDFile={MINIUPNPD_PID}\n"))
+        .replace(
+            "ExecStart=",
+            &format!("{}ExecStart=", flush.iter().map(|f| format!("ExecStartPre={f}\n")).collect::<String>()),
+        )
 }
 
 /// Stable UUID-shaped id from the hostname, so UPnP clients see the same router across restarts.
@@ -154,6 +161,11 @@ mod tests {
         let pre = u.find("ExecStartPre=-/usr/sbin/nft flush chain inet vsfw upnp_forward").unwrap();
         assert!(pre < u.find("ExecStart=/usr/sbin/miniupnpd").unwrap());
         assert!(!u.contains("StateDirectory"), "would chown /var/lib/vsfw to root");
+        // A daemon, not debug mode (-d logs every packet).
+        assert!(u.contains("Type=forking\nPIDFile=/run/vsfw-miniupnpd.pid\n"), "{u}");
+        assert!(u.contains("ExecStart=/usr/sbin/miniupnpd -f /etc/vsfw/generated/miniupnpd.conf -P /run/vsfw-miniupnpd.pid\n"), "{u}");
+        assert!(!u.contains(" -d "), "{u}");
+        assert_eq!(u.matches("ExecStartPre=").count(), 3);
     }
 
     #[test]
