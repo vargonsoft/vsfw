@@ -101,6 +101,18 @@ vsfw imports a pfSense `config.xml` and reports anything it cannot carry over.
 - **Every saved configuration is kept in a history**, with who changed it
   and when.
 
+## Requirements
+
+vsfw is small:
+- **Memory:** 256 MB of RAM.
+- **Disk:** 512 MB. 1 GB is recommended:
+  - a kernel update keeps two kernels for a while;
+  - installing Tailscale needs 200 MB free.
+- **CPU:** x86-64 for the disk images. The package builds anywhere Debian 13
+  and Rust run.
+- **Network:** two network ports, or one with VLANs.
+- **Hardware:** physical or virtual, such as Proxmox or another KVM host.
+
 ## Install
 
 ### Disk image
