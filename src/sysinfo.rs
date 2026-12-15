@@ -128,6 +128,28 @@ pub fn interfaces() -> Vec<IfInfo> {
     out
 }
 
+/// Total and idle CPU time (jiffies, all CPUs) from the "cpu" line of /proc/stat.
+/// Idle includes iowait; guest time is already counted in user and nice.
+pub fn parse_cpu_times(stat: &str) -> Option<(u64, u64)> {
+    let line = stat.lines().find(|l| l.starts_with("cpu "))?;
+    let v: Vec<u64> = line.split_whitespace().skip(1).take(8).filter_map(|x| x.parse().ok()).collect();
+    if v.len() < 5 {
+        return None;
+    }
+    Some((v.iter().sum(), v[3] + v[4]))
+}
+
+pub fn cpu_times() -> Option<(u64, u64)> {
+    parse_cpu_times(&read("/proc/stat"))
+}
+
+/// CPU use in percent between two readings (oldest, newest).
+pub fn cpu_percent(a: (u64, u64), b: (u64, u64)) -> Option<f64> {
+    let total = b.0.checked_sub(a.0)?;
+    let idle = b.1.checked_sub(a.1)?;
+    (total > 0).then(|| (total.saturating_sub(idle)) as f64 * 100.0 / total as f64)
+}
+
 /// Prefixes delegated to a WAN device by DHCPv6 (from systemd-networkd), as "prefix/len".
 pub fn delegated(dev: &str) -> Vec<String> {
     parse_delegated(&run("networkctl", &["status", dev, "--json=short"]))
@@ -207,5 +229,22 @@ mod tests {
         let j = r#"{"Name":"ens18","DHCPv6Client":{"Prefixes":[{"Prefix":[32,1,13,184,18,0,0,0,0,0,0,0,0,0,0,0],"PrefixLength":56,"PreferredLifetimeUSec":1,"ValidLifetimeUSec":2}]}}"#;
         assert_eq!(super::parse_delegated(j), ["2001:db8:1200::/56"]);
         assert!(super::parse_delegated(r#"{"Name":"ens18"}"#).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod cpu_tests {
+    use super::*;
+
+    #[test]
+    fn cpu_use_from_proc_stat() {
+        let a = parse_cpu_times("cpu  100 0 100 700 100 0 0 0 0 0\ncpu0 1 2 3 4 5\n").unwrap();
+        assert_eq!(a, (1000, 800));
+        let b = parse_cpu_times("cpu  250 0 150 1450 150 0 0 0 0 0\n").unwrap();
+        // 1000 jiffies passed, 800 idle (750 idle + 50 iowait): 20 % busy.
+        assert_eq!(cpu_percent(a, b), Some(20.0));
+        assert_eq!(cpu_percent(b, a), None, "counters going backwards");
+        assert_eq!(cpu_percent(a, a), None, "no time passed");
+        assert!(parse_cpu_times("intr 1 2 3").is_none());
     }
 }

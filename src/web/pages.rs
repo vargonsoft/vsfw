@@ -79,6 +79,12 @@ pub async fn dashboard(State(st): State<S>, Extension(s): Extension<Sess>) -> Re
                         tr { th { "Kernel" } td { (si.kernel) } }
                         tr { th { "Version" } td { "vsfw " (env!("CARGO_PKG_VERSION")) } }
                         tr { th { "CPU" } td { (si.cpu_model) br; span.muted { (si.cpus) " CPUs" } } }
+                        tr { th { "CPU usage" } td {
+                            @match st.cpu_percent() {
+                                Some(p) => { (bar(p)) div.muted.small { "Last " (super::CPU_WINDOW) " seconds" } }
+                                None => span.muted { "Measuring…" }
+                            }
+                        } }
                         tr { th { "Uptime" } td { (fmt_uptime(si.uptime_secs)) } }
                         tr { th { "Load average" } td { (format!("{:.2}, {:.2}, {:.2}", si.load[0], si.load[1], si.load[2])) } }
                         tr { th { "Memory usage" } td { (bar(mem_pct)) div.muted { (fmt_kb(mem_used)) " of " (fmt_kb(si.mem_total_kb)) } } }

@@ -75,6 +75,8 @@ pub struct AppState {
     scheme: &'static str,
     /// Interface traffic history (Status > Traffic Graphs).
     traffic: Mutex<crate::traffic::Traffic>,
+    /// CPU time readings, one a second, the last few (for the dashboard's CPU usage).
+    cpu: Mutex<std::collections::VecDeque<(u64, u64)>>,
     /// The last two-factor time step used by each user (a code works once).
     totp_last: Mutex<HashMap<String, u64>>,
     /// The HTTPS server's certificate, replaced in place (System > Certificate).
@@ -279,6 +281,12 @@ impl AppState {
         self.sessions.lock().unwrap().get(&s.token).and_then(|x| x.pending_import.clone())
     }
 
+    /// CPU use in percent over the last `CPU_WINDOW` seconds (None until two readings exist).
+    pub fn cpu_percent(&self) -> Option<f64> {
+        let q = self.cpu.lock().unwrap();
+        crate::sysinfo::cpu_percent(*q.front()?, *q.back()?)
+    }
+
     pub fn apply_dir(&self) -> &std::path::Path {
         &self.apply_dir
     }
@@ -322,6 +330,9 @@ impl AppState {
 pub use crate::model::config_hash;
 
 /// Redirect after a POST, with a message shown on the next page.
+/// Seconds of CPU readings the dashboard's CPU usage spans.
+pub const CPU_WINDOW: usize = 5;
+
 pub fn back(st: &S, s: &Sess, to: &str, kind: &'static str, msg: impl Into<String>) -> Response {
     st.flash(s, kind, msg);
     Redirect::to(to).into_response()
@@ -751,6 +762,7 @@ pub async fn serve(cfg_path: PathBuf, state_dir: PathBuf, listen: Option<String>
         apply_dir,
         scheme: if dev_http { "http" } else { "https" },
         traffic: Mutex::new(crate::traffic::Traffic::load(&state_dir_for_traffic)),
+        cpu: Mutex::new(std::collections::VecDeque::new()),
         totp_last: Mutex::new(HashMap::new()),
         tls: std::sync::OnceLock::new(),
         acme_lock: tokio::sync::Mutex::new(()),
@@ -775,6 +787,13 @@ pub async fn serve(cfg_path: PathBuf, state_dir: PathBuf, listen: Option<String>
                 }
                 let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
                 st.traffic.lock().unwrap().sample(ms);
+                if let Some(t) = crate::sysinfo::cpu_times() {
+                    let mut q = st.cpu.lock().unwrap();
+                    q.push_back(t);
+                    while q.len() > CPU_WINDOW + 1 {
+                        q.pop_front();
+                    }
+                }
                 if n % (300 / crate::traffic::SAMPLE_SECS) == 0 {
                     let res = st.traffic.lock().unwrap().save(&path);
                     if let Err(e) = res {
