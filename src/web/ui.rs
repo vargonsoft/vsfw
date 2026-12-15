@@ -305,6 +305,16 @@ pub fn textarea_field(label: &str, name: &str, value: &str, rows: u32, h: &str) 
     }
 }
 
+/// A textarea whose help ends with a link (for example to the matching field on another page).
+pub fn textarea_field_link(label: &str, name: &str, value: &str, rows: u32, h: &str, link: (&str, &str)) -> Markup {
+    html! {
+        div.form-row id={ "row-" (name) } {
+            label for=(name) { (label) }
+            div.field { textarea id=(name) name=(name) rows=(rows) { (value) } div.help { (h) " " a href=(link.1) { (link.0) } } }
+        }
+    }
+}
+
 pub fn save_bar(cancel: &str) -> Markup {
     html! {
         div.form-actions {

@@ -414,3 +414,7 @@ ol.steps { margin: 0 0 1rem 1.2rem; padding: 0; }
 .table tr.sep-red { --sep: var(--danger); }
 .table tr.sep-gray { --sep: var(--muted); }
 .panel-heading .live-note { font-size: .75rem; font-weight: 400; }
+
+/* Jump links to a form field (#row-...): keep the row clear of the sticky header and mark it. */
+.form-row[id] { scroll-margin-top: 5rem; }
+.form-row:target { outline: 2px solid var(--accent, #e8553d); outline-offset: 4px; border-radius: 4px; }

@@ -108,7 +108,9 @@ fn dhcp_form(c: &Config, i: &Interface, d: &Dhcp4, errs: &[String]) -> Markup {
                 (text_field("Range start", "range_start", &d.range_start, ""))
                 (text_field("Range end", "range_end", &d.range_end, ""))
                 (number_field("Lease time (seconds)", "lease_secs", d.lease_secs, "Default lease duration. Example: 86400 (one day)."))
-                (textarea_field("DNS servers", "dns_servers", &d.dns_servers.join("\n"), 3, "DNS servers sent to clients. When blank, the firewall's own address is sent."))
+                (textarea_field_link("DNS servers", "dns_servers", &d.dns_servers.join("\n"), 3,
+                    "IPv4 DNS servers sent to clients. When blank, the firewall's own address is sent. IPv6 DNS servers are set on the DHCPv6 page:",
+                    ("IPv6 DNS servers", &format!("/services/dhcpv6/{}#row-dns_servers", i.id))))
                 (text_field("Domain name", "domain", &d.domain, "Domain name sent to clients. When blank, the system domain is used."))
                 (text_field("Domain search list", "domain_search", &d.domain_search.join(", "), "Comma-separated list of domains."))
             }))
@@ -323,7 +325,9 @@ fn dhcp6_form(c: &Config, i: &Interface, d: &Dhcp6, errs: &[String]) -> Markup {
                 (text_field("Range start", "range_start", &d.range_start, "Interface identifier appended to the prefix. Example: ::1000."))
                 (text_field("Range end", "range_end", &d.range_end, "Example: ::2000."))
                 (number_field("Lease time (seconds)", "lease_secs", d.lease_secs, ""))
-                (textarea_field("DNS servers", "dns_servers", &d.dns_servers.join("\n"), 3, "IPv6 DNS servers sent to clients, by DHCPv6 and in the router advertisements. When blank, the firewall's own address is sent. The domain of System > General Setup is sent as the search domain."))
+                (textarea_field_link("DNS servers", "dns_servers", &d.dns_servers.join("\n"), 3,
+                    "IPv6 DNS servers sent to clients, by DHCPv6 and in the router advertisements. When blank, the firewall's own address is sent. The domain of System > General Setup is sent as the search domain. IPv4 DNS servers are set on the DHCP page:",
+                    ("IPv4 DNS servers", &format!("/services/dhcp/{}#row-dns_servers", i.id))))
             }))
             (panel("Router Advertisement Timing", html! {
                 (select_field("Router priority", "ra_priority", &d.ra_priority, &[("high", "High"), ("medium", "Medium"), ("low", "Low")],
