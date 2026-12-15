@@ -56,7 +56,7 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
             path: "/etc/sysctl.d/90-vsfw.conf".into(),
             mode: 0o644,
             content: misc::sysctl(c),
-            purpose: "Kernel settings: IP forwarding".into(),
+            purpose: "Kernel settings: IP forwarding, unprivileged ping".into(),
             secret: false,
         },
     ];

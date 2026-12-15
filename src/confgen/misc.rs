@@ -18,6 +18,10 @@ net.ipv6.conf.all.accept_source_route = 0
 net.ipv4.tcp_syncookies = 1
 # Room for a busy home network's connections.
 net.netfilter.nf_conntrack_max = 65536
+# Any user may ping (ICMP sockets, no raw socket needed): the web interface runs
+# Diagnostics > Ping as an unprivileged user. Debian's default, from the optional
+# linux-sysctl-defaults package.
+net.ipv4.ping_group_range = 0 2147483647
 "
     )
 }
