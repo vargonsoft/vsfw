@@ -9,7 +9,7 @@ use maud::{Markup, PreEscaped, html};
 
 fn iface_tabs(c: &Config, active: &str) -> Markup {
     let items: Vec<(String, String)> = std::iter::once(("Floating".to_string(), format!("/firewall/rules/{FLOATING}")))
-        .chain(c.interfaces.iter().map(|i| (if i.enabled { i.label() } else { format!("{} (off)", i.label()) }, format!("/firewall/rules/{}", i.id))))
+        .chain(c.rule_ifaces().into_iter().map(|i| (if i.enabled { i.label() } else { format!("{} (off)", i.label()) }, format!("/firewall/rules/{}", i.id))))
         .collect();
     let refs: Vec<(&str, &str)> = items.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
     tabs(&refs, active)
@@ -112,6 +112,7 @@ pub async fn rules(State(st): State<S>, Extension(s): Extension<Sess>, Path(ifac
             "Rules on this tab control traffic that enters the firewall from " strong { (w.label()) } ", including traffic addressed to the firewall itself. "
             "Rules are evaluated top to bottom and the first match applies. Traffic that matches no rule is blocked. "
             @if w.is_wan() { "Inbound services for internal hosts are configured under " a href="/firewall/forwards" { "Port Forwards" } "." }
+            @if iface == TAILSCALE_ID { "Tailnet devices reach nothing here until a rule allows it: the firewall itself, the LANs, or the internet (exit node). Settings: " a href="/vpn/tailscale" { "VPN > Tailscale" } "." }
         }
         (panel_flush("Rules", html! {
             table.table.rules {
@@ -219,7 +220,7 @@ async fn floating(st: S, s: Sess) -> Response {
 }
 
 fn rule_form(c: &Config, r: &Rule, errs: &[String], cancel: &str) -> Markup {
-    let ifs = iface_choices(c, |_| true);
+    let ifs: Vec<(String, String)> = c.rule_ifaces().into_iter().map(|i| (i.id.clone(), i.label())).collect();
     let scheds: Vec<(String, String)> = std::iter::once((String::new(), "Always".to_string()))
         .chain(c.schedules.iter().map(|x| (x.name.clone(), if x.description.is_empty() { x.name.clone() } else { format!("{} ({})", x.name, x.description) })))
         .collect();
@@ -235,7 +236,7 @@ fn rule_form(c: &Config, r: &Rule, errs: &[String], cancel: &str) -> Markup {
                     div.form-row {
                         span.label { "Interfaces" }
                         div.field {
-                            @for i in &c.interfaces {
+                            @for i in c.rule_ifaces() {
                                 label.check { input type="checkbox" name={ "if_" (i.id) } checked[r.interfaces.contains(&i.id)]; " " (i.label()) }
                             }
                             div.help { "None checked: every interface." }
@@ -300,7 +301,7 @@ fn rule_from_form(c: &Config, f: &F) -> Rule {
         max_src_conn: num("max_src_conn"),
         max_src_rate: fget(f, "max_src_rate").replace(' ', ""),
         max_states: num("max_states"),
-        interfaces: if floating { c.interfaces.iter().filter(|i| fon(f, &format!("if_{}", i.id))).map(|i| i.id.clone()).collect() } else { vec![] },
+        interfaces: if floating { c.rule_ifaces().into_iter().filter(|i| fon(f, &format!("if_{}", i.id))).map(|i| i.id.clone()).collect() } else { vec![] },
         direction: if floating { fget(f, "direction") } else { "in".into() },
         color: String::new(),
         enabled: !fon(f, "disabled"),

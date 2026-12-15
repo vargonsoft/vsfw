@@ -5,6 +5,7 @@ mod pages;
 mod services;
 mod cert;
 mod updates;
+mod tailscale;
 mod notify;
 mod shaper;
 mod backup;
@@ -349,6 +350,11 @@ impl AppState {
 
     /// Run a vsfw subcommand as root (directly when already root, else via sudo).
     pub async fn privileged(&self, args: &[&str]) -> std::result::Result<String, String> {
+        self.privileged_input(args, None).await
+    }
+
+    /// privileged() with text on the command's standard input (secrets stay out of its arguments).
+    pub async fn privileged_input(&self, args: &[&str], input: Option<&str>) -> std::result::Result<String, String> {
         use std::os::unix::fs::MetadataExt;
         // After an upgrade the running binary shows as "<path> (deleted)"; the path holds the new one.
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -360,7 +366,19 @@ impl AppState {
             c
         };
         cmd.args(args);
-        let out = cmd.output().await.map_err(|e| format!("Failed to run vsfw as root: {e}"))?;
+        let out = match input {
+            None => cmd.output().await,
+            Some(text) => {
+                use tokio::io::AsyncWriteExt;
+                cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+                let mut child = cmd.spawn().map_err(|e| format!("Failed to run vsfw as root: {e}"))?;
+                if let Some(mut si) = child.stdin.take() {
+                    let _ = si.write_all(text.as_bytes()).await;
+                }
+                child.wait_with_output().await
+            }
+        };
+        let out = out.map_err(|e| format!("Failed to run vsfw as root: {e}"))?;
         let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         if out.status.success() { Ok(text) } else { Err(text) }
     }
@@ -651,6 +669,12 @@ fn router(st: S) -> Router {
         .route("/login/code", get(login_code_get).post(login_code_post))
         .route("/system/notifications", get(notify::view).post(notify::save))
         .route("/system/notifications/test", post(notify::test))
+        .route("/vpn/tailscale", get(tailscale::view).post(tailscale::save))
+        .route("/vpn/tailscale/install", post(tailscale::install))
+        .route("/vpn/tailscale/install-log", get(tailscale::install_log))
+        .route("/vpn/tailscale/login", post(tailscale::login))
+        .route("/vpn/tailscale/logout", post(tailscale::logout))
+        .route("/vpn/tailscale/domain", post(tailscale::use_domain))
         .route("/system/updates", get(updates::view).post(updates::save))
         .route("/system/updates/check", post(updates::check))
         .route("/system/updates/log", get(updates::log))

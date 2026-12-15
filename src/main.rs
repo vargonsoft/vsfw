@@ -23,6 +23,7 @@ mod pfsense;
 mod schedules;
 mod sqm;
 mod sysinfo;
+mod tailscale;
 mod web;
 
 use anyhow::{Context, Result, bail};
@@ -168,6 +169,15 @@ enum Cmd {
         #[arg(long, default_value = "/var/lib/vsfw/apply")]
         apply_dir: PathBuf,
     },
+    /// Tailscale: install, start-install, configure (vsfw-tailscale service), login [--key-stdin], logout, status, install-log. Needs root.
+    Tailscale {
+        action: String,
+        #[arg(long, default_value = tailscale::POLICY)]
+        policy: PathBuf,
+        /// login: read an auth key from standard input. Without it, a sign-in by link starts.
+        #[arg(long)]
+        key_stdin: bool,
+    },
     /// Monitor the WAN gateways (the vsfw-gwmon service).
     Gwmon {
         #[arg(long, default_value = gwmon::POLICY)]
@@ -229,6 +239,22 @@ fn main() -> Result<()> {
         }
         Cmd::Rollback { dir } => apply::rollback(&dir),
         Cmd::Gwmon { policy } => gwmon::run(&policy),
+        Cmd::Tailscale { action, policy, key_stdin } => match action.as_str() {
+            "install" => tailscale::install(),
+            "start-install" => tailscale::start_install(),
+            "configure" => tailscale::configure(&policy),
+            "login" => tailscale::login(key_stdin),
+            "logout" => tailscale::logout(),
+            "status" => {
+                print!("{}", tailscale::status_json());
+                Ok(())
+            }
+            "install-log" => {
+                print!("{}", updates::unit_run_log(tailscale::INSTALL_UNIT, 400));
+                Ok(())
+            }
+            _ => anyhow::bail!("unknown action '{action}' (install, start-install, configure, login, logout, status or install-log)"),
+        },
         Cmd::Updates { action, security, reboot, apply_dir } => match action.as_str() {
             "check" => updates::check(),
             "install" => updates::install(security, reboot, &apply_dir),

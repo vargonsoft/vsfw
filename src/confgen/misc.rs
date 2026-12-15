@@ -68,6 +68,29 @@ pub fn miniupnpd_unit() -> String {
         )
 }
 
+/// Tailscale: tailscaled (from Tailscale's package) runs while this unit is enabled; the
+/// unit applies vsfw's settings to it and can be restarted without disturbing the tailnet.
+pub fn tailscale_unit() -> String {
+    format!(
+        "# {HEADER}
+[Unit]
+Description=vsfw Tailscale settings
+Wants=tailscaled.service
+After=tailscaled.service network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart={} tailscale configure --policy {}
+
+[Install]
+WantedBy=multi-user.target
+",
+        crate::VSFW_BIN,
+        crate::tailscale::POLICY
+    )
+}
+
 /// Stable UUID-shaped id from the hostname, so UPnP clients see the same router across restarts.
 fn stable_uuid(seed: &str) -> String {
     let mut h: u128 = 0x6c62272e07bb014262b821756295c58d;

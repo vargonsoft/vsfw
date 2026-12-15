@@ -45,6 +45,7 @@ fn menu(ctx: &Ctx) -> Vec<(&'static str, Vec<(String, String)>)> {
                 s("NTP", "/services/ntp"),
             ],
         ),
+        ("VPN", vec![s("Tailscale", "/vpn/tailscale")]),
         (
             "Status",
             vec![s("Dashboard", "/"), s("Services", "/status/services"), s("Traffic Graphs", "/status/traffic"), s("DHCP Leases", "/status/leases"), s("UPnP Mappings", "/status/upnp"), s("Routes", "/status/routes"), s("Logs", "/status/logs"), s("Generated Config", "/status/generated"), s("Apply Log", "/status/apply"), s("Import pfSense Config", "/status/import")],

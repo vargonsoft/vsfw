@@ -38,6 +38,7 @@ pub const UNITS: &[(&str, &str)] = &[
     ("vsfw-tables", crate::VSFW_BIN),
     ("vsfw-sqm", crate::VSFW_BIN),
     ("vsfw-miniupnpd", "/usr/sbin/miniupnpd"),
+    ("vsfw-tailscale", "/usr/sbin/tailscaled"),
 ];
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -569,6 +570,10 @@ fn units(log: &mut Log) {
         } else {
             log.quiet("systemctl", &["disable", "--now", unit]);
         }
+    }
+    // Tailscale off: tailscaled (pulled in by vsfw-tailscale while on) stops too.
+    if !exists("/etc/systemd/system/vsfw-tailscale.service") && exists("/usr/sbin/tailscaled") {
+        log.quiet("systemctl", &["disable", "--now", "tailscaled.service"]);
     }
     // Timers. Automatic updates: the timer only (starting the service would install updates now).
     for t in ["vsfw-updates.timer", "vsfw-schedules.timer", "vsfw-tables.timer"] {

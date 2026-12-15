@@ -403,6 +403,28 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
             secret: false,
         });
     }
+    if c.tailscale.enabled {
+        let p = crate::tailscale::Policy {
+            hostname: c.tailscale.hostname.clone(),
+            routes: c.tailscale_routes(),
+            exit_node: c.tailscale.exit_node,
+            accept_routes: c.tailscale.accept_routes,
+        };
+        files.push(GenFile {
+            path: crate::tailscale::POLICY.into(),
+            mode: 0o644,
+            content: serde_json::to_string_pretty(&p).unwrap_or_default() + "\n",
+            purpose: "Tailscale settings applied by vsfw-tailscale".into(),
+            secret: false,
+        });
+        files.push(GenFile {
+            path: "/etc/systemd/system/vsfw-tailscale.service".into(),
+            mode: 0o644,
+            content: misc::tailscale_unit(),
+            purpose: "Starts tailscaled and applies the Tailscale settings".into(),
+            secret: false,
+        });
+    }
     if c.upnp.enabled {
         files.push(GenFile {
             path: format!("{GEN_DIR}/miniupnpd.conf"),

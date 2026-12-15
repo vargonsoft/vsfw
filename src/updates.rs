@@ -141,16 +141,26 @@ pub fn start_now() -> Result<()> {
 /// The messages of the latest "Install now" run, oldest first: from its last
 /// "Started" line in the journal, at most `max` lines. Empty when there is none.
 pub fn last_run_log(max: usize) -> String {
-    let Ok(out) = Command::new("journalctl").args(["--no-pager", "-q", "-o", "short-iso", "-n", "3000", "-u", NOW_UNIT]).output() else {
+    unit_run_log(NOW_UNIT, max)
+}
+
+/// The latest run of a transient unit's messages (see tidy_run_log).
+pub fn unit_run_log(unit: &str, max: usize) -> String {
+    let Ok(out) = Command::new("journalctl").args(["--no-pager", "-q", "-o", "short-iso", "-n", "3000", "-u", unit]).output() else {
         return String::new();
     };
-    tidy_run_log(&String::from_utf8_lossy(&out.stdout), max)
+    tidy_unit_log(&String::from_utf8_lossy(&out.stdout), unit, max)
 }
 
 /// Cut journal lines to the latest run and shorten each to "HH:MM:SS message".
+#[cfg(test)]
 pub fn tidy_run_log(journal: &str, max: usize) -> String {
+    tidy_unit_log(journal, NOW_UNIT, max)
+}
+
+pub fn tidy_unit_log(journal: &str, unit: &str, max: usize) -> String {
     let lines: Vec<&str> = journal.lines().collect();
-    let start = lines.iter().rposition(|l| l.contains(&format!("Started {NOW_UNIT}"))).unwrap_or(0);
+    let start = lines.iter().rposition(|l| l.contains(&format!("Started {unit}"))).unwrap_or(0);
     // systemd logs these after the transient unit is collected; they are not part of the run.
     let run: Vec<&str> = lines[start..].iter().copied().filter(|l| !l.contains("Failed to open /run/systemd/transient/")).collect();
     let run = &run[..];

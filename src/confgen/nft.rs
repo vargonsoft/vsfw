@@ -402,7 +402,11 @@ pub fn generate(c: &Config) -> String {
     let mut o = String::new();
     macro_rules! l { ($($t:tt)*) => {{ let _ = writeln!(o, $($t)*); }} }
 
-    let active: Vec<&Interface> = c.active().collect();
+    let mut active: Vec<&Interface> = c.active().collect();
+    // VPN > Tailscale: the tailnet is one more interface with rules of its own.
+    if c.tailscale.enabled && !active.iter().any(|i| i.id == crate::model::TAILSCALE_ID) {
+        active.push(crate::model::tailscale_iface());
+    }
     let wans: Vec<&Interface> = c.wans().collect();
     let wan_devs: Vec<String> = wans.iter().map(|w| w.device.clone()).collect();
     let mgmt_lan = c.mgmt_lan().map(|i| i.id.clone());
@@ -538,6 +542,9 @@ pub fn generate(c: &Config) -> String {
             let cert = &c.management.certificate;
             if cert.source == "acme" && cert.acme.challenge == "http" {
                 l!("\t\ttcp dport 80 accept comment \"ACME HTTP-01 validation (answered only while a certificate is requested)\"");
+            }
+            if c.tailscale.enabled && c.tailscale.direct_port {
+                l!("\t\tudp dport {} accept comment \"Tailscale direct connections\"", crate::model::TAILSCALE_PORT);
             }
             if !mgmt4.is_empty() {
                 l!("\t\tip saddr @mgmt_v4 tcp dport {ports} accept comment \"Management access from WAN\"");
@@ -715,6 +722,11 @@ pub fn generate(c: &Config) -> String {
             l!("\t\t{}", outbound_line(c, o));
         }
     }
+    if c.tailscale.enabled && c.tailscale.exit_node && !wan_devs.is_empty() {
+        let devs = dev_set(&wan_devs);
+        l!("\t\toifname {devs} ip saddr {} masquerade comment \"Tailscale exit node\"", crate::model::TAILNET_V4);
+        l!("\t\toifname {devs} ip6 saddr {} masquerade comment \"Tailscale exit node\"", crate::model::TAILNET_V6);
+    }
     let lan_nets: Vec<String> = c.lans().filter_map(|i| i.net4()).collect();
     let nat_devs: Vec<String> = wans.iter().filter(|w| w.outbound_nat).map(|w| w.device.clone()).collect();
     if mode == "manual" {
@@ -829,6 +841,29 @@ mod tests {
         c.logging.protect = false;
         let s = generate(&c);
         assert!(!s.contains("vsfw deny") && !s.contains("vsfw private"));
+    }
+
+    #[test]
+    fn tailscale_interface() {
+        let mut c = sample();
+        let off = generate(&c);
+        assert!(!off.contains("tailscale0") && !off.contains("41641"));
+        c.tailscale.enabled = true;
+        c.tailscale.exit_node = true;
+        c.rules.push(Rule { interface: "tailscale".into(), action: "pass".into(), description: "Tailnet to LAN".into(), destination: "lan".into(), ..Rule::default() });
+        let s = generate(&c);
+        assert!(s.contains("iifname \"tailscale0\" jump in_tailscale"), "{s}");
+        assert!(s.contains("iifname \"tailscale0\" jump fwd_tailscale"));
+        assert!(s.contains("chain rules_tailscale {\n\t\t"), "the rule lands in the tailnet's chain");
+        assert!(s.contains("udp dport 41641 accept comment \"Tailscale direct connections\""));
+        assert!(s.contains("ip saddr 100.64.0.0/10 masquerade comment \"Tailscale exit node\""));
+        // Nothing else from the tailnet is let in: the chains end in the default deny.
+        let ch = &s[s.find("chain in_tailscale").unwrap()..];
+        assert_eq!(&ch[..ch.find('}').unwrap()], "chain in_tailscale {\n\t\tjump rules_tailscale\n\t");
+        c.tailscale.exit_node = false;
+        c.tailscale.direct_port = false;
+        let s = generate(&c);
+        assert!(!s.contains("Tailscale exit node") && !s.contains("41641"));
     }
 
     #[test]

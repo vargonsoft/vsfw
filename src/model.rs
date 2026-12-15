@@ -52,6 +52,8 @@ pub struct Config {
     pub updates: Updates,
     pub notifications: Notifications,
     pub geoip: Geoip,
+    /// VPN > Tailscale.
+    pub tailscale: Tailscale,
 }
 
 /// Email and webhook notifications (the vsfw-notify service).
@@ -407,6 +409,7 @@ impl Default for Config {
             updates: Updates::default(),
             notifications: Notifications::default(),
             geoip: Geoip::default(),
+            tailscale: Tailscale::default(),
             ntp: Ntp::default(),
             system: System::default(),
             management: Management::default(),
@@ -1597,6 +1600,105 @@ impl Default for Upnp {
     }
 }
 
+/// VPN > Tailscale: the firewall as a node of a Tailscale network (tailnet).
+/// The tailscale package comes from Tailscale's own repository (VPN > Tailscale > Install).
+/// tailscaled leaves the firewall alone (netfilter mode off): traffic from the tailnet
+/// enters on the "tailscale" interface and only what its rules allow passes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Tailscale {
+    pub enabled: bool,
+    /// Name in the tailnet; blank: the firewall's host name.
+    pub hostname: String,
+    /// Subnet router: networks offered to the tailnet. LAN interface ids (their IPv4
+    /// network) or networks in CIDR notation.
+    pub advertise_routes: Vec<String>,
+    /// Offer the firewall as an exit node (tailnet devices send their internet traffic here).
+    pub exit_node: bool,
+    /// Use the routes other tailnet nodes offer (subnet routes), from the firewall and its LANs.
+    pub accept_routes: bool,
+    /// Accept direct connections from tailnet peers on the WAN (UDP 41641); otherwise
+    /// traffic may be relayed through Tailscale's DERP servers.
+    pub direct_port: bool,
+    /// The tailnet's MagicDNS domain (for example tail1234.ts.net), filled in from the
+    /// status after sign-in: names under it are resolved by Tailscale for the LANs.
+    pub magicdns_domain: String,
+}
+
+impl Default for Tailscale {
+    fn default() -> Self {
+        Tailscale { enabled: false, hostname: String::new(), advertise_routes: vec![], exit_node: false, accept_routes: false, direct_port: true, magicdns_domain: String::new() }
+    }
+}
+
+pub const TAILSCALE_ID: &str = "tailscale";
+pub const TAILSCALE_DEV: &str = "tailscale0";
+pub const TAILSCALE_PORT: u16 = 41641;
+/// Tailscale's address ranges: CGNAT IPv4 and its ULA IPv6 prefix.
+pub const TAILNET_V4: &str = "100.64.0.0/10";
+pub const TAILNET_V6: &str = "fd7a:115c:a1e0::/48";
+
+/// The tailnet as an interface for the firewall rules (not a network interface vsfw configures).
+pub fn tailscale_iface() -> &'static Interface {
+    static I: std::sync::OnceLock<Interface> = std::sync::OnceLock::new();
+    I.get_or_init(|| Interface {
+        id: TAILSCALE_ID.into(),
+        description: "Tailscale".into(),
+        enabled: true,
+        role: "tailscale".into(),
+        device: TAILSCALE_DEV.into(),
+        ipv4: "none".into(),
+        ipv6: "none".into(),
+        block_private: false,
+        block_bogons: false,
+        outbound_nat: false,
+        ..Interface::default()
+    })
+}
+
+pub fn validate_tailscale(c: &Config) -> Vec<String> {
+    let t = &c.tailscale;
+    let mut e = vec![];
+    if !t.hostname.is_empty() && !is_hostname(&t.hostname) {
+        e.push(format!("Tailscale: '{}' is not a valid host name.", t.hostname));
+    }
+    for r in &t.advertise_routes {
+        match c.iface(r) {
+            Some(i) if i.is_wan() || r == TAILSCALE_ID => e.push(format!("Tailscale: {} cannot be offered as a subnet.", i.label())),
+            Some(i) if i.net4().is_none() => e.push(format!("Tailscale: {} has no IPv4 network to offer.", i.label())),
+            Some(_) => {}
+            None if is_cidr4(r) || is_cidr6(r) => {}
+            None => e.push(format!("Tailscale: '{r}' is neither a LAN interface nor a network.")),
+        }
+    }
+    if !t.magicdns_domain.is_empty() && !t.magicdns_domain.split('.').all(|p| !p.is_empty() && p.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-')) {
+        e.push(format!("Tailscale: '{}' is not a domain.", t.magicdns_domain));
+    }
+    e
+}
+
+impl Config {
+    /// The interfaces firewall rules can be on: the configured ones, and the tailnet while Tailscale is on.
+    pub fn rule_ifaces(&self) -> Vec<&Interface> {
+        let mut v: Vec<&Interface> = self.interfaces.iter().collect();
+        if self.tailscale.enabled && !v.iter().any(|i| i.id == TAILSCALE_ID) {
+            v.push(tailscale_iface());
+        }
+        v
+    }
+
+    /// The networks the firewall offers the tailnet, in CIDR notation.
+    pub fn tailscale_routes(&self) -> Vec<String> {
+        let mut v: Vec<String> = vec![];
+        for n in self.tailscale.advertise_routes.iter().filter_map(|r| match self.iface(r) { Some(i) => i.net4(), None => Some(r.clone()) }) {
+            if !v.contains(&n) {
+                v.push(n);
+            }
+        }
+        v
+    }
+}
+
 // ---------- Config helpers ----------
 
 impl Config {
@@ -1648,6 +1750,9 @@ impl Config {
     }
 
     pub fn iface(&self, id: &str) -> Option<&Interface> {
+        if id == TAILSCALE_ID && self.tailscale.enabled && !self.interfaces.iter().any(|i| i.id == id) {
+            return Some(tailscale_iface());
+        }
         self.interfaces.iter().find(|i| i.id == id)
     }
 
@@ -2165,7 +2270,8 @@ pub fn validate_alias(c: &Config, a: &Alias) -> Vec<String> {
 /// Validate one firewall rule; returns human-readable problems.
 pub fn validate_rule(c: &Config, r: &Rule) -> Vec<String> {
     let mut e = vec![];
-    if c.iface(&r.interface).is_none() && !r.is_floating() {
+    // Rules of the tailnet stay while Tailscale is off (they are not applied then).
+    if c.iface(&r.interface).is_none() && !r.is_floating() && r.interface != TAILSCALE_ID {
         e.push(format!("Interface '{}' does not exist.", r.interface));
     }
     if r.is_separator() {
@@ -2604,6 +2710,7 @@ pub fn validate(c: &Config) -> Vec<String> {
             e.push(format!("DNS server {m}"));
         }
     }
+    e.extend(validate_tailscale(c));
     // Upstream servers come from the list, or from the ISP when a WAN uses DHCP.
     let isp = c.system.isp_dns && c.active().any(|i| i.is_wan() && (i.ipv4 == "dhcp" || i.ipv6 == "dhcp6"));
     if c.dns.enabled && c.system.dns_servers.is_empty() && !isp {
@@ -2614,6 +2721,27 @@ pub fn validate(c: &Config) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tailscale_settings() {
+        use super::*;
+        let mut c = crate::confgen::tests::sample();
+        let lan = c.lans().find(|i| i.net4().is_some()).unwrap().clone();
+        let wan = c.wans().next().unwrap().id.clone();
+        c.tailscale.advertise_routes = vec![lan.id.clone(), "10.99.0.0/16".into(), lan.id.clone()];
+        assert!(validate_tailscale(&c).is_empty());
+        assert_eq!(c.tailscale_routes(), vec![lan.net4().unwrap(), "10.99.0.0/16".to_string()]);
+        c.tailscale.advertise_routes = vec![wan, "nonsense".into()];
+        assert_eq!(validate_tailscale(&c).len(), 2);
+        // The tailnet is a rules interface only while Tailscale is on; its rules stay valid either way.
+        assert!(c.iface(TAILSCALE_ID).is_none());
+        c.rules.push(Rule { interface: TAILSCALE_ID.into(), action: "pass".into(), ..Rule::default() });
+        c.tailscale.advertise_routes.clear();
+        assert!(validate(&c).iter().all(|e| !e.contains("tailscale")), "{:?}", validate(&c));
+        c.tailscale.enabled = true;
+        assert_eq!(c.iface(TAILSCALE_ID).unwrap().device, TAILSCALE_DEV);
+        assert!(c.rule_ifaces().iter().any(|i| i.id == TAILSCALE_ID));
+    }
+
     #[test]
     fn upstream_dns_server_entries() {
         let c = Config { interfaces: vec![Interface { id: "lan".into(), device: "ens18".into(), ..Interface::default() }], ..Config::default() };

@@ -130,6 +130,16 @@ pub fn generate(c: &Config) -> String {
                 l!("rebind-domain-ok=/{d}/");
             }
         }
+        let ts = &c.tailscale;
+        if ts.enabled && !ts.magicdns_domain.is_empty() {
+            let d = ts.magicdns_domain.trim_end_matches('.');
+            l!("");
+            l!("# VPN > Tailscale: tailnet names (MagicDNS), answered by tailscaled");
+            l!("server=/{d}/100.100.100.100");
+            if dns.rebind_protection {
+                l!("rebind-domain-ok=/{d}/");
+            }
+        }
         if !dns.custom_options.is_empty() {
             l!("");
             l!("# Custom options");

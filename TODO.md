@@ -48,6 +48,7 @@ run against a real ISP.
 ## Later or maybe never
 
 - WireGuard VPN (most likely of the VPNs to be wanted), OpenVPN, IPsec.
+  Tailscale is done (VPN > Tailscale).
 - Multi-WAN: gateway groups for failover and load balancing.
 - PPPoE WAN.
 - mDNS repeater across VLANs (Avahi reflector), IGMP proxy (IPTV),
