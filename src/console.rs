@@ -137,7 +137,7 @@ impl Con<'_> {
         if let Some(p) = crate::apply::pending(self.apply_dir) {
             let left = p.deadline.saturating_sub(crate::apply::now());
             println!(" A change is waiting for confirmation; it is rolled back in {left} s.");
-        } else if crate::model::config_hash(&c) != crate::apply::applied_hash(self.apply_dir) {
+        } else if !crate::apply::is_applied(&c, self.apply_dir) {
             println!(" The configuration has changes that are not applied.");
         }
     }

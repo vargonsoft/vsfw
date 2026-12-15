@@ -273,7 +273,7 @@ impl AppState {
             user: s.user.clone(),
             hostname: cfg.system.hostname.clone(),
             domain: cfg.system.domain.clone(),
-            dirty: config_hash(&cfg) != crate::apply::applied_hash(&self.apply_dir),
+            dirty: !crate::apply::is_applied(&cfg, &self.apply_dir),
             pending: crate::apply::pending(&self.apply_dir).map(|p| p.deadline.saturating_sub(crate::apply::now())),
             flash,
             ifaces: cfg.interfaces.iter().map(|i| (i.id.clone(), i.label(), i.enabled)).collect(),
@@ -392,7 +392,6 @@ impl AppState {
     }
 }
 
-pub use crate::model::config_hash;
 
 /// Redirect after a POST, with a message shown on the next page.
 /// Seconds of CPU readings the dashboard's CPU usage spans.

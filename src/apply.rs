@@ -7,6 +7,9 @@
 //! - backup/:        copies of every file the pending change touched
 //! - ruleset.nft:    the live nftables ruleset before the pending change
 //! - applied.hash:   config hash of the last confirmed change
+//! - applied.toml:   the configuration of the last confirmed change (pending.toml until
+//!                   confirmed). Compared by content, so settings that a newer vsfw adds
+//!                   (with their defaults) do not count as changes.
 //! - last.log:       log of the last apply, confirm or rollback
 //!
 //! The rollback timer is a transient systemd unit, so it fires even if the
@@ -653,7 +656,37 @@ pub fn apply_config(config: &Path, dir: &Path, confirm_secs: u64) -> Result<()> 
     }
     let r = apply(&staged, dir, &crate::model::config_hash(&c), confirm_secs);
     let _ = std::fs::remove_dir_all(&staged);
+    if r.is_ok() {
+        // Readable by the web interface, like the configuration file itself.
+        let f = dir.join("pending.toml");
+        if write_private_like(&f, &c.to_toml()?, config).is_err() {
+            let _ = std::fs::remove_file(&f);
+        }
+    }
     r
+}
+
+/// Write a file with mode 0600 and the owner of `like`.
+fn write_private_like(path: &Path, text: &str, like: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    crate::write_file(path, text, 0o600)?;
+    let m = std::fs::metadata(like)?;
+    std::os::unix::fs::chown(path, Some(m.uid()), Some(m.gid()))?;
+    Ok(())
+}
+
+/// The configuration of the last confirmed change, when recorded (vsfw from 2026-12-15 on).
+pub fn applied_config(dir: &Path) -> Option<crate::model::Config> {
+    crate::model::Config::parse(&std::fs::read_to_string(dir.join("applied.toml")).ok()?).ok()
+}
+
+/// Whether `c` is the configuration in use: compared with the applied configuration
+/// when it is recorded, otherwise by hash.
+pub fn is_applied(c: &crate::model::Config, dir: &Path) -> bool {
+    match applied_config(dir) {
+        Some(a) => a == *c,
+        None => crate::model::config_hash(c) == applied_hash(dir),
+    }
 }
 
 fn apply(staged: &Path, dir: &Path, hash: &str, confirm_secs: u64) -> Result<()> {
@@ -847,6 +880,10 @@ pub fn confirm(dir: &Path) -> Result<()> {
     log.lines = last_log(dir).lines().map(String::from).collect();
     disarm(&mut log);
     std::fs::write(dir.join("applied.hash"), &p.hash)?;
+    // A change applied by an older vsfw has no pending.toml: the hash decides then.
+    if std::fs::rename(dir.join("pending.toml"), dir.join("applied.toml")).is_err() {
+        let _ = std::fs::remove_file(dir.join("applied.toml"));
+    }
     std::fs::remove_file(dir.join("pending.json"))?;
     let _ = std::fs::remove_dir_all(dir.join("backup"));
     log.info("Confirmed.");
@@ -934,6 +971,7 @@ pub fn rollback(dir: &Path) -> Result<()> {
     }
 
     let _ = std::fs::remove_file(dir.join("pending.json"));
+    let _ = std::fs::remove_file(dir.join("pending.toml"));
     let _ = std::fs::remove_dir_all(dir.join("backup"));
     let _ = std::fs::remove_file(&restore);
     log.info("Rolled back.");

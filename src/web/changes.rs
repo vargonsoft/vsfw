@@ -10,27 +10,31 @@ use maud::html;
 
 const HERE: &str = "/apply/changes";
 
-/// The applied configuration's text: the newest saved version whose hash is the
-/// applied hash. None when nothing was applied yet or that version is no longer kept.
-pub fn applied_text(state_dir: &std::path::Path, applied_hash: &str) -> Option<(history::Entry, String)> {
-    if applied_hash.is_empty() {
-        return None;
+/// The applied configuration's text, in this version's form (new settings with their
+/// defaults), and the saved version it matches. From applied.toml when recorded;
+/// otherwise the newest saved version with the applied hash. None when unknown.
+pub fn applied_text(state_dir: &std::path::Path, apply_dir: &std::path::Path) -> Option<(Option<history::Entry>, String)> {
+    let target = crate::apply::applied_config(apply_dir);
+    let hash = crate::apply::applied_hash(apply_dir);
+    let found = history::list(state_dir).into_iter().find_map(|e| {
+        let c = Config::parse(&history::read(state_dir, &e.id)?).ok()?;
+        let same = match &target { Some(t) => *t == c, None => !hash.is_empty() && config_hash(&c) == hash };
+        same.then_some((e, c))
+    });
+    match (target, found) {
+        (_, Some((e, c))) => Some((Some(e), c.to_toml().ok()?)),
+        (Some(t), None) => Some((None, t.to_toml().ok()?)),
+        (None, None) => None,
     }
-    history::list(state_dir).into_iter().find_map(|e| {
-        let text = history::read(state_dir, &e.id)?;
-        let c = Config::parse(&text).ok()?;
-        (config_hash(&c) == applied_hash).then_some((e, text))
-    })
 }
 
 pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
     let ctx = st.ctx(&s).await;
     let cur = st.config().await;
-    let hash = crate::apply::applied_hash(st.apply_dir());
     let dir = st.state_dir().to_path_buf();
-    let h = hash.clone();
-    let applied = tokio::task::spawn_blocking(move || applied_text(&dir, &h)).await.ok().flatten();
-    let pending = config_hash(&cur) != hash;
+    let adir = st.apply_dir().to_path_buf();
+    let applied = tokio::task::spawn_blocking(move || applied_text(&dir, &adir)).await.ok().flatten();
+    let pending = !crate::apply::is_applied(&cur, st.apply_dir());
     let can_apply = ctx.user_rec.as_ref().is_some_and(|u| u.can_edit_any());
     let body = html! {
         @if !pending {
@@ -39,7 +43,7 @@ pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
             p.lead { "Changes saved since the configuration was last applied. They take effect only when applied." }
             @match &applied {
                 Some((e, text)) => {
-                    p.small.muted { "Applied version: saved " (super::backup::when(e.time)) "." }
+                    @if let Some(e) = e { p.small.muted { "Applied version: saved " (super::backup::when(e.time)) "." } }
                     (panel("Applied → saved now", html! {
                         (super::backup::diff_table(text, &cur.to_toml().unwrap_or_default()))
                         p.help { "Passwords, password hashes and keys are hidden." }
@@ -72,9 +76,9 @@ pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
 }
 
 pub async fn discard(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
-    let hash = crate::apply::applied_hash(st.apply_dir());
     let dir = st.state_dir().to_path_buf();
-    let Some((_, text)) = tokio::task::spawn_blocking(move || applied_text(&dir, &hash)).await.ok().flatten() else {
+    let adir = st.apply_dir().to_path_buf();
+    let Some((_, text)) = tokio::task::spawn_blocking(move || applied_text(&dir, &adir)).await.ok().flatten() else {
         return back(&st, &s, HERE, "danger", "Not discarded: the applied configuration is not in the saved history.");
     };
     let next = match Config::parse(&text) {
@@ -92,21 +96,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finds_the_applied_version_by_hash() {
-        let dir = std::env::temp_dir().join(format!("vsfw-changes-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+    fn finds_the_applied_version() {
+        let base = std::env::temp_dir().join(format!("vsfw-changes-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (dir, adir) = (base.join("state"), base.join("apply"));
+        std::fs::create_dir_all(&adir).unwrap();
         let mut c = crate::confgen::tests::sample();
         let applied = c.to_toml().unwrap();
         history::record(&dir, &applied, "admin", "first").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(5));
         c.system.hostname = "changed".into();
         history::record(&dir, &c.to_toml().unwrap(), "admin", "second").unwrap();
-        let h = config_hash(&Config::parse(&applied).unwrap());
-        let (e, text) = applied_text(&dir, &h).expect("found");
-        assert_eq!(e.change, "first");
-        assert_eq!(text, applied);
-        assert!(applied_text(&dir, "nope").is_none());
-        assert!(applied_text(&dir, "").is_none());
-        std::fs::remove_dir_all(&dir).unwrap();
+        // By hash (a change applied by an older vsfw).
+        std::fs::write(adir.join("applied.hash"), config_hash(&Config::parse(&applied).unwrap())).unwrap();
+        let (e, text) = applied_text(&dir, &adir).expect("found");
+        assert_eq!((e.unwrap().change.as_str(), text.as_str()), ("first", applied.as_str()));
+        std::fs::write(adir.join("applied.hash"), "nope").unwrap();
+        assert!(applied_text(&dir, &adir).is_none());
+
+        // By content: written by an older vsfw, without a section this one adds.
+        let old = applied.split("\n[tailscale]").next().unwrap().to_string();
+        assert!(!old.contains("[tailscale]") && applied.contains("[tailscale]"), "the test needs the section to cut");
+        std::fs::write(adir.join("applied.toml"), &old).unwrap();
+        let (e, text) = applied_text(&dir, &adir).expect("found");
+        assert_eq!((e.unwrap().change.as_str(), text.as_str()), ("first", applied.as_str()));
+        let first = Config::parse(&applied).unwrap();
+        assert!(crate::apply::is_applied(&first, &adir), "new settings at their defaults are no change");
+        assert!(!crate::apply::is_applied(&c, &adir), "a real change still is");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }
