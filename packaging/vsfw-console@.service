@@ -14,6 +14,9 @@ Before=getty@%i.service serial-getty@%i.service
 # /dev/ttyS0; its sysfs type is 0, "unknown") skips the menu: the unit stays
 # inactive instead of failing. Screens (tty1) and other ports have no such check.
 ExecCondition=/bin/sh -c 'case "%I" in ttyS*) ! grep -qx 0 /sys/class/tty/%I/type ;; esac'
+# Network devices get their final names (enp0s2, ...) from udev during boot; a menu
+# shown before that lists kernel names (eth0) that are gone when the change is applied.
+ExecStartPre=-/usr/bin/udevadm settle --timeout=60
 ExecStart=/usr/sbin/vsfw console
 StandardInput=tty
 StandardOutput=tty

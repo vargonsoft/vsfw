@@ -2,22 +2,28 @@
 """Boot a vsfw image in QEMU (UEFI, 256 MB, two NICs) and set it up through the
 serial console menu, then sign in to the web interface from the LAN side.
 
-  python3 -I packaging/image/smoke-test.py target/image/vsfw-<ver>.qcow2
+  python3 -I packaging/image/smoke-test.py target/image/vsfw-<ver>-x86_64-uefi.qcow2
+  python3 -I packaging/image/smoke-test.py --bios target/image/vsfw-<ver>-x86_64-bios.qcow2
 
-Needs qemu-system-x86 and ovmf. Without KVM it runs emulated (a few minutes).
+--bios boots with QEMU's legacy BIOS (SeaBIOS) instead of UEFI firmware.
+Needs qemu-system-x86, and ovmf for UEFI. Without KVM it runs emulated (a few minutes).
 """
 import os, re, secrets, shutil, socket, ssl, subprocess, sys, tempfile, time, urllib.parse, http.client
 
-image = os.path.abspath(sys.argv[1])
+bios = "--bios" in sys.argv[1:]
+image = os.path.abspath([a for a in sys.argv[1:] if a != "--bios"][0])
 work = tempfile.mkdtemp(prefix="vsfw-smoke-")
 sock_path = os.path.join(work, "serial")
 log = open(os.path.join(work, "serial.log"), "w")
 subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-b", image, "-F", "qcow2", f"{work}/disk.qcow2", "2G"], check=True)
-shutil.copy("/usr/share/OVMF/OVMF_VARS_4M.fd", f"{work}/vars.fd")
+firmware = []
+if not bios:
+    shutil.copy("/usr/share/OVMF/OVMF_VARS_4M.fd", f"{work}/vars.fd")
+    firmware = ["-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
+                "-drive", f"if=pflash,format=raw,file={work}/vars.fd"]
 kvm = ["-enable-kvm", "-cpu", "host"] if os.access("/dev/kvm", os.W_OK) else []
 qemu = subprocess.Popen(["qemu-system-x86_64", *kvm, "-m", "256", "-smp", "2", "-machine", "q35",
-    "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
-    "-drive", f"if=pflash,format=raw,file={work}/vars.fd",
+    *firmware,
     "-drive", f"file={work}/disk.qcow2,if=virtio",
     "-netdev", "user,id=wan", "-device", "virtio-net-pci,netdev=wan",
     "-netdev", "user,id=lan,net=192.168.1.0/24,host=192.168.1.2,dhcpstart=192.168.1.200,hostfwd=tcp:127.0.0.1:18445-192.168.1.1:443",

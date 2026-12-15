@@ -3,8 +3,8 @@
 #   sh packaging/release.sh [--image] [--sign KEY] [--repo DIR]
 #
 # Output:
-#   target/release/<version>/  vsfw_<version>_<arch>.deb, with --image also
-#                              vsfw-<version>.qcow2 and vsfw-<version>.raw.zst;
+#   target/release/<version>/  vsfw_<version>_<arch>.deb, with --image also the disk
+#                              images vsfw-<version>-x86_64-{uefi,bios}.qcow2 and .raw.zst;
 #                              SHA256SUMS (and SHA256SUMS.asc with --sign)
 #   DIR (default target/apt)   an apt repository; publish it as is with any web server.
 #                              Each release's package is added to pool/, so the
@@ -50,9 +50,12 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 cp "$DEB" "$OUT/"
 if [ $IMAGE = 1 ]; then
-    sudo sh packaging/image/build-image.sh "$DEB" >/dev/null
-    cp "target/image/vsfw-$VERSION.qcow2" "$OUT/"
-    zstd -q -T0 -19 -f "target/image/vsfw-$VERSION.raw" -o "$OUT/vsfw-$VERSION.raw.zst"
+    for boot in uefi bios; do
+        sudo sh packaging/image/build-image.sh $( [ $boot = bios ] && echo --bios ) "$DEB" >/dev/null
+        img=vsfw-$VERSION-x86_64-$boot
+        cp "target/image/$img.qcow2" "$OUT/"
+        zstd -q -T0 -19 -f "target/image/$img.raw" -o "$OUT/$img.raw.zst"
+    done
 fi
 (cd "$OUT" && sha256sum -- * > SHA256SUMS)
 if [ -n "$KEY" ]; then

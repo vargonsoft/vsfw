@@ -14,7 +14,9 @@ run against a real ISP.
   QEMU, and running on the owner's Proxmox VM (UEFI), where a kernel update
   through apt (kernel-install writing the new entry to the ESP) worked on
   2026-12-14. Still to do:
-  - legacy BIOS boot (only UEFI now), and testing on real hardware;
+  - testing on real hardware (legacy BIOS boot exists since 2026-12-15:
+    `build-image.sh --bios`, tested under SeaBIOS in QEMU only; a GRUB
+    package update reinstalling the boot code is untested);
   - optional appliance-style updates (A/B root partitions, no apt).
 - **Dynamic DNS (built in).** Only Namecheap has run against the real
   service; the other 45 are built from their documented APIs and tested

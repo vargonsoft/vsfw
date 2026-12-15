@@ -83,18 +83,23 @@ apt (the `.sources` stanza is in the script's header).
 ## Disk image
 
 `packaging/image/build-image.sh` builds a minimal Debian 13 system with vsfw
-preinstalled: UEFI only (systemd-boot), x86-64, no documentation,
+preinstalled, x86-64, in two forms: UEFI (systemd-boot) and legacy BIOS
+such as SeaBIOS (`--bios`: GRUB). No documentation,
 translations or drivers a firewall does not use (graphics, sound, wireless,
 cameras, most file systems).
 
 ```sh
 sh packaging/build-deb.sh
-sudo sh packaging/image/build-image.sh       # target/image/vsfw-<version>.raw and .qcow2
-python3 -I packaging/image/smoke-test.py target/image/vsfw-<version>.qcow2
+sudo sh packaging/image/build-image.sh         # target/image/vsfw-<version>-x86_64-uefi.raw and .qcow2
+sudo sh packaging/image/build-image.sh --bios  # target/image/vsfw-<version>-x86_64-bios.raw and .qcow2
+python3 -I packaging/image/smoke-test.py target/image/vsfw-<version>-x86_64-uefi.qcow2
+python3 -I packaging/image/smoke-test.py --bios target/image/vsfw-<version>-x86_64-bios.qcow2
 ```
 
-Write the .raw file to a disk, or import the .qcow2 into a virtual machine
-with UEFI firmware (Proxmox: BIOS "OVMF (UEFI)"). The root partition grows
+Write the .raw file to a disk, or import the .qcow2 into a virtual machine:
+the uefi image with UEFI firmware (Proxmox: BIOS "OVMF (UEFI)", with an EFI
+disk without pre-enrolled keys), the bios image with legacy BIOS (Proxmox's
+default, SeaBIOS). The root partition grows
 to the size of the disk at first boot. The console (screen and serial port)
 opens the vsfw menu: assign the network ports, set the admin password, apply,
 then continue in the web interface. Root has no password; the menu has a
