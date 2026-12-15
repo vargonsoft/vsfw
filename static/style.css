@@ -437,3 +437,9 @@ th > button.sort:focus-visible { outline: 2px solid var(--primary); outline-offs
 th[aria-sort="ascending"] > button.sort::after { content: "▲"; opacity: .9; font-size: .7em; }
 th[aria-sort="descending"] > button.sort::after { content: "▼"; opacity: .9; font-size: .7em; }
 th[aria-sort] { color: var(--text); }
+
+/* Status > Client Usage: download and upload share of the busiest device */
+.table th.w-bar { width: 18%; }
+.usage-bar { display: flex; height: .55rem; border-radius: 999px; overflow: hidden; background: var(--surface-2); min-width: 4rem; }
+.usage-bar .dn { background: var(--series-in, #338ced); }
+.usage-bar .up { background: var(--series-out, #e76624); }

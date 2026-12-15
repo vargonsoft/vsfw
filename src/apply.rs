@@ -32,6 +32,7 @@ pub const UNITS: &[(&str, &str)] = &[
     ("vsfw-dot", crate::VSFW_BIN),
     ("vsfw-unbound", "/usr/sbin/unbound"),
     ("vsfw-gwmon", crate::VSFW_BIN),
+    ("vsfw-usage", crate::VSFW_BIN),
     ("vsfw-chrony", "/usr/sbin/chronyd"),
     ("vsfw-dnsmasq", "/usr/sbin/dnsmasq"),
     ("vsfw-ddns", crate::VSFW_BIN),

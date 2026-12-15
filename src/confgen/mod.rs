@@ -153,6 +153,15 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
             secret: false,
         });
     }
+    if c.wans().next().is_some() {
+        files.push(GenFile {
+            path: "/etc/systemd/system/vsfw-usage.service".into(),
+            mode: 0o644,
+            content: misc::unit("client usage counting (vsfw-usage)", &format!("{} usage watch", crate::VSFW_BIN)),
+            purpose: "Service that keeps the per-client usage totals (Status > Client Usage)".into(),
+            secret: false,
+        });
+    }
     files.push(GenFile {
         path: crate::dnswatch::POLICY.into(),
         mode: 0o644,

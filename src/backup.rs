@@ -35,6 +35,7 @@ pub const PATHS: &[(&str, &str)] = &[
     ("var/lib/vsfw/acme", "ACME account and state"),
     ("var/lib/vsfw/ddns-state.json", "Dynamic DNS state"),
     ("var/lib/vsfw/traffic.json", "Traffic graph data"),
+    ("var/lib/vsfw/usage.json", "Client usage data"),
     ("var/lib/vsfw/upnp.leases", "UPnP mappings"),
     ("var/lib/vsfw/backup-ssh", "Backup SSH key"),
     ("var/lib/misc/vsfw-dnsmasq.leases", "DHCP leases"),

@@ -14,6 +14,7 @@ mod diag;
 mod traffic;
 mod users;
 mod leases;
+mod usage;
 mod upnp;
 mod changes;
 mod logs;
@@ -725,6 +726,7 @@ fn router(st: S) -> Router {
         .route("/system/account/totp/disable", post(users::totp_disable))
         .route("/status/services", get(diag::services))
         .route("/status/traffic", get(traffic::view))
+        .route("/status/usage", get(usage::view))
         .route("/status/traffic/data", get(traffic::data))
         .route("/status/services/{unit}/{op}", post(diag::service_op))
         .route("/diagnostics/arp", get(diag::arp))

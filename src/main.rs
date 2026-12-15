@@ -11,6 +11,7 @@ mod dot;
 mod tables;
 mod totp;
 mod traffic;
+mod usage;
 mod updates;
 mod dnsq;
 mod console;
@@ -202,6 +203,13 @@ enum Cmd {
         #[arg(long, default_value = "root")]
         user: String,
     },
+    /// Per-client usage: "watch" (the vsfw-usage service) or "collect" (once, and print
+    /// the last hour). Needs root.
+    Usage {
+        action: String,
+        #[arg(long, default_value = usage::USAGE_FILE)]
+        file: PathBuf,
+    },
     /// Monitor the WAN gateways (the vsfw-gwmon service).
     Gwmon {
         #[arg(long, default_value = gwmon::POLICY)]
@@ -263,6 +271,11 @@ fn main() -> Result<()> {
         }
         Cmd::Rollback { dir } => apply::rollback(&dir),
         Cmd::Gwmon { policy } => gwmon::run(&policy),
+        Cmd::Usage { action, file } => match action.as_str() {
+            "watch" => usage::watch(&file),
+            "collect" => usage::collect_once(&file),
+            a => anyhow::bail!("unknown usage action '{a}' (watch, collect)"),
+        },
         Cmd::Backup { action, config, state, dest, file, name, user } => cmd_backup(&action, &config, &state, dest.as_deref(), file.as_deref(), name.as_deref(), &user),
         Cmd::Tailscale { action, policy, key_stdin } => match action.as_str() {
             "install" => tailscale::install(),

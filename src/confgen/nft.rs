@@ -739,7 +739,39 @@ pub fn generate(c: &Config) -> String {
     }
     l!("\t}}");
     l!("}}");
+    usage_table(&mut o, &wan_devs);
     o
+}
+
+/// Status > Client Usage: bytes per client address to and from the internet (src/usage.rs).
+/// A table of its own that an apply does not delete, so the counters survive it: the
+/// sets are declared the same way each time (keeping their contents), the chain is
+/// emptied and filled again. The vsfw-usage service reads and zeroes the counters.
+fn usage_table(o: &mut String, wan_devs: &[String]) {
+    macro_rules! l { ($($t:tt)*) => {{ let _ = writeln!(o, $($t)*); }} }
+    let t = crate::usage::TABLE;
+    l!("");
+    l!("# Client usage counters (Status > Client Usage)");
+    l!("table inet {t} {{");
+    for (set, _) in crate::usage::SETS {
+        let ty = if set.ends_with('4') { "ipv4_addr" } else { "ipv6_addr" };
+        l!("\tset {set} {{ type {ty}; size 65535; flags dynamic,timeout; timeout 2h; counter; }}");
+    }
+    l!("\tchain tally {{ type filter hook forward priority -10; policy accept; }}");
+    l!("}}");
+    l!("flush chain inet {t} tally");
+    if !wan_devs.is_empty() {
+        let w = dev_set(wan_devs);
+        l!("table inet {t} {{");
+        l!("\tchain tally {{");
+        // Forwarded traffic only: uploads before outbound NAT, downloads after it is undone.
+        l!("\t\toifname {w} update @tx4 {{ ip saddr }}");
+        l!("\t\toifname {w} update @tx6 {{ ip6 saddr }}");
+        l!("\t\tiifname {w} update @rx4 {{ ip daddr }}");
+        l!("\t\tiifname {w} update @rx6 {{ ip6 daddr }}");
+        l!("\t}}");
+        l!("}}");
+    }
 }
 
 #[cfg(test)]
