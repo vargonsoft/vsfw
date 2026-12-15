@@ -206,6 +206,7 @@ pub fn import(xml: &str, opts: &ImportOptions) -> Result<(Config, Vec<Note>)> {
 
     import_system(root, &mut c, &mut n);
     import_interfaces(root, &mut c, &mut n, opts);
+    import_link_local_dns(root, &mut c, &mut n);
     // After the interfaces: the source address names one.
     if let Some(sl) = root.children().find(|x| x.has_tag_name("syslog")) {
         import_remote_syslog(sl, &mut c, &mut n);
@@ -238,16 +239,8 @@ fn import_system(root: Node, c: &mut Config, n: &mut Notes) {
     if !tz.is_empty() {
         c.system.timezone = tz;
     }
-    for d in texts(sys, "dnsserver") {
-        if d.to_ascii_lowercase().starts_with("fe80:") {
-            n.skip(
-                "System",
-                format!("Upstream DNS server {d} is a link-local address with no interface; not imported."),
-            );
-        } else {
-            c.system.dns_servers.push(d);
-        }
-    }
+    // Link-local servers are added after the interfaces (import_link_local_dns).
+    c.system.dns_servers.extend(texts(sys, "dnsserver").into_iter().filter(|d| !crate::model::is_link_local6(d)));
     if let Some(sl) = root.children().find(|n| n.has_tag_name("syslog")) {
         c.logging.default_deny = !has(sl, "nologdefaultblock");
         c.logging.protect = !(has(sl, "nologbogons") && has(sl, "nologprivatenets"));
@@ -1297,6 +1290,28 @@ fn import_dhcp4(root: Node, c: &mut Config, n: &mut Notes) {
     }
 }
 
+/// pfSense keeps link-local upstream DNS servers without an interface. The interface is the
+/// one whose DHCPv6 server hands out the same address, or the only LAN interface.
+fn import_link_local_dns(root: Node, c: &mut Config, n: &mut Notes) {
+    let Some(sys) = child(root, "system") else { return };
+    let lans: Vec<String> = c.interfaces.iter().filter(|i| !i.is_wan()).map(|i| i.id.clone()).collect();
+    for d in texts(sys, "dnsserver").into_iter().filter(|d| crate::model::is_link_local6(d)) {
+        let by_dhcp6 = child(root, "dhcpdv6")
+            .into_iter()
+            .flat_map(|all| all.children().filter(|x| x.is_element()))
+            .filter(|x| texts(*x, "dnsserver").iter().any(|s| s.eq_ignore_ascii_case(&d)))
+            .map(|x| x.tag_name().name().to_string())
+            .find(|id| lans.contains(id));
+        match by_dhcp6.or_else(|| (lans.len() == 1).then(|| lans[0].clone())) {
+            Some(id) => {
+                n.info("System", format!("Upstream DNS server {d} is link-local; imported as {d}%{id} (reached on {id})."));
+                c.system.dns_servers.push(format!("{d}%{id}"));
+            }
+            None => n.skip("System", format!("Upstream DNS server {d} is a link-local address with no interface; not imported.")),
+        }
+    }
+}
+
 fn import_dhcp6(root: Node, c: &mut Config, n: &mut Notes) {
     let Some(all) = child(root, "dhcpdv6") else { return };
     for d in all.children().filter(|x| x.is_element()) {
@@ -1943,6 +1958,23 @@ pub(crate) mod tests {
         assert_eq!(r[0].source, "lan");
         assert_eq!(pf_ddns_type("dynv6"), Some(("dynv6", false)));
         assert_eq!(pf_ddns_type("dynv6-v6"), Some(("dynv6", true)));
+    }
+
+    #[test]
+    fn link_local_dns_servers() {
+        // Not handed out by a DHCPv6 server and more than one LAN: no interface to give it.
+        let (c, notes) = run();
+        assert!(!c.system.dns_servers.iter().any(|d| d.starts_with("fe80")));
+        assert!(notes.iter().any(|n| n.msg.contains("fe80::1:2:3:4 is a link-local address with no interface")));
+        // The LAN's DHCPv6 server hands it out: imported on that interface.
+        let xml = SAMPLE.replace("<dnsserver>fe80::53</dnsserver>", "<dnsserver>fe80::53</dnsserver><dnsserver>FE80::1:2:3:4</dnsserver>");
+        let (c, _) = import(&xml, &opts()).unwrap();
+        assert_eq!(c.system.dns_servers, vec!["9.9.9.9", "fe80::1:2:3:4%lan"]);
+        assert!(crate::model::validate(&c).iter().all(|e| !e.contains("DNS server")), "{:?}", crate::model::validate(&c));
+        // The resolver gets the device, not the interface id.
+        let lan = c.iface("lan").unwrap().device.clone();
+        let p: crate::dnswatch::Policy = serde_json::from_str(&crate::confgen::misc::dns_policy(&c)).unwrap();
+        assert_eq!(p.manual, vec!["9.9.9.9".to_string(), format!("fe80::1:2:3:4%{lan}")]);
     }
 
     #[test]

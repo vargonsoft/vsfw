@@ -221,7 +221,8 @@ fn dns_servers_panel(c: &Config) -> Markup {
         (panel_flush("DNS Servers", html! {
             p.panel-note {
                 "Upstream servers used by the DNS forwarder and by the firewall itself. Queries go to every server that is switched on. "
-                "Servers provided by the ISP are updated automatically when the WAN connection receives new ones."
+                "Servers provided by the ISP are updated automatically when the WAN connection receives new ones. "
+                "A link-local IPv6 server is entered with the interface it is reached on, as in fe80::1%lan."
             }
             table.table {
                 thead { tr { th.w-switch { "On" } th { "Server" } th { "Source" } th.actions { "Actions" } } }
@@ -260,7 +261,7 @@ fn dns_servers_panel(c: &Config) -> Markup {
         }))
         form method="post" action="/system/dns/add" {
             div.form-actions.inline-add {
-                input type="text" name="addr" placeholder="9.9.9.9 or 2620:fe::fe" aria-label="DNS server address" required;
+                input type="text" name="addr" placeholder="9.9.9.9, 2620:fe::fe or fe80::1%lan" aria-label="DNS server address" required;
                 button.btn.btn-success type="submit" { (PreEscaped(ICON_ADD)) " Add DNS server" }
             }
         }
@@ -280,8 +281,8 @@ pub async fn dns_add(State(st): State<S>, Extension(s): Extension<Sess>, Form(f)
     let a = fget(&f, "addr");
     let r = st
         .mutate(|c| {
-            if !is_ipv4(&a) && !is_ipv6(&a) {
-                return Err(vec![format!("'{a}' is not an IP address.")]);
+            if let Some(m) = crate::model::dns_server_error(c, &a) {
+                return Err(vec![m]);
             }
             if c.system.dns_servers.contains(&a) {
                 return Err(vec![format!("{a} is already in the list.")]);

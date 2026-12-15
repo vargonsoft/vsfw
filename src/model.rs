@@ -1931,6 +1931,42 @@ pub fn is_ipv6(s: &str) -> bool {
     s.parse::<Ipv6Addr>().is_ok()
 }
 
+/// A link-local IPv6 address (fe80::/10).
+pub fn is_link_local6(s: &str) -> bool {
+    s.parse::<Ipv6Addr>().is_ok_and(|ip| ip.segments()[0] & 0xffc0 == 0xfe80)
+}
+
+/// An upstream DNS server: "address" or, for a link-local IPv6 address, "address%interface"
+/// with a vsfw interface id. Returns the address and the interface id.
+pub fn split_scope(s: &str) -> (&str, Option<&str>) {
+    match s.split_once('%') {
+        Some((a, i)) => (a, Some(i)),
+        None => (s, None),
+    }
+}
+
+/// Why an upstream DNS server entry is not valid, if it is not.
+pub fn dns_server_error(c: &Config, s: &str) -> Option<String> {
+    let (a, scope) = split_scope(s);
+    if !is_ipv4(a) && !is_ipv6(a) {
+        return Some(format!("'{s}' is not an IP address."));
+    }
+    match (is_link_local6(a), scope) {
+        (true, None) => Some(format!("{a} is a link-local address: add the interface it is reached on, as in {a}%lan.")),
+        (true, Some(i)) if c.iface(i).is_none() => Some(format!("{s}: interface '{i}' does not exist.")),
+        (false, Some(_)) => Some(format!("{s}: only a link-local address takes an interface.")),
+        _ => None,
+    }
+}
+
+/// The server as the resolver writes it: the interface id becomes its device ("fe80::1%ens18").
+pub fn dns_server_system(c: &Config, s: &str) -> String {
+    match split_scope(s) {
+        (a, Some(i)) => format!("{a}%{}", c.iface(i).map(|x| x.device.as_str()).unwrap_or(i)),
+        (a, None) => a.to_string(),
+    }
+}
+
 pub fn is_cidr4(s: &str) -> bool {
     parse_cidr4(s).is_some()
 }
@@ -2563,6 +2599,11 @@ pub fn validate(c: &Config) -> Vec<String> {
             e.push(format!("Management access: '{a}' is not an address or network."));
         }
     }
+    for d in &c.system.dns_servers {
+        if let Some(m) = dns_server_error(c, d) {
+            e.push(format!("DNS server {m}"));
+        }
+    }
     // Upstream servers come from the list, or from the ISP when a WAN uses DHCP.
     let isp = c.system.isp_dns && c.active().any(|i| i.is_wan() && (i.ipv4 == "dhcp" || i.ipv6 == "dhcp6"));
     if c.dns.enabled && c.system.dns_servers.is_empty() && !isp {
@@ -2573,6 +2614,20 @@ pub fn validate(c: &Config) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn upstream_dns_server_entries() {
+        let c = Config { interfaces: vec![Interface { id: "lan".into(), device: "ens18".into(), ..Interface::default() }], ..Config::default() };
+        for ok in ["9.9.9.9", "2620:fe::fe", "fe80::1%lan", "FE80::1%lan"] {
+            assert_eq!(dns_server_error(&c, ok), None, "{ok}");
+        }
+        for bad in ["dns.example", "fe80::1", "fe80::1%opt9", "9.9.9.9%lan", "2620:fe::fe%lan", "%lan"] {
+            assert!(dns_server_error(&c, bad).is_some(), "{bad}");
+        }
+        assert_eq!(dns_server_system(&c, "fe80::1%lan"), "fe80::1%ens18");
+        assert_eq!(dns_server_system(&c, "9.9.9.9"), "9.9.9.9");
+        assert!(is_link_local6("febf::1") && !is_link_local6("fec0::1") && !is_link_local6("10.0.0.1"));
+    }
+
     #[test]
     fn secondaries_validation() {
         let mut d = Dns { secondaries: vec!["192.168.50.51".into(), "fd00::53".into()], ..Default::default() };

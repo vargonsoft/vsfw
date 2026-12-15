@@ -191,7 +191,7 @@ pub fn resolv_conf(c: &Config) -> Option<String> {
 /// What vsfw-dnswatch needs to keep the upstream servers current.
 pub fn dns_policy(c: &Config) -> String {
     let p = crate::dnswatch::Policy {
-        manual: c.system.dns_servers.iter().filter(|s| !c.system.dns_off.contains(s)).cloned().collect(),
+        manual: c.system.dns_servers.iter().filter(|s| !c.system.dns_off.contains(s)).map(|s| crate::model::dns_server_system(c, s)).collect(),
         use_isp: c.system.isp_dns,
         off: c.system.dns_off.clone(),
         wan_devices: c.wans().map(|w| w.device.clone()).collect(),
