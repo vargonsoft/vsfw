@@ -904,7 +904,7 @@ pub async fn outbound(State(st): State<S>, Extension(s): Extension<Sess>) -> Res
         }
         @if manual {
             (panel_flush("Rules", html! {
-                table.table {
+                table.table data-nosort {
                     thead { tr { th.w-switch { "On" } th { "Interface" } th { "Source" } th { "Destination" } th { "Service" } th { "Translation" } th { "Description" } th.actions { "Actions" } } }
                     tbody {
                         @if c.nat.outbound.is_empty() { (empty_row(8, "No rules are defined.")) }

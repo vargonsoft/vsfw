@@ -224,7 +224,7 @@ fn dns_servers_panel(c: &Config) -> Markup {
                 "Servers provided by the ISP are updated automatically when the WAN connection receives new ones. "
                 "A link-local IPv6 server is entered with the interface it is reached on, as in fe80::1%lan."
             }
-            table.table {
+            table.table data-nosort {
                 thead { tr { th.w-switch { "On" } th { "Server" } th { "Source" } th.actions { "Actions" } } }
                 tbody {
                     @if c.system.dns_servers.is_empty() && st.learned.is_empty() {

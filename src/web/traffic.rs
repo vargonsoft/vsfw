@@ -45,7 +45,7 @@ pub fn chart(st: &S, dev: &str, label: &str, range: &str, compact: bool) -> Mark
     html! {
         div.traffic {
             div.traffic-chart data-dev=(dev) data-range=(range) data-compact=[compact.then_some("1")] data-window=[window] aria-label={ "Traffic on " (label) } {}
-            table.table.traffic-figures.no-stack {
+            table.table.traffic-figures.no-stack data-nosort {
                 thead { tr { th {} th { "Now" } th { "Average" } th { "Peak" } } }
                 tbody {
                     tr { th { span.key.key-in {} "In" } td { (fmt_bps(rx.0)) } td { (fmt_bps(rx.1)) } td { (fmt_bps(rx.2)) } }

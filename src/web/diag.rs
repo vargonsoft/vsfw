@@ -480,7 +480,7 @@ pub async fn traceroute(State(st): State<S>, Extension(s): Extension<Sess>, Form
         section.panel hidden[rows.is_empty()] {
             div.panel-heading { h2 { "Route" } }
             div.panel-body.flush {
-                table.table {
+                table.table data-nosort {
                     thead { tr { th { "Hop" } th { "Address" } th { "Time" } } }
                     tbody data-stream-out="trace" {
                         @for (ttl, h, ms) in &rows {

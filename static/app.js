@@ -101,6 +101,7 @@ labelTables(document);
         if (body.innerHTML !== nb.innerHTML) {
           body.replaceWith(document.adoptNode(nb));
           changed++;
+          if (typeof initSort === "function") initSort(nb);
         }
       }
       note.textContent = "Updated " + new Date().toLocaleTimeString();
@@ -477,3 +478,83 @@ const traceHop = (tbody, h, fail) => {
   }
   tr.replaceChildren(cell("", String(h.hop)), cell("mono", ...addr), cell("small", h.time));
 };
+
+// Sortable tables: a click on a column heading sorts the rows by it, a second click
+// reverses. Ordered lists (firewall rules, outbound NAT, DNS servers, traceroute) are
+// marked data-nosort or "rules". The choice is kept for the page while the session lasts.
+const sortKey = (td) => {
+  if (!td) return null;
+  if (td.dataset.sort !== undefined) return [1, Number(td.dataset.sort) || td.dataset.sort];
+  const ts = td.querySelector("time[data-ts]");
+  if (ts) return [1, Number(ts.dataset.ts)];
+  const t = td.textContent.replace(/\s+/g, " ").trim();
+  if (!t || t === "-" || t === "—") return null;
+  // IPv4, with an optional /prefix or :port
+  let m = t.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:[/:](\d+))?\b/);
+  if (m) return [2, m.slice(1, 6).map((x) => String(Number(x || 0)).padStart(5, "0")).join(".")];
+  // IPv6 (optionally %scope, /prefix, [..]:port)
+  m = t.match(/^\[?([0-9a-f]*:[0-9a-f:]*:[0-9a-f:]*)(%\S+?)?\]?(?:[/:](\d+))?(?:\s|$)/i);
+  if (m) {
+    const [a, b = ""] = m[1].split("::");
+    const ga = a ? a.split(":") : [], gb = b ? b.split(":") : [];
+    const groups = m[1].includes("::") ? [...ga, ...Array(8 - ga.length - gb.length).fill("0"), ...gb] : ga;
+    return [3, groups.map((g) => g.padStart(4, "0")).join(":") + (m[2] || "") + "/" + String(m[3] || 0).padStart(5, "0")];
+  }
+  // Sizes, rates and durations: a number and a unit, possibly several ("2 days 3 hours").
+  const units = { b: 1, kb: 1e3, kib: 1024, mb: 1e6, mib: 1048576, gb: 1e9, gib: 1073741824, tb: 1e12, tib: 1099511627776,
+    "bit/s": 1, "kbit/s": 1e3, "mbit/s": 1e6, "gbit/s": 1e9, "kb/s": 8e3, "mb/s": 8e6,
+    ms: 0.001, s: 1, sec: 1, second: 1, seconds: 1, min: 60, minute: 60, minutes: 60, h: 3600, hour: 3600, hours: 3600,
+    d: 86400, day: 86400, days: 86400, w: 604800, week: 604800, weeks: 604800 };
+  const parts = [...t.matchAll(/(-?\d+(?:\.\d+)?)\s*([a-z/]+)/gi)];
+  if (parts.length && parts.every((p) => units[p[2].toLowerCase()] !== undefined) &&
+      t.replace(/(-?\d+(?:\.\d+)?)\s*([a-z/]+)/gi, "").replace(/\bago\b/, "").trim() === "") {
+    return [1, parts.reduce((s, p) => s + Number(p[1]) * units[p[2].toLowerCase()], 0)];
+  }
+  m = t.match(/^-?\d+(?:[.,]\d+)?\s*%?$/);
+  if (m) return [1, Number(t.replace(/[,%\s]/g, ""))];
+  return [4, t.toLowerCase()];
+};
+const cmpKeys = (a, b) => {
+  if (a === null || b === null) return (a === null) - (b === null);
+  if (a[0] !== b[0]) return a[0] - b[0];
+  if (typeof a[1] === "number" && typeof b[1] === "number") return a[1] - b[1];
+  // Addresses are fixed-width keys: compare them character by character. Text compares
+  // naturally (host2 before host10).
+  if (a[0] === 2 || a[0] === 3) return a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0;
+  return String(a[1]).localeCompare(String(b[1]), undefined, { numeric: true });
+};
+const sortStore = (t) => "vsfw-sort:" + location.pathname + ":" + [...document.querySelectorAll("table.table")].indexOf(t);
+const sortTable = (t, col, dir) => {
+  const body = t.tBodies[0];
+  if (!body || body.querySelector("td.empty") || body.querySelector("td[colspan]")) return;
+  const rows = [...body.rows].map((tr, i) => [tr, sortKey(tr.cells[col]), i]);
+  rows.sort((a, b) => {
+    // Empty cells stay last either way.
+    if (a[1] === null || b[1] === null) return cmpKeys(a[1], b[1]) || a[2] - b[2];
+    return dir * cmpKeys(a[1], b[1]) || a[2] - b[2];
+  });
+  body.append(...rows.map((r) => r[0]));
+  for (const th of t.tHead.rows[0].cells) th.removeAttribute("aria-sort");
+  t.tHead.rows[0].cells[col].setAttribute("aria-sort", dir > 0 ? "ascending" : "descending");
+};
+const initSort = (root) => root.querySelectorAll("table.table").forEach((t) => {
+  const head = t.tHead && t.tHead.rows[0];
+  if (!head || t.matches("[data-nosort], .rules, .kv") || t.tBodies.length !== 1) return;
+  [...head.cells].forEach((th, col) => {
+    if (th.colSpan > 1 || th.classList.contains("actions") || !th.textContent.trim() || th.querySelector("button.sort")) return;
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "sort";
+    b.append(...th.childNodes);
+    b.title = "Sort by " + b.textContent.trim();
+    th.append(b);
+    b.addEventListener("click", () => {
+      const dir = th.getAttribute("aria-sort") === "ascending" ? -1 : 1;
+      sortTable(t, col, dir);
+      sessionStorage.setItem(sortStore(t), JSON.stringify({ col, dir }));
+    });
+  });
+  const saved = JSON.parse(sessionStorage.getItem(sortStore(t)) || "null");
+  if (saved && head.cells[saved.col] && head.cells[saved.col].querySelector("button.sort")) sortTable(t, saved.col, saved.dir);
+});
+initSort(document);
