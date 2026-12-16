@@ -187,12 +187,12 @@ mod tests {
     #[test]
     fn wifi_checks() {
         let mut c = wifi();
-        c.wifi.country = "de".into();
+        c.wifi.country = "XX".into();
         c.wifi.radios[0].channel = 13;
         c.wifi.radios[0].networks[1].passphrase = "short".into();
         c.wifi.radios[0].networks[0].device = "wlan9".into();
         let e = validate_wifi(&c).join("\n");
-        for want in ["two-letter code", "channel 13 is not a 5 GHz channel", "8 to 63 printable", "radio's own device"] {
+        for want in ["choose the country", "channel 13 is not a 5 GHz channel", "8 to 63 printable", "radio's own device"] {
             assert!(e.contains(want), "{want}: {e}");
         }
     }

@@ -134,7 +134,7 @@ pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
         }
         form method="post" {
             (panel("Settings", html! {
-                (text_field("Country", "country", &c.wifi.country, "Two-letter country code (US, DE, GB): decides the channels and transmit powers allowed."))
+                (country_select(&c.wifi.country))
             }))
             div.form-actions { button.btn.btn-primary type="submit" { "Save" } }
         }
@@ -200,12 +200,29 @@ pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
     html(page(&ctx, &["Interfaces", "Wireless"], body))
 }
 
+fn country_select(current: &str) -> Markup {
+    html! {
+        div.form-row {
+            label for="country" { "Country" }
+            div.field {
+                select #country name="country" {
+                    option value="" selected[current.is_empty()] { "Choose the country the firewall is in" }
+                    @for (code, name) in crate::countries::COUNTRIES {
+                        option value=(code) selected[*code == current] { (name) " (" (code) ")" }
+                    }
+                }
+                (help("Decides the channels and transmit powers allowed."))
+            }
+        }
+    }
+}
+
 pub async fn save_country(State(st): State<S>, Extension(s): Extension<Sess>, Form(f): Form<F>) -> Response {
-    let country = fget(&f, "country").trim().to_uppercase();
+    let country = fget(&f, "country");
     let r = st
         .mutate(|c| {
-            if !country.is_empty() && !(country.len() == 2 && country.chars().all(|x| x.is_ascii_uppercase())) {
-                return Err(vec!["The country must be a two-letter code, e.g. US or DE.".into()]);
+            if !country.is_empty() && crate::countries::name(&country).is_none() {
+                return Err(vec!["Unknown country.".into()]);
             }
             c.wifi.country = country.clone();
             Ok(())
@@ -316,7 +333,7 @@ pub async fn radio_save(State(st): State<S>, Extension(s): Extension<Sess>, Path
             }
             let mut e: Vec<String> = validate_radio(&r).into_iter().map(|m| format!("{}{}", m[..1].to_uppercase(), &m[1..])).collect();
             if r.enabled && c.wifi.country.is_empty() {
-                e.push("Set the country (Interfaces > Wireless, Settings) first.".into());
+                e.push("Choose the country (Interfaces > Wireless, Settings) first.".into());
             }
             if !e.is_empty() {
                 return Err(e);

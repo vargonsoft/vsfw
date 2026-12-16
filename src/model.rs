@@ -374,7 +374,7 @@ pub const QOS_PRIORITIES: &[(&str, &str, u8)] = &[
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(default)]
 pub struct Wifi {
-    /// ISO 3166 country code: which channels and powers are allowed.
+    /// ISO 3166 country code (crate::countries): which channels and powers are allowed.
     pub country: String,
     pub radios: Vec<Radio>,
 }
@@ -436,8 +436,8 @@ pub fn validate_wifi(c: &Config) -> Vec<String> {
     let mut e = vec![];
     let w = &c.wifi;
     let on = w.radios.iter().any(|r| r.enabled);
-    if on && !(w.country.len() == 2 && w.country.chars().all(|c| c.is_ascii_uppercase())) {
-        e.push("WiFi: the country must be a two-letter code, e.g. US or DE.".into());
+    if on && crate::countries::name(&w.country).is_none() {
+        e.push("WiFi: choose the country the firewall is in (Interfaces > Wireless).".into());
     }
     let mut devs = std::collections::BTreeSet::new();
     for r in &w.radios {
