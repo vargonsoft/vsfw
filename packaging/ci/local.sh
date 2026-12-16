@@ -1,6 +1,6 @@
 #!/bin/sh
 # The release workflow's build and test, on this machine: build-and-test.sh in a
-# Debian 13 container (needs Docker, and sudo for the ownership fix at the end).
+# Debian 13 container (needs Docker).
 #
 #   sh packaging/ci/local.sh [version]
 #
@@ -11,10 +11,9 @@ set -eu
 cd "$(dirname "$0")/../.."
 V=${1:-$(sh packaging/version.sh)}
 echo "Building and testing vsfw $V in a container"
-rc=0
-docker run --rm --privileged -v /dev:/dev -v "$PWD:/src" -w /src \
+# The container runs as root: before it exits, it gives the files it wrote back to
+# this user (also when the build fails; the build's exit status is kept).
+exec docker run --rm --privileged -v /dev:/dev -v "$PWD:/src" -w /src \
     -e VSFW_VERSION="$V" -e CARGO_HOME=/src/.ci/cargo -e RUSTUP_HOME=/src/.ci/rustup \
-    debian:trixie sh packaging/ci/build-and-test.sh || rc=$?
-# The container ran as root: give the files back.
-sudo chown -R "$(id -u):$(id -g)" target .ci 2>/dev/null || true
-exit $rc
+    -e OWNER="$(id -u):$(id -g)" \
+    debian:trixie sh -c 'rc=0; sh packaging/ci/build-and-test.sh || rc=$?; chown -R "$OWNER" target .ci 2>/dev/null; exit $rc'
