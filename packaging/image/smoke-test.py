@@ -15,7 +15,8 @@ image = os.path.abspath([a for a in sys.argv[1:] if a != "--bios"][0])
 work = tempfile.mkdtemp(prefix="vsfw-smoke-")
 sock_path = os.path.join(work, "serial")
 log = open(os.path.join(work, "serial.log"), "w")
-subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-b", image, "-F", "qcow2", f"{work}/disk.qcow2", "2G"], check=True)
+# The image's own size (1 GiB), as a VM made from it gets.
+subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-b", image, "-F", "qcow2", f"{work}/disk.qcow2"], check=True)
 firmware = []
 if not bios:
     shutil.copy("/usr/share/OVMF/OVMF_VARS_4M.fd", f"{work}/vars.fd")

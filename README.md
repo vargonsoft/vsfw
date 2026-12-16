@@ -217,11 +217,10 @@ your host:
 
 ```sh
 cd /root && curl -LO $U/vsfw-$V-x86_64-bios.qcow2   # with V and U set as above
-qm create 100 --name vsfw --ostype l26 --machine q35 --cpu host --cores 1 --memory 256 \
+qm create 100 --name vsfw --ostype l26 --machine q35 --cpu host --cores 1 --memory 512 \
   --scsihw virtio-scsi-single --scsi0 local-lvm:0,import-from=/root/vsfw-$V-x86_64-bios.qcow2 \
   --boot order=scsi0 --net0 virtio,bridge=vmbr0 --net1 virtio,bridge=vmbr1 \
   --serial0 socket --onboot 1
-qm disk resize 100 scsi0 1G    # needed: the image is 330 MB, too small for updates; the root partition grows at first boot
 qm start 100
 ```
 
@@ -233,7 +232,7 @@ storage (here `local`), then create the VM with an empty 1 GB disk and the
 ISO in its CD drive:
 
 ```sh
-qm create 100 --name vsfw --ostype l26 --machine q35 --cpu host --cores 1 --memory 256 \
+qm create 100 --name vsfw --ostype l26 --machine q35 --cpu host --cores 1 --memory 512 \
   --scsihw virtio-scsi-single --scsi0 local-lvm:1 --ide2 local:iso/vsfw-$V-x86_64.iso,media=cdrom \
   --boot 'order=scsi0;ide2' --net0 virtio,bridge=vmbr0 --net1 virtio,bridge=vmbr1 \
   --serial0 socket --onboot 1
@@ -251,7 +250,7 @@ Notes:
   512 MB leaves room to spare.
 - **UEFI instead:** use the `uefi` image and add `--bios ovmf --efidisk0
   local-lvm:1,efitype=4m,pre-enrolled-keys=0`. Give the VM 64 MB more
-  (320 MB) to make up for the reserved block. The EFI disk must be made
+  (576 MB) to make up for the reserved block. The EFI disk must be made
   without pre-enrolled keys: the UEFI image does not boot with Secure Boot
   on.
 - **Kernel updates:** these are tested through apt on a UEFI Proxmox VM.
@@ -292,8 +291,8 @@ writer such as balenaEtcher or Rufus (DD mode).
 Then boot the PC from that disk:
 - **UEFI image:** turn Secure Boot off in the firmware settings.
 - **BIOS image:** use legacy or CSM boot.
-- The disk can be as small as 512 MB; the root partition grows to fill it at
-  first boot.
+- The disk can be as small as 512 MB (the raw images are 512 MB); the root
+  partition grows to fill it at first boot.
 
 ### First boot
 
@@ -384,8 +383,10 @@ sh packaging/build-deb.sh                       # target/vsfw_<version>_amd64.de
 
 `packaging/image/build-image.sh` builds the images: UEFI (systemd-boot), or
 legacy BIOS with `--bios` (GRUB). They leave out documentation, translations,
-and drivers a firewall does not use (graphics, sound, wireless, cameras, most
-file systems). The build needs root.
+and drivers a firewall does not use (graphics, sound, Bluetooth, cameras,
+most file systems). The raw images are 512 MB, the smallest supported disk;
+the qcow2 images 1 GB, the recommended size (their unused space is not
+stored). The build needs root.
 
 The smoke test boots an image in QEMU with 256 MB of RAM. It sets the image
 up from the console, applies, and logs in to the web interface.

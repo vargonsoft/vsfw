@@ -27,10 +27,6 @@ has not run against the real service or hardware.
     on a real 256 MB firewall;
   - testing on real hardware, the ISO included;
   - a GRUB package update reinstalling the BIOS boot code (untested);
-  - the images are 330 MB, so a VM imported from one must have its disk
-    grown before updates fit; the qcow2 images could ship at 1 GiB (unused
-    space is not stored, so the download stays the same), with the raw
-    images and the ISO kept small for 512 MB disks;
   - optional appliance-style updates (A/B root partitions, no apt).
 - **Dynamic DNS (built in).** Only Namecheap has run against the real
   service; the other 45 are built from their documented APIs and tested

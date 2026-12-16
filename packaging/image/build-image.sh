@@ -81,7 +81,11 @@ rm -rf "$DEFS" && cp -r "$SRC" "$DEFS"
 USED_MB=$(du -sxm --exclude=boot/efi "$TREE" | cut -f1)
 ROOT_MB=$((USED_MB * 120 / 100 + 48))
 printf "SizeMinBytes=%dM\nSizeMaxBytes=%dM\n" $ROOT_MB $ROOT_MB >> "$DEFS/10-root.conf"
-systemd-repart --empty=create --size=auto --offline=yes --dry-run=no --sector-size=512 \
+# The disk: 512 MiB, the smallest supported, so a raw image (and the ISO, which writes
+# one) fits any disk vsfw supports; the root partition grows to fill the disk at first
+# boot. The qcow2 images are 1 GiB, the recommended size: their unused space is not
+# stored, so the download is the same.
+systemd-repart --empty=create --size=512M --offline=yes --dry-run=no --sector-size=512 \
   --root="$TREE" --definitions="$DEFS" "$IMG.raw" >/dev/null
 
 if [ $BOOT = bios ]; then
@@ -103,6 +107,7 @@ if [ $BOOT = bios ]; then
 fi
 
 qemu-img convert -c -O qcow2 "$IMG.raw" "$IMG.qcow2"
+qemu-img resize -q "$IMG.qcow2" 1G
 if [ $BOOT = uefi ]; then
   echo "Root file system: $(du -sh --exclude=boot/efi "$TREE" | cut -f1); ESP: $(du -sh "$TREE/boot/efi" | cut -f1)"
 else

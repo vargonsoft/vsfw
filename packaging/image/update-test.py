@@ -24,7 +24,7 @@ work = tempfile.mkdtemp(prefix="vsfw-update-")
 os.makedirs(f"{work}/share")
 shutil.copy(deb, f"{work}/share/")
 disk = f"{work}/disk.qcow2"
-# 1 GB, as installed: the image itself (330 MB) has no room for apt's package lists.
+# 1 GB, the image's own size and the recommended one.
 subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", image, disk, "1G"], check=True)
 kvm = ["-enable-kvm", "-cpu", "host"] if os.access("/dev/kvm", os.W_OK) else []
 t0 = time.time()
