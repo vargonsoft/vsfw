@@ -21,10 +21,16 @@ has not run against the real service or hardware.
   and tested in QEMU (UEFI and SeaBIOS; the ISO from a CD and from a USB
   drive), and running on the owner's Proxmox VM (UEFI), where a kernel
   update through apt worked on 2026-12-14. Still to do:
+  - memory: in 256 MB without swap a kernel update runs out of memory
+    (on the owner's router on 2026-12-16). vsfw now sets up compressed swap
+    in memory (zram), and the update completes in a 256 MB test VM; not yet
+    on a real 256 MB firewall;
   - testing on real hardware, the ISO included;
   - a GRUB package update reinstalling the BIOS boot code (untested);
   - the images are 330 MB, so a VM imported from one must have its disk
-    grown before updates fit; the image could grow itself, or ship larger;
+    grown before updates fit; the qcow2 images could ship at 1 GiB (unused
+    space is not stored, so the download stays the same), with the raw
+    images and the ISO kept small for 512 MB disks;
   - optional appliance-style updates (A/B root partitions, no apt).
 - **Dynamic DNS (built in).** Only Namecheap has run against the real
   service; the other 45 are built from their documented APIs and tested
@@ -42,6 +48,17 @@ has not run against the real service or hardware.
   lifetime 0) for two hours; its valid lifetime stays as dnsmasq sends it
   (infinite), so hosts drop the old addresses only when they expire on
   their own or the host reconnects.
+- **WiFi.** Access points and WiFi as a WAN are tested with simulated
+  radios (mac80211_hwsim) in a VM; an access point, firmware detection and
+  installation, WiFi 6 and the connected-clients list also on one real card
+  (MediaTek MT7925, PCI, on the dev VM). Still to do:
+  - WiFi as a WAN on a real card;
+  - other cards, USB cards included (only the MT7925 is tested; its driver
+    picked up the installed firmware without a restart);
+  - channels 52-144 and 160 MHz need a card with radar detection (DFS),
+    which the MT7925 lacks: untested;
+  - WiFi 7 (802.11be): Debian's hostapd 2.10 does not have it;
+  - WPA2/WPA3-Personal only: no WPA-Enterprise (802.1X, RADIUS).
 - **Multi-WAN gateways.** The default gateway can be chosen per IP version,
   and the other WANs' default routes are backups by metric; tested with
   generated files only (fwdev has one WAN).

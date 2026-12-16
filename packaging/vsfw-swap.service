@@ -1,0 +1,15 @@
+[Unit]
+Description=vsfw compressed swap in memory (zram)
+DefaultDependencies=no
+After=systemd-modules-load.service
+Before=swap.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/vsfw swap start
+ExecStop=/usr/sbin/vsfw swap stop
+
+[Install]
+WantedBy=swap.target

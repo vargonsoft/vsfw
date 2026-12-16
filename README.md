@@ -138,7 +138,9 @@ configuration from `tests/fixtures` imported.
 ## Requirements
 
 vsfw is small:
-- **Memory:** 256 MB of RAM.
+- **Memory:** 256 MB of RAM at least; 512 MB is recommended. Below 512 MB,
+  a kernel update needs the compressed swap in memory (zram) that vsfw sets
+  up at start-up: half the RAM, used only when memory runs short.
 - **Disk:** 512 MB. 1 GB is recommended:
   - a kernel update keeps two kernels for a while;
   - installing Tailscale needs 200 MB free.
@@ -242,8 +244,11 @@ The empty disk is first in the boot order, so the VM starts from the ISO
 until vsfw is installed, and from the disk after that.
 
 Notes:
-- **Memory:** 256 MB is enough. Measured in a 256 MB SeaBIOS VM after
-  setup, about 120 MB is still available.
+- **Memory:** 256 MB runs the firewall: measured in a 256 MB SeaBIOS VM
+  after setup, about 115 MB is still available. A kernel update needs more
+  while it unpacks the kernel; in 256 MB it completes with the compressed
+  swap (about 25 MB of it used), and runs out of memory without it.
+  512 MB leaves room to spare.
 - **UEFI instead:** use the `uefi` image and add `--bios ovmf --efidisk0
   local-lvm:1,efitype=4m,pre-enrolled-keys=0`. Give the VM 64 MB more
   (320 MB) to make up for the reserved block. The EFI disk must be made

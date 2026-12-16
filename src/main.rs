@@ -27,6 +27,7 @@ mod packages;
 mod pfsense;
 mod schedules;
 mod sqm;
+mod swap;
 mod sysinfo;
 mod tailscale;
 mod web;
@@ -196,6 +197,8 @@ enum Cmd {
         #[arg(long, default_value = "/var/lib/vsfw/apply")]
         apply_dir: PathBuf,
     },
+    /// Compressed swap in memory (zram): start, stop (vsfw-swap.service). Needs root.
+    Swap { action: String },
     /// Tailscale: install, start-install, configure (vsfw-tailscale service), login [--key-stdin], logout, status, install-log. Needs root.
     Tailscale {
         action: String,
@@ -334,6 +337,11 @@ fn main() -> Result<()> {
                 Ok(())
             }
             _ => anyhow::bail!("unknown action '{action}' (check, check-release, install, start, log or reboot)"),
+        },
+        Cmd::Swap { action } => match action.as_str() {
+            "start" => swap::start(),
+            "stop" => swap::stop(),
+            _ => anyhow::bail!("unknown action '{action}' (start or stop)"),
         },
         Cmd::Packages { action, name } => {
             let name = name.unwrap_or_default();

@@ -275,6 +275,7 @@ pub fn change(action: &str, name: &str) -> Result<()> {
                 non_free_sources(true)?;
             }
             apt(&["update", "-q"])?;
+            crate::updates::repair()?;
             let mut args = vec!["install", "-y", "-q", "--no-install-recommends", p.name];
             args.extend(p.with);
             let r = apt(&args);

@@ -22,6 +22,8 @@ pub struct SysInfo {
     pub cpu_model: String,
     pub mem_total_kb: u64,
     pub mem_avail_kb: u64,
+    pub swap_total_kb: u64,
+    pub swap_free_kb: u64,
     pub disk_total_kb: u64,
     pub disk_used_kb: u64,
     pub ifaces: Vec<IfInfo>,
@@ -78,6 +80,10 @@ pub fn gather(units: &[&str]) -> SysInfo {
             s.mem_total_kb = num();
         } else if l.starts_with("MemAvailable:") {
             s.mem_avail_kb = num();
+        } else if l.starts_with("SwapTotal:") {
+            s.swap_total_kb = num();
+        } else if l.starts_with("SwapFree:") {
+            s.swap_free_kb = num();
         }
     }
     if let Some(line) = run("df", &["-P", "-k", "/"]).lines().nth(1) {

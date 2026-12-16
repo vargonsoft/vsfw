@@ -257,6 +257,35 @@ pub fn install_release(r: &Release) -> Result<()> {
     Ok(())
 }
 
+/// Finish an install that was interrupted (a restart, running out of memory): dpkg
+/// configures what it unpacked, and packages left half-unpacked are installed again.
+/// Otherwise every later apt run fails on them.
+pub fn repair() -> Result<()> {
+    let st = Command::new("dpkg").arg("--configure").arg("-a").env("DEBIAN_FRONTEND", "noninteractive").status().context("running dpkg")?;
+    if !st.success() {
+        bail!("dpkg --configure -a failed ({st})");
+    }
+    let out = Command::new("dpkg-query").args(["-W", "-f", "${db:Status-Abbrev} ${Package}\n"]).output().context("running dpkg-query")?;
+    let broken = reinstall_required(&String::from_utf8_lossy(&out.stdout));
+    if !broken.is_empty() {
+        println!("Installing again (interrupted earlier): {}", broken.join(", "));
+        let mut args = vec!["install", "--reinstall", "-y", "-q"];
+        args.extend(broken.iter().map(String::as_str));
+        apt(&args)?;
+    }
+    Ok(())
+}
+
+/// Packages dpkg marks "reinstallation required" (the third letter of the status, "R").
+pub fn reinstall_required(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| {
+            let (st, name) = l.split_once(' ')?;
+            (st.chars().nth(2) == Some('R')).then(|| name.trim().to_string())
+        })
+        .collect()
+}
+
 /// Download the package lists and look for a new vsfw release. Both are tried;
 /// an error from either is reported.
 pub fn check() -> Result<()> {
@@ -275,6 +304,7 @@ pub fn install(security_only: bool, reboot: bool, apply_dir: &std::path::Path) -
     }
     // A failed release check (GitHub out of reach) does not hold up Debian's updates.
     apt(&["update"])?;
+    repair()?;
     if let Err(e) = check_release() {
         println!("{e:#}");
     }
@@ -406,6 +436,12 @@ mod tests {
         assert!(newer("2026.12.15.101", "0.0.0~dev"));
         assert!(!newer("2026.12.15.101", "2026.12.15.101+dirty"));
         assert!(newer("2026.12.15.102", "2026.12.15.101+dirty"));
+    }
+
+    #[test]
+    fn broken_packages() {
+        let t = "ii  vsfw\niHR linux-image-6.12.122+deb13-amd64\nrc  old-pkg\niU  half-configured\n";
+        assert_eq!(reinstall_required(t), vec!["linux-image-6.12.122+deb13-amd64"]);
     }
 
     #[test]
