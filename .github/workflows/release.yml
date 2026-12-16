@@ -1,0 +1,100 @@
+# Build, test and publish a release.
+#
+# A pushed tag v<version> (packaging/publish-release.sh pushes it) builds that commit
+# in a Debian 13 container (packaging/ci/build-and-test.sh: the package, the disk
+# images, the installer ISO, then the image and installer tests in QEMU) and publishes
+# the GitHub release with the files. The release notes are the tag's message.
+#
+# Run by hand (Actions > Release > Run workflow), it builds and tests the chosen
+# branch without publishing anything; the files are kept as a workflow artifact.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The version's build number is the number of commits.
+          fetch-depth: 0
+
+      - name: Version
+        run: |
+          V=$(sh packaging/version.sh)
+          case "$V" in *+dirty|*~dev) echo "not a release version: $V"; exit 1 ;; esac
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$V" ]; then
+            echo "the tag $GITHUB_REF_NAME does not match this commit's version $V"; exit 1
+          fi
+          echo "V=$V" >> "$GITHUB_ENV"
+          echo "vsfw $V"
+
+      - name: Allow KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm || echo "no KVM on this runner: the tests run emulated"
+
+      - name: Cache Rust
+        uses: actions/cache@v4
+        with:
+          path: |
+            .ci/cargo
+            .ci/rustup
+            target/release/deps
+            target/release/build
+            target/release/.fingerprint
+          key: rust-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: rust-${{ hashFiles('Cargo.lock') }}-
+
+      - name: Build and test
+        run: |
+          docker run --rm --privileged -v /dev:/dev -v "$PWD:/src" -w /src \
+            -e VSFW_VERSION="$V" -e CARGO_HOME=/src/.ci/cargo -e RUSTUP_HOME=/src/.ci/rustup \
+            debian:trixie sh packaging/ci/build-and-test.sh
+          # The container ran as root; the cache and the upload run as the runner's user.
+          sudo chown -R "$(id -u):$(id -g)" target .ci
+
+      - name: Test logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs-${{ env.V }}
+          path: target/ci-logs
+          if-no-files-found: ignore
+
+      - name: Files (manual runs)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: vsfw-${{ env.V }}
+          path: target/release/${{ env.V }}
+          retention-days: 7
+
+      - name: Publish
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The annotated tag's message, as written (actions/checkout fetches tags lightly).
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          git for-each-ref "refs/tags/$GITHUB_REF_NAME" --format='%(contents)' > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+          cd "target/release/$V"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "vsfw $V" --notes-file "$RUNNER_TEMP/notes.md" \
+            "vsfw_${V}_amd64.deb" "vsfw-$V-x86_64.iso" \
+            "vsfw-$V-x86_64-bios.qcow2" "vsfw-$V-x86_64-bios.raw.zst" \
+            "vsfw-$V-x86_64-uefi.qcow2" "vsfw-$V-x86_64-uefi.raw.zst" SHA256SUMS

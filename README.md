@@ -403,15 +403,19 @@ repository in `target/apt`. Publish that directory with any web server, and
 firewalls can then install and upgrade vsfw with apt. The `.sources` stanza
 is in the script's header.
 
-To build, test and publish a GitHub release of the current commit in one go:
+Releases are built, tested and published by GitHub Actions
+(`.github/workflows/release.yml`). To publish one of the current commit:
 
 ```sh
-sh packaging/publish-release.sh --host <user>@<build host> --notes release-notes.md [--dry-run]
+sh packaging/publish-release.sh --notes release-notes.md   # or --dry-run: build and test only
 ```
 
-It builds on a Debian 13 machine over ssh, runs the image and installer tests
-there, copies the files here, tags the commit, publishes the release with `gh`,
-and checks the published files. `--dry-run` stops before the tag.
+It checks that the commit is on GitHub, pushes the tag `v<version>` with the
+notes as its message, follows the workflow run, and checks the published
+files. The workflow builds in a Debian 13 container
+(`packaging/ci/build-and-test.sh`), runs the image and installer tests in
+QEMU, and publishes the release. A run by hand from the Actions tab builds
+and tests without publishing.
 
 Before publishing a release, also test the update path: a firewall on an older
 build must find the latest published release and install it.
