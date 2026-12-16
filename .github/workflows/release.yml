@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # The version's build number is the number of commits.
           fetch-depth: 0
@@ -49,7 +49,7 @@ jobs:
           ls -l /dev/kvm || echo "no KVM on this runner: the tests run emulated"
 
       - name: Cache Rust
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             .ci/cargo
@@ -70,7 +70,7 @@ jobs:
 
       - name: Test logs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-logs-${{ env.V }}
           path: target/ci-logs
@@ -78,7 +78,7 @@ jobs:
 
       - name: Files (manual runs)
         if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vsfw-${{ env.V }}
           path: target/release/${{ env.V }}
