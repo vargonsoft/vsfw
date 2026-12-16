@@ -20,6 +20,28 @@ pub const STATUS: &str = "/run/vsfw/gateways.json";
 const WINDOW: usize = 60;
 /// Samples needed before a status other than "pending" is given.
 const MIN_SAMPLES: usize = 5;
+/// Lost pings ignored after ping starts (a boot, a new gateway) until the first reply:
+/// the link is often not passing traffic yet. Beyond this, losses count: a gateway that
+/// never answers is down.
+const WARMUP: usize = 15;
+
+/// Whether a sample counts: leading losses do not, up to WARMUP of them.
+#[derive(Default)]
+pub struct Warmup {
+    done: bool,
+    skipped: usize,
+}
+
+impl Warmup {
+    pub fn counts(&mut self, sample: Option<f64>) -> bool {
+        if self.done || sample.is_some() || self.skipped >= WARMUP {
+            self.done = true;
+            return true;
+        }
+        self.skipped += 1;
+        false
+    }
+}
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -196,9 +218,13 @@ fn watch_target(t: Target, th: crate::model::GatewayMonitor, state: Arc<Mutex<Ve
         let out = child.stdout.take().expect("piped");
         let mut samples: VecDeque<Option<f64>> = VecDeque::new();
         let started = Instant::now();
+        let mut warmup = Warmup::default();
         for line in BufReader::new(out).lines() {
             let Ok(line) = line else { break };
             let Some(sample) = parse_ping(&line) else { continue };
+            if !warmup.counts(sample) {
+                continue;
+            }
             if samples.len() == WINDOW {
                 samples.pop_front();
             }
@@ -298,6 +324,19 @@ mod tests {
                    {"dst":"default","gateway":"172.16.0.1","dev":"ens20","flags":[]}]"#;
         assert_eq!(parse_gateway(j, "ens18").as_deref(), Some("10.0.0.1"));
         assert_eq!(parse_gateway(j, "ens19"), None);
+    }
+
+    #[test]
+    fn warmup_skips_leading_losses() {
+        // A boot: three pings lost before the link passes traffic, then replies; later
+        // losses count.
+        let mut w = Warmup::default();
+        let got: Vec<bool> = [None, None, None, Some(5.0), None, Some(5.0)].into_iter().map(|x| w.counts(x)).collect();
+        assert_eq!(got, [false, false, false, true, true, true]);
+        // A gateway that never answers: after WARMUP lost pings, they count.
+        let mut w = Warmup::default();
+        let n = (0..WARMUP + 5).filter(|_| w.counts(None)).count();
+        assert_eq!(n, 5);
     }
 
     #[test]

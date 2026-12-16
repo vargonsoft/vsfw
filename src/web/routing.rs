@@ -133,7 +133,7 @@ fn thresholds_form(c: &Config, errs: &[String]) -> Markup {
                 (select_field("IPv6", "default_wan6", &c.default_wan6, &as_opts(&wans), ""))
             }))
             (panel("Monitoring Thresholds", html! {
-                p.muted.small { "Each monitored gateway is pinged once per second. Latency and loss are averaged over the last 60 seconds." }
+                p.muted.small { "Each monitored gateway is pinged once per second. Latency and loss are averaged over the last 60 seconds. After a start (a boot, a new gateway), pings lost before the first reply are not counted, for up to 15 seconds." }
                 (number_field("Degraded latency (ms)", "latency_high", g.latency_high, "Average latency at which a gateway is shown as degraded."))
                 (number_field("Down latency (ms)", "latency_down", g.latency_down, "Average latency at which a gateway is shown as down."))
                 (number_field("Degraded loss (%)", "loss_high", g.loss_high, "Packet loss at which a gateway is shown as degraded."))
