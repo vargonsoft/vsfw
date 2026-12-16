@@ -604,3 +604,7 @@ details > summary { cursor: pointer; font-size: .85rem; color: var(--primary); m
 /* Client Usage: a client's further addresses, opened on a click. */
 details.addr-more > summary { margin-top: 0; font-size: inherit; }
 details.addr-more[open] > summary { color: var(--muted); }
+
+/* A MAC address linked to Diagnostics > MAC Lookup: its own color, a dotted underline. */
+a.mac-link { color: inherit; text-decoration: underline dotted; text-underline-offset: 2px; }
+a.mac-link:hover { color: var(--primary); }

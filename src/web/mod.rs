@@ -20,6 +20,7 @@ mod traffic;
 mod users;
 mod wireless;
 mod leases;
+mod maclookup;
 mod usage;
 mod upnp;
 mod changes;
@@ -827,6 +828,7 @@ fn router(st: S) -> Router {
         .route("/status/traffic/data", get(traffic::data))
         .route("/status/services/{unit}/{op}", post(diag::service_op))
         .route("/diagnostics/arp", get(diag::arp))
+        .route("/diagnostics/mac", get(maclookup::view))
         .route("/diagnostics/ndp", get(diag::ndp))
         .route("/diagnostics/ping", get(diag::ping).post(diag::ping))
         .route("/diagnostics/ping/stream", post(diag::ping_stream))

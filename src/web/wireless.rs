@@ -162,6 +162,11 @@ pub fn parse_stations(dev: &str, text: &str) -> Vec<Station> {
     out
 }
 
+/// Every client connected to the access points now.
+pub fn all_stations(c: &Config) -> Vec<Station> {
+    stations(c)
+}
+
 fn stations(c: &Config) -> Vec<Station> {
     let mut out = vec![];
     for r in c.wifi.radios.iter().filter(|r| r.enabled && !r.is_client()) {
@@ -356,7 +361,7 @@ pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
                                             td { (r.networks.iter().find(|n| n.device == x.device).map(|n| n.ssid.as_str()).unwrap_or("")) }
                                             td {
                                                 @if let Some(l) = l { @if !l.hostname.is_empty() { (l.hostname) br; } span.mono.small { (l.ip) } br; }
-                                                span.mono.small.muted { (x.mac) }
+                                                span.mono.small.muted { (super::maclookup::link(&x.mac)) }
                                             }
                                             td { (x.signal) }
                                             td { (x.bitrate) }

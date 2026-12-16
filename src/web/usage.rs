@@ -87,7 +87,7 @@ fn body(c: &Config, range: &str) -> Markup {
                         tr {
                             td data-sort=(if name.is_empty() { key.to_string() } else { name.to_lowercase() }) {
                                 @if !name.is_empty() { (name) br; }
-                                @if !d.mac.is_empty() { span.mono.small.muted { (d.mac) } } @else if name.is_empty() { span.muted { "VPN or other routed client" } }
+                                @if !d.mac.is_empty() { span.mono.small.muted { (super::maclookup::link(&d.mac)) } } @else if name.is_empty() { span.muted { "VPN or other routed client" } }
                             }
                             td.mono.small {
                                 @for (i, (a, _)) in d.addrs.iter().rev().take(3).enumerate() { @if i > 0 { br; } (a) }

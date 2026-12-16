@@ -188,7 +188,7 @@ fn neigh_page(c: &Config, v6: bool) -> Markup {
                         tr {
                             td { @if let Some(r) = role(&n.dev) { (r) " " } span.muted.small { (n.dev) } }
                             td.mono { (n.ip) @if n.router { " " span.badge.badge-muted { "router" } } }
-                            td.mono { (n.mac) }
+                            td.mono { @if !n.mac.is_empty() { (super::maclookup::link(&n.mac)) } }
                             td { (host(n)) }
                             td {
                                 @match n.state.as_str() {

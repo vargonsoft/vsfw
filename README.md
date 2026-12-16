@@ -102,6 +102,9 @@ vsfw imports a pfSense `config.xml` and reports anything it cannot carry over.
 - ARP and NDP tables.
 - Ping and traceroute, with output as it arrives.
 - DNS lookup and TCP port test.
+- MAC lookup: the vendor (IEEE registry, offline), what the address itself says
+  (random or assigned, multicast ranges), and everything the firewall knows about
+  it (DHCP, ARP and NDP, WiFi, client usage). MAC addresses on other pages link to it.
 - Packet capture, downloaded as pcap.
 - Network ports: link, speed, duplex, driver and error counters; with
   ethtool, firmware, link modes and driver statistics.

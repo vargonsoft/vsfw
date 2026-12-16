@@ -127,7 +127,7 @@ fn body(c: &Config) -> Markup {
                         tr {
                             td { (online_badge(neigh.get(&l.ip))) }
                             td.mono { (l.ip) }
-                            td.mono { (l.id) }
+                            td.mono { (super::maclookup::link(&l.id)) }
                             td { @if l.hostname.is_empty() { span.muted { "none" } } @else { (l.hostname) } }
                             td { @if let Some(i) = &iface { (i.label()) } }
                             td { (remaining(l.expires, now)) }

@@ -57,6 +57,7 @@ fn menu(ctx: &Ctx) -> Vec<(&'static str, Vec<(String, String)>)> {
                 s("Ping", "/diagnostics/ping"),
                 s("Traceroute", "/diagnostics/traceroute"),
                 s("DNS Lookup", "/diagnostics/dns"),
+                s("MAC Lookup", "/diagnostics/mac"),
                 s("Test Port", "/diagnostics/port"),
                 s("Throughput", "/diagnostics/throughput"),
                 s("Packet Capture", "/diagnostics/capture"),
