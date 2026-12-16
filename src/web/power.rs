@@ -16,7 +16,7 @@ fn boot_entries(json: &str) -> crate::power::Boot {
 /// The Restart button, for this page and the dashboard (which has no Shut Down button:
 /// a firewall shut down by mistake stays off until someone starts it).
 pub fn restart_button() -> Markup {
-    post_text_btn(&format!("{BASE}/reboot"), "Restart", "Restart the firewall", "btn-outline-danger btn-sm", Some("Restart the firewall now? The network is down until it is back up, usually within a minute."))
+    post_text_btn(&format!("{BASE}/reboot"), "Restart", "Restart the firewall", "btn-default btn-border-danger btn-sm", Some("Restart the firewall now? The network is down until it is back up, usually within a minute."))
 }
 
 /// Restart and Shut Down buttons, for this page.
