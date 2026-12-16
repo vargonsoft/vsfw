@@ -219,21 +219,21 @@ pub async fn ndp(State(st): State<S>, Extension(s): Extension<Sess>) -> Response
 // ---------- Diagnostics > Ping / Traceroute ----------
 
 /// A host name or address that is safe to pass to a command.
-fn valid_host(h: &str) -> bool {
+pub(super) fn valid_host(h: &str) -> bool {
     !h.is_empty() && !h.starts_with('-') && (is_hostname_or_ip(h) || is_domain(h.trim_end_matches('.')))
 }
 
-fn fam_opts() -> [(&'static str, &'static str); 3] {
+pub(super) fn fam_opts() -> [(&'static str, &'static str); 3] {
     [("", "Automatic"), ("4", "IPv4"), ("6", "IPv6")]
 }
 
-fn source_opts(c: &Config) -> Vec<(String, String)> {
+pub(super) fn source_opts(c: &Config) -> Vec<(String, String)> {
     let mut v = vec![(String::new(), "Default (routing table)".to_string())];
     v.extend(c.interfaces.iter().filter(|i| i.enabled).map(|i| (i.device.clone(), format!("{} ({})", i.label(), i.device))));
     v
 }
 
-fn run(cmd: &str, args: &[&str], secs: u64) -> String {
+pub(super) fn run(cmd: &str, args: &[&str], secs: u64) -> String {
     let mut child = match std::process::Command::new(cmd).args(args).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
         Ok(c) => c,
         Err(e) => return format!("{cmd}: {e}"),
@@ -246,7 +246,7 @@ fn run(cmd: &str, args: &[&str], secs: u64) -> String {
     child.wait_with_output().map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))).unwrap_or_default()
 }
 
-fn tool_form(c: &Config, f: &F, action: &str, stream: Option<&str>, extra: Markup) -> Markup {
+pub(super) fn tool_form(c: &Config, f: &F, action: &str, stream: Option<&str>, extra: Markup) -> Markup {
     html! {
         form method="post" action=(action) data-busy="Running…" data-stream=[stream] {
             (panel("Settings", html! {
@@ -260,7 +260,7 @@ fn tool_form(c: &Config, f: &F, action: &str, stream: Option<&str>, extra: Marku
     }
 }
 
-fn output(title: &str, text: &str) -> Markup {
+pub(super) fn output(title: &str, text: &str) -> Markup {
     html! { @if !text.is_empty() { (panel_flush(title, html! { pre.code { (text) } })) } }
 }
 
@@ -320,7 +320,7 @@ impl futures_core::Stream for Chunks {
 
 /// Run a command and send its output (stdout and stderr) as it comes, for up to `secs`.
 /// The command is killed when the time is up or the browser goes away.
-fn stream(cmd: &'static str, args: Vec<String>, secs: u64) -> Response {
+pub(super) fn stream(cmd: &'static str, args: Vec<String>, secs: u64) -> Response {
     use tokio::io::AsyncReadExt;
     let (tx, rx) = tokio::sync::mpsc::channel::<axum::body::Bytes>(32);
     tokio::spawn(async move {
@@ -364,7 +364,7 @@ fn stream(cmd: &'static str, args: Vec<String>, secs: u64) -> Response {
 }
 
 /// A response whose body is what arrives on `rx`, sent as it comes.
-fn stream_body(rx: tokio::sync::mpsc::Receiver<axum::body::Bytes>, content_type: &'static str) -> Response {
+pub(super) fn stream_body(rx: tokio::sync::mpsc::Receiver<axum::body::Bytes>, content_type: &'static str) -> Response {
     (
         [
             (axum::http::header::CONTENT_TYPE, content_type),
@@ -474,6 +474,7 @@ pub async fn traceroute(State(st): State<S>, Extension(s): Extension<Sess>, Form
     }
     let extra = number_field("Maximum hops", "max", max, "1 to 40.");
     let body = html! {
+        (super::tools::trace_tabs("/diagnostics/traceroute"))
         (tool_form(&c, &f, "/diagnostics/traceroute", Some("/diagnostics/traceroute/stream"), extra))
         div.alert.alert-danger data-stream-err hidden[err.is_empty()] { (err) }
         // Filled hop by hop while the probes run (static/app.js); without scripts the form posts as usual.

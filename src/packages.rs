@@ -1,0 +1,189 @@
+//! System > Packages, the root side: optional Debian packages from a fixed list,
+//! installed and removed with apt. Only packages known not to interfere with the
+//! firewall are offered: others (another firewall, a network manager) could take over
+//! the network configuration that vsfw generates.
+
+use anyhow::{Context, Result, bail};
+use std::process::Command;
+
+pub const UNIT: &str = "vsfw-packages";
+
+pub struct Optional {
+    pub name: &'static str,
+    pub title: &'static str,
+    /// What it is, in a sentence.
+    pub what: &'static str,
+    /// What it provides on the firewall.
+    pub provides: &'static str,
+    /// The service the package runs, if any, shown with its state.
+    pub service: Option<&'static str>,
+    /// systemd-detect-virt values for which the package is suggested.
+    pub virt: &'static [&'static str],
+}
+
+pub const CATALOG: &[Optional] = &[
+    Optional {
+        name: "qemu-guest-agent",
+        title: "QEMU guest agent",
+        what: "A small service that lets the host of a QEMU/KVM virtual machine (Proxmox VE, libvirt) talk to the system inside it.",
+        provides: "Clean shutdown and restart from the host, the firewall's addresses in the host's summary, and frozen file systems during backups for consistent snapshots. Needs the virtual machine's QEMU Guest Agent option (Proxmox: Options); the agent starts when the virtual machine has the agent's channel.",
+        service: Some("qemu-guest-agent.service"),
+        virt: &["kvm", "qemu"],
+    },
+    Optional {
+        name: "open-vm-tools",
+        title: "VMware tools",
+        what: "The open-source VMware Tools: the service that lets a VMware host (ESXi, Workstation, Fusion) talk to the system inside a virtual machine.",
+        provides: "Clean shutdown and restart from the host, the firewall's addresses in vSphere, time synchronization with the host, and quiesced snapshots.",
+        service: Some("open-vm-tools.service"),
+        virt: &["vmware"],
+    },
+    Optional {
+        name: "hyperv-daemons",
+        title: "Hyper-V daemons",
+        what: "The Linux integration services for Microsoft Hyper-V virtual machines.",
+        provides: "Key-value exchange (the firewall's addresses in Hyper-V Manager), file copy from the host, and backups with the volume shadow copy service.",
+        service: Some("hv-kvp-daemon.service"),
+        virt: &["microsoft"],
+    },
+    Optional {
+        name: "mtr-tiny",
+        title: "mtr",
+        what: "A command-line network diagnostic tool, mtr without its graphical interface.",
+        provides: "An mtr tab on Diagnostics > Traceroute: the loss and delay at each hop to a destination, over many rounds. Also the `mtr` command.",
+        service: None,
+        virt: &[],
+    },
+    Optional {
+        name: "iperf3",
+        title: "iperf3",
+        what: "A command-line tool that measures network throughput between two machines.",
+        provides: "Diagnostics > Throughput: a test against an iperf3 server, or the firewall as the server for a machine on a LAN (port 5201 opened only during the test). Also the `iperf3` command; no server runs otherwise.",
+        service: None,
+        virt: &[],
+    },
+    Optional {
+        name: "ethtool",
+        title: "ethtool",
+        what: "A command-line tool for network card drivers and hardware.",
+        provides: "On Status > Network Ports: firmware versions, supported and advertised link modes, and the driver's statistics. Also the `ethtool` command for offload and ring buffer settings.",
+        service: None,
+        virt: &[],
+    },
+];
+
+pub fn find(name: &str) -> Option<&'static Optional> {
+    CATALOG.iter().find(|p| p.name == name)
+}
+
+/// Installed versions of the catalog's packages (missing: not installed).
+pub fn installed() -> std::collections::HashMap<String, String> {
+    let names: Vec<&str> = CATALOG.iter().map(|p| p.name).collect();
+    let out = Command::new("dpkg-query").args(["-W", "-f", "${Package} ${Version} ${db:Status-Status}\n"]).args(&names).output();
+    parse_installed(&out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default())
+}
+
+pub fn parse_installed(text: &str) -> std::collections::HashMap<String, String> {
+    text.lines()
+        .filter_map(|l| {
+            let mut p = l.split_whitespace();
+            match (p.next(), p.next(), p.next()) {
+                (Some(n), Some(v), Some("installed")) => Some((n.to_string(), v.to_string())),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// systemd-detect-virt's answer ("none" on hardware).
+pub fn virt() -> String {
+    Command::new("systemd-detect-virt").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+}
+
+pub fn service_state(unit: &str) -> String {
+    Command::new("systemctl").args(["is-active", unit]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+}
+
+fn apt(args: &[&str]) -> Result<()> {
+    println!("$ apt-get {}", args.join(" "));
+    let st = Command::new("apt-get").args(args).env("DEBIAN_FRONTEND", "noninteractive").status().context("running apt-get")?;
+    if !st.success() {
+        bail!("apt-get {} failed ({st})", args.join(" "));
+    }
+    Ok(())
+}
+
+/// Install or remove a catalog package (action "install" or "remove").
+pub fn change(action: &str, name: &str) -> Result<()> {
+    let Some(p) = find(name) else { bail!("{name} is not one of the optional packages") };
+    match action {
+        "install" => {
+            apt(&["update", "-q"])?;
+            let r = apt(&["install", "-y", "-q", "--no-install-recommends", p.name]);
+            let _ = Command::new("apt-get").arg("clean").status();
+            r?;
+            println!("{} is installed.", p.name);
+            if let Some(u) = p.service {
+                // Some (the QEMU agent) start only when their device appears, at boot: start
+                // them now. Where the device is missing (no agent channel), this fails.
+                if service_state(u) != "active" {
+                    let out = Command::new("systemctl").args(["start", u]).output();
+                    if !out.is_ok_and(|o| o.status.success()) {
+                        println!("{u} could not start; it may need a device this machine does not have (for the QEMU agent: the virtual machine's agent option, then a shutdown and start of the virtual machine).");
+                    }
+                }
+                println!("{u}: {}", service_state(u));
+            }
+        }
+        "remove" => {
+            apt(&["remove", "-y", "-q", "--autoremove", p.name])?;
+            println!("{} is removed.", p.name);
+        }
+        _ => bail!("unknown action '{action}' (install or remove)"),
+    }
+    Ok(())
+}
+
+/// Install or remove in a transient unit, so the web page can follow the log.
+pub fn start(action: &str, name: &str) -> Result<()> {
+    let Some(p) = find(name) else { bail!("{name} is not one of the optional packages") };
+    if !matches!(action, "install" | "remove") {
+        bail!("unknown action '{action}' (install or remove)");
+    }
+    if crate::updates::running_now() {
+        bail!("updates are being installed; try again when they are done");
+    }
+    let what = if action == "install" { "install" } else { "remove" };
+    let st = Command::new("systemd-run")
+        .args([&format!("--unit={UNIT}"), &format!("--description=vsfw: {what} {}", p.name), "--collect", crate::VSFW_BIN, "packages", action, p.name])
+        .status()?;
+    if !st.success() {
+        bail!("could not start (is a package change already running?)");
+    }
+    Ok(())
+}
+
+pub fn running() -> bool {
+    Command::new("systemctl").args(["is-active", "--quiet", &format!("{UNIT}.service")]).status().is_ok_and(|s| s.success())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installed_versions() {
+        let m = parse_installed("qemu-guest-agent 1:10.0.2+ds-2 installed\nmtr-tiny 0.95-1 config-files\n");
+        assert_eq!(m.get("qemu-guest-agent").map(String::as_str), Some("1:10.0.2+ds-2"));
+        assert!(!m.contains_key("mtr-tiny"));
+    }
+
+    #[test]
+    fn catalog() {
+        assert!(find("qemu-guest-agent").is_some() && find("network-manager").is_none());
+        let mut n: Vec<&str> = CATALOG.iter().map(|p| p.name).collect();
+        n.sort();
+        n.dedup();
+        assert_eq!(n.len(), CATALOG.len());
+    }
+}

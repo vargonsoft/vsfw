@@ -5,7 +5,9 @@ mod pages;
 mod services;
 mod cert;
 mod updates;
+mod packages;
 mod tailscale;
+mod tools;
 mod notify;
 mod shaper;
 mod backup;
@@ -173,7 +175,7 @@ pub fn need(path: &str) -> Need {
     match (seg[0], seg.get(1).copied().unwrap_or("")) {
         ("", _) | ("logout", _) | ("system", "account") => Need::Anyone,
         ("apply", _) => Need::Apply,
-        ("system", "users" | "backup") | ("status", "import") => Need::Admin,
+        ("system", "users" | "backup" | "packages") | ("status", "import") => Need::Admin,
         (s, _) => USER_SECTIONS.iter().find(|(k, _, _)| *k == s).map(|(k, _, _)| Need::Section(k)).unwrap_or(Need::Admin),
     }
 }
@@ -776,6 +778,11 @@ fn router(st: S) -> Router {
         .route("/login/code", get(login_code_get).post(login_code_post))
         .route("/system/notifications", get(notify::view).post(notify::save))
         .route("/system/notifications/test", post(notify::test))
+        .route("/system/packages", get(packages::view))
+        .route("/system/packages/install", post(packages::install))
+        .route("/system/packages/remove", post(packages::remove))
+        .route("/system/packages/log", get(packages::log))
+        .route("/system/packages/log/close", post(packages::close_log))
         .route("/vpn/tailscale", get(tailscale::view).post(tailscale::save))
         .route("/vpn/tailscale/install", post(tailscale::install))
         .route("/vpn/tailscale/install-log", get(tailscale::install_log))
@@ -813,6 +820,12 @@ fn router(st: S) -> Router {
         .route("/diagnostics/ping/stream", post(diag::ping_stream))
         .route("/diagnostics/traceroute", get(diag::traceroute).post(diag::traceroute))
         .route("/diagnostics/traceroute/stream", post(diag::traceroute_stream))
+        .route("/diagnostics/mtr", get(tools::mtr).post(tools::mtr))
+        .route("/diagnostics/mtr/stream", post(tools::mtr_stream))
+        .route("/diagnostics/throughput", get(tools::throughput).post(tools::throughput))
+        .route("/diagnostics/throughput/stream", post(tools::throughput_stream))
+        .route("/diagnostics/throughput/server", post(tools::throughput_server))
+        .route("/status/ports", get(tools::network_ports))
         .route("/diagnostics/dns", get(diag::dns_lookup).post(diag::dns_lookup))
         .route("/diagnostics/port", get(diag::test_port).post(diag::test_port))
         .route("/diagnostics/capture", get(diag::capture).post(diag::capture))

@@ -26,17 +26,15 @@ fn form(c: &Config, i: &Info, errs: &[String]) -> Markup {
     html! {
         (errors(errs))
         @if i.running || !i.log.is_empty() {
-            @let title = if i.running { "Installing Updates" } else { "Last Installation" };
-            (panel_flush(title, html! {
+            @let note = html! {
                 p.panel-note {
                     @if i.running { "Updates are being installed. The log below follows the installation; the page reloads when it is done." }
-                    @else {
-                        "The log of the last installation started here. " a href="/status/logs/updates" { "All update logs" } " "
-                        (post_text_btn("/system/updates/log/close", "Close", "Hide this log until the next installation", "btn-default btn-sm", None))
-                    }
+                    @else { "The log of the last installation started here. " a href="/status/logs/updates" { "All update logs" } }
                 }
                 pre.code.log id="update-log" data-update-log=[i.running.then_some("/system/updates/log")] { (i.log) }
-            }))
+            };
+            @if i.running { (panel_flush("Installing Updates", note)) }
+            @else { (panel_flush_closable("Last Installation", "/system/updates/log/close", "Close: hide this log until the next installation", note)) }
         }
         @if let Some(why) = &i.reboot {
             div.alert.alert-warning {
@@ -107,7 +105,7 @@ fn form(c: &Config, i: &Info, errs: &[String]) -> Markup {
 
 /// The closed "Last Installation" log is remembered by a digest of its text, so a new
 /// installation (a different log) shows again.
-fn log_digest(log: &str) -> String {
+pub(super) fn log_digest(log: &str) -> String {
     ring::digest::digest(&ring::digest::SHA256, log.as_bytes()).as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 

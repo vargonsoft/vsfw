@@ -31,7 +31,7 @@ fn menu(ctx: &Ctx) -> Vec<(&'static str, Vec<(String, String)>)> {
         ifs.push((if *enabled { label.clone() } else { format!("{label} (off)") }, format!("/interfaces/{id}")));
     }
     vec![
-        ("System", vec![s("General Setup", "/system/general"), s("Users", "/system/users"), s("Certificate", "/system/certificate"), s("Updates", "/system/updates"), s("Notifications", "/system/notifications"), s("Routing", "/system/routing"), s("Logging", "/system/logging"), s("Backup & History", "/system/backup")]),
+        ("System", vec![s("General Setup", "/system/general"), s("Users", "/system/users"), s("Certificate", "/system/certificate"), s("Updates", "/system/updates"), s("Packages", "/system/packages"), s("Notifications", "/system/notifications"), s("Routing", "/system/routing"), s("Logging", "/system/logging"), s("Backup & History", "/system/backup")]),
         ("Interfaces", ifs),
         ("Firewall", vec![s("Rules", "/firewall/rules"), s("NAT", "/firewall/forwards"), s("Aliases", "/firewall/aliases"), s("Schedules", "/firewall/schedules"), s("Traffic Shaper", "/firewall/shaper")]),
         (
@@ -48,7 +48,7 @@ fn menu(ctx: &Ctx) -> Vec<(&'static str, Vec<(String, String)>)> {
         ("VPN", vec![s("Tailscale", "/vpn/tailscale")]),
         (
             "Status",
-            vec![s("Dashboard", "/"), s("Services", "/status/services"), s("Traffic Graphs", "/status/traffic"), s("Client Usage", "/status/usage"), s("DHCP Leases", "/status/leases"), s("UPnP Mappings", "/status/upnp"), s("Routes", "/status/routes"), s("Logs", "/status/logs"), s("Generated Config", "/status/generated"), s("Apply Log", "/status/apply"), s("Import pfSense Config", "/status/import")],
+            vec![s("Dashboard", "/"), s("Services", "/status/services"), s("Traffic Graphs", "/status/traffic"), s("Client Usage", "/status/usage"), s("DHCP Leases", "/status/leases"), s("UPnP Mappings", "/status/upnp"), s("Routes", "/status/routes"), s("Network Ports", "/status/ports"), s("Logs", "/status/logs"), s("Generated Config", "/status/generated"), s("Apply Log", "/status/apply"), s("Import pfSense Config", "/status/import")],
         ),
         (
             "Diagnostics",
@@ -58,6 +58,7 @@ fn menu(ctx: &Ctx) -> Vec<(&'static str, Vec<(String, String)>)> {
                 s("Traceroute", "/diagnostics/traceroute"),
                 s("DNS Lookup", "/diagnostics/dns"),
                 s("Test Port", "/diagnostics/port"),
+                s("Throughput", "/diagnostics/throughput"),
                 s("Packet Capture", "/diagnostics/capture"),
                 s("States", "/diagnostics/states"),
             ],
@@ -298,6 +299,21 @@ pub fn panel_flush(title: &str, body: Markup) -> Markup {
     html! {
         section.panel {
             div.panel-heading { h2 { (title) } }
+            div.panel-body.flush { (body) }
+        }
+    }
+}
+
+/// panel_flush() with a close button (×) at the right of the heading, posting to `close`.
+pub fn panel_flush_closable(title: &str, close: &str, close_title: &str, body: Markup) -> Markup {
+    html! {
+        section.panel {
+            div.panel-heading {
+                h2 { (title) }
+                form.inline.panel-close method="post" action=(close) {
+                    button type="submit" title=(close_title) aria-label=(close_title) { "×" }
+                }
+            }
             div.panel-body.flush { (body) }
         }
     }

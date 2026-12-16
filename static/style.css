@@ -360,7 +360,7 @@ details.panel-details > summary:hover { color: var(--primary); }
 .log-filter select { width: auto; }
 .log-filter label { display: flex; gap: .4rem; align-items: center; white-space: nowrap; margin: 0; }
 .log-filter input[type=search] { flex: 1; min-width: 12rem; width: auto; }
-.tabs { overflow-x: auto; }
+.tabs { overflow-x: auto; overflow-y: hidden; }
 .tabs a { white-space: nowrap; }
 .log-table td { font-size: .85rem; padding-top: .3rem; padding-bottom: .3rem; }
 .nowrap { white-space: nowrap; }
@@ -451,3 +451,10 @@ th[aria-sort] { color: var(--text); }
 .session-ended-box h2 { margin-top: 0; color: var(--text); font-size: 1.3rem; }
 body.session-ended-open { overflow: hidden; }
 .update-log-note:empty { display: none; }
+.panel-heading .panel-close { margin: 0 -.35rem 0 0; align-self: center; }
+.panel-heading .panel-close button { background: none; border: 0; color: var(--heading-text); opacity: .7; font-size: 1.35rem; line-height: 1; padding: 0 .35rem; cursor: pointer; border-radius: 4px; }
+.panel-heading .panel-close button:hover, .panel-heading .panel-close button:focus-visible { opacity: 1; background: rgba(255, 255, 255, .12); }
+.table.align-top td { vertical-align: top; }
+table.counters { border-collapse: collapse; font-size: .85rem; }
+table.counters td { padding: 0 .9rem 0 0; border: 0; }
+details > summary { cursor: pointer; font-size: .85rem; color: var(--primary); margin-top: .35rem; }

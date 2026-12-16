@@ -247,3 +247,76 @@ mod tests {
         assert!(valid_filter("tcp port 443 and host 10.0.0.1") && !valid_filter("-w /etc/x") && !valid_filter("a;b\n"));
     }
 }
+
+/// A line on stdout that does not fail when the reader (the web page) has gone.
+fn say(s: &str) {
+    use std::io::Write;
+    let mut o = std::io::stdout();
+    let _ = writeln!(o, "{s}");
+    let _ = o.flush();
+}
+
+/// The handle nft reports for a rule it added with `-e -a`: "... # handle 42".
+pub fn nft_handle(out: &str) -> Option<u64> {
+    out.lines().find_map(|l| l.rsplit_once("# handle ").and_then(|(_, h)| h.trim().parse().ok()))
+}
+
+/// `vsfw throughput server`: wait for one iperf3 test on a LAN interface, for at most
+/// `secs`. Port 5201 (TCP and UDP) is accepted on that interface only meanwhile; the rule
+/// goes away afterwards (and with the next apply in any case). iperf3 runs as nobody
+/// (setpriv executes it in place, so stopping the child stops iperf3).
+pub fn throughput_server(config: &std::path::Path, dev: &str, secs: u64) -> Result<()> {
+    let c = crate::model::Config::load(config)?;
+    if !c.lans().any(|i| i.device == dev) {
+        bail!("{dev} is not an enabled LAN interface");
+    }
+    let iperf = "/usr/bin/iperf3";
+    if !std::path::Path::new(iperf).exists() {
+        bail!("iperf3 is not installed (System > Packages)");
+    }
+    let secs = secs.clamp(30, 600);
+    let rule = format!("iifname \"{dev}\" meta l4proto {{ tcp, udp }} th dport 5201 accept comment \"vsfw throughput test\"");
+    let out = Command::new("nft").args(["-e", "-a", "insert", "rule", "inet", "vsfw", "input"]).args(rule.split(' ').collect::<Vec<_>>()).output()?;
+    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    let Some(handle) = nft_handle(&text).filter(|_| out.status.success()) else { bail!("opening port 5201 failed: {}", text.trim()) };
+    let addrs = Command::new("ip").args(["-br", "addr", "show", "dev", dev]).output().map(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().skip(2).map(|a| a.split('/').next().unwrap_or("").to_string()).filter(|a| !a.starts_with("fe80")).collect::<Vec<_>>()).unwrap_or_default();
+    say(&format!("Port 5201 is open on {dev} for up to {secs} s. On a machine on that network, run:"));
+    for a in &addrs {
+        say(&format!("  iperf3 -c {a}"));
+    }
+    say("Waiting for the test…");
+    let r = (|| -> Result<()> {
+        let mut child = Command::new("setpriv").args(["--reuid=nobody", "--regid=nogroup", "--clear-groups", "--inh-caps=-all", "--", iperf, "-s", "-1", "--forceflush", "-f", "m"]).stdin(std::process::Stdio::null()).spawn()?;
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        loop {
+            if child.try_wait()?.is_some() {
+                break;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                say("(stopped: no test came in time)");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        Ok(())
+    })();
+    let del = Command::new("nft").args(["delete", "rule", "inet", "vsfw", "input", "handle", &handle.to_string()]).status();
+    if del.is_ok_and(|s| s.success()) {
+        say("Port 5201 is closed again.");
+    } else {
+        say("Removing the rule for port 5201 failed; the next apply removes it.");
+    }
+    r
+}
+
+#[cfg(test)]
+mod throughput_tests {
+    #[test]
+    fn nft_handle() {
+        let out = "insert rule inet vsfw input iifname \"ens18\" meta l4proto { tcp, udp } th dport 5201 accept comment \"vsfw throughput test\" # handle 42\n";
+        assert_eq!(super::nft_handle(out), Some(42));
+        assert_eq!(super::nft_handle("Error: No such file or directory"), None);
+    }
+}

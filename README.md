@@ -66,6 +66,8 @@ vsfw imports a pfSense `config.xml` and reports anything it cannot carry over.
   - two-factor login (TOTP), and SSH keys.
 - Web certificate: uploaded, or from ACME (Let's Encrypt and others).
 - Debian updates: check, install, and automatic updates.
+- Optional packages, from a fixed list of ones safe on a firewall: guest
+  agents for Proxmox/QEMU, VMware and Hyper-V, and mtr, iperf3 and ethtool.
 - Email and webhook notifications.
 - Remote syslog over UDP, TCP or TLS.
 - Configuration history: see every change and restore any version.
@@ -85,6 +87,10 @@ vsfw imports a pfSense `config.xml` and reports anything it cannot carry over.
 - Ping and traceroute, with output as it arrives.
 - DNS lookup and TCP port test.
 - Packet capture, downloaded as pcap.
+- Network ports: link, speed, duplex, driver and error counters; with
+  ethtool, firmware, link modes and driver statistics.
+- With the optional packages: mtr reports, and throughput tests with iperf3
+  (against a server, or the firewall as the server for a LAN machine).
 
 ## Screenshots
 
@@ -233,6 +239,12 @@ Notes:
   [TODO.md](TODO.md)).
 - **Network:** with PCI passthrough, the VM can use real network cards in
   place of the bridges.
+- **Guest agent:** install `qemu-guest-agent` under System > Packages, then
+  turn the agent on with `qm set 100 --agent enabled=1` (or Options > QEMU
+  Guest Agent) and shut the VM down and start it again. Proxmox then shows
+  the firewall's addresses and shuts it down cleanly. Turn the option on
+  only with the package installed: Proxmox otherwise waits for an agent that
+  never answers when shutting the VM down.
 
 ### A PC, from a USB drive or its own disk
 

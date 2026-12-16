@@ -21,6 +21,7 @@ mod history;
 mod logs;
 mod model;
 mod notify;
+mod packages;
 mod pfsense;
 mod schedules;
 mod sqm;
@@ -153,6 +154,23 @@ enum Cmd {
     Notify {
         #[arg(long, default_value = notify::POLICY)]
         policy: PathBuf,
+    },
+    /// Optional packages (System > Packages): install NAME, remove NAME, start-install NAME,
+    /// start-remove NAME (in the vsfw-packages unit), log. Needs root.
+    Packages {
+        action: String,
+        name: Option<String>,
+    },
+    /// Diagnostics > Throughput: `server --device DEV --secs N` waits for one iperf3 test on a
+    /// LAN interface, with port 5201 open there meanwhile. Needs root.
+    Throughput {
+        action: String,
+        #[arg(long)]
+        device: String,
+        #[arg(long, default_value_t = 120)]
+        secs: u64,
+        #[arg(short, long, default_value = "/etc/vsfw/config.toml")]
+        config: PathBuf,
     },
     /// Set up CAKE queueing on the WAN links (the vsfw-sqm service), or remove it. Needs root.
     Sqm {
@@ -309,6 +327,23 @@ fn main() -> Result<()> {
                 Ok(())
             }
             _ => anyhow::bail!("unknown action '{action}' (check, install, start, log or reboot)"),
+        },
+        Cmd::Packages { action, name } => {
+            let name = name.unwrap_or_default();
+            match action.as_str() {
+                "install" | "remove" => packages::change(&action, &name),
+                "start-install" => packages::start("install", &name),
+                "start-remove" => packages::start("remove", &name),
+                "log" => {
+                    print!("{}", updates::unit_run_log(packages::UNIT, 400));
+                    Ok(())
+                }
+                _ => anyhow::bail!("unknown action '{action}' (install, remove, start-install, start-remove or log)"),
+            }
+        }
+        Cmd::Throughput { action, device, secs, config } => match action.as_str() {
+            "server" => diag::throughput_server(&config, &device, secs),
+            _ => anyhow::bail!("unknown action '{action}' (server)"),
         },
         Cmd::Sqm { policy, stop } => {
             if stop { sqm::stop() } else { sqm::start(&policy) }
