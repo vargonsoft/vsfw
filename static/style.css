@@ -616,6 +616,12 @@ details.addr-more[open] > summary { color: var(--muted); }
 a.mac-link { color: inherit; text-decoration: underline dotted; text-underline-offset: 2px; }
 a.mac-link:hover { color: var(--primary); }
 
-/* Client Usage: the device whose graph is shown. */
-.table tr.selected > td { background: var(--row-hover); }
-.table tr.selected > td:first-child { box-shadow: inset 3px 0 0 var(--primary); }
+/* Client Usage: each device's small graph, and the larger one its row opens. */
+.table th.w-spark { width: 130px; }
+svg.spark { display: block; width: 120px; height: 26px; }
+svg.spark .spark-dn { fill: var(--series-in); opacity: .35; stroke: var(--series-in); stroke-width: 1; vector-effect: non-scaling-stroke; }
+svg.spark .spark-up { fill: none; stroke: var(--series-out); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.table tr.usage-row { cursor: pointer; }
+.table tr.usage-row[aria-expanded="true"] > td { background: var(--row-hover); border-bottom-color: transparent; }
+.table tr.usage-row[aria-expanded="true"] > td:first-child { box-shadow: inset 3px 0 0 var(--primary); }
+.table tr.row-detail > td { background: var(--row-hover); padding-top: .25rem; }

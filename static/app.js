@@ -357,6 +357,8 @@ document.addEventListener("change", (e) => {
     } catch (_) { /* keep the last drawing */ }
   }
 
+  // Charts added later (Client Usage's row graphs) are drawn with this.
+  window.vsfwChart = load;
   const boxes = [...document.querySelectorAll(".traffic-chart")];
   boxes.forEach(load);
   // Client Usage (data-src) changes once a minute: drawn when the page opens.
@@ -370,7 +372,7 @@ document.addEventListener("change", (e) => {
     try { await Promise.all(live.map(load)); } finally { inflight = false; }
   }, every);
   let rt;
-  window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => boxes.forEach(load), 200); });
+  window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => document.querySelectorAll(".traffic-chart").forEach(load), 200); });
 })();
 
 // System > Updates: follow the installation's log while it runs, then reload the page.
@@ -579,16 +581,19 @@ const cmpKeys = (a, b) => {
   return String(a[1]).localeCompare(String(b[1]), undefined, { numeric: true });
 };
 const sortStore = (t) => "vsfw-sort:" + location.pathname + ":" + [...document.querySelectorAll("table.table")].indexOf(t);
+// Rows of class row-detail (opened under a row, such as Client Usage's graphs) stay
+// under their row.
 const sortTable = (t, col, dir) => {
   const body = t.tBodies[0];
-  if (!body || body.querySelector("td.empty") || body.querySelector("td[colspan]")) return;
-  const rows = [...body.rows].map((tr, i) => [tr, sortKey(tr.cells[col]), i]);
+  if (!body || body.querySelector("td.empty") || [...body.querySelectorAll("td[colspan]")].some((td) => !td.closest("tr.row-detail"))) return;
+  const under = new Map([...body.rows].filter((tr) => tr.classList.contains("row-detail")).map((d) => [d.previousElementSibling, d]));
+  const rows = [...body.rows].filter((tr) => !tr.classList.contains("row-detail")).map((tr, i) => [tr, sortKey(tr.cells[col]), i]);
   rows.sort((a, b) => {
     // Empty cells stay last either way.
     if (a[1] === null || b[1] === null) return cmpKeys(a[1], b[1]) || a[2] - b[2];
     return dir * cmpKeys(a[1], b[1]) || a[2] - b[2];
   });
-  body.append(...rows.map((r) => r[0]));
+  body.append(...rows.flatMap((r) => (under.has(r[0]) ? [r[0], under.get(r[0])] : [r[0]])));
   for (const th of t.tHead.rows[0].cells) th.removeAttribute("aria-sort");
   t.tHead.rows[0].cells[col].setAttribute("aria-sort", dir > 0 ? "ascending" : "descending");
 };
@@ -635,3 +640,37 @@ if (themeMenu) {
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && themeMenu.classList.contains("open")) { open(false); btn.focus(); } });
 }
 setTheme(currentTheme());
+
+// Client Usage: a device's row opens (and closes) a larger graph of it, under the row.
+(() => {
+  const toggle = (tr) => {
+    const next = tr.nextElementSibling;
+    if (next && next.classList.contains("row-detail")) {
+      next.remove();
+      tr.setAttribute("aria-expanded", "false");
+      return;
+    }
+    const d = document.createElement("tr");
+    d.className = "row-detail";
+    const td = document.createElement("td");
+    td.colSpan = tr.cells.length;
+    const box = document.createElement("div");
+    box.className = "traffic-chart";
+    box.dataset.src = tr.dataset.graph;
+    box.dataset.range = tr.dataset.range;
+    box.dataset.names = "Download,Upload";
+    box.setAttribute("aria-label", "Internet traffic of " + tr.dataset.who);
+    td.append(box);
+    d.append(td);
+    tr.after(d);
+    tr.setAttribute("aria-expanded", "true");
+    if (window.vsfwChart) window.vsfwChart(box);
+  };
+  document.addEventListener("click", (e) => {
+    const tr = e.target.closest("tr.usage-row");
+    if (tr && !e.target.closest("a, button, details")) toggle(tr);
+  });
+  document.addEventListener("keydown", (e) => {
+    if ((e.key === "Enter" || e.key === " ") && e.target.matches && e.target.matches("tr.usage-row")) { e.preventDefault(); toggle(e.target); }
+  });
+})();

@@ -51,7 +51,7 @@ fn names(c: &Config) -> HashMap<String, String> {
     m
 }
 
-fn body(c: &Config, range: &str, device: &str) -> Markup {
+fn body(c: &Config, range: &str) -> Markup {
     let (id, label, secs) = RANGES.iter().find(|r| r.0 == range).copied().unwrap_or(RANGES[1]);
     let u = Usage::load(&crate::usage::usage_file());
     let now = crate::apply::now();
@@ -59,14 +59,9 @@ fn body(c: &Config, range: &str, device: &str) -> Markup {
     let names = names(c);
     let (all_dn, all_up) = rows.iter().fold((0, 0), |(a, b), r| (a + r.2, b + r.3));
     let top = rows.first().map(|r| r.2 + r.3).unwrap_or(0).max(1);
-    // One device's graph (its key: a MAC address, or "ip " and an address).
-    let dev = u.devices.get(device).map(|d| (device, d));
-    let dq = |k: &str| format!("&device={}", super::leases::enc(k));
-    let dsuffix = dev.map(|(k, _)| dq(k)).unwrap_or_default();
-    let tabs_list: Vec<(&str, String)> = RANGES.iter().map(|r| (r.1, format!("{HERE}?range={}{dsuffix}", r.0))).collect();
+    let tabs_list: Vec<(&str, String)> = RANGES.iter().map(|r| (r.1, format!("{HERE}?range={}", r.0))).collect();
     let tab_refs: Vec<(&str, &str)> = tabs_list.iter().map(|(l, h)| (*l, h.as_str())).collect();
-    let active = format!("{HERE}?range={id}{dsuffix}");
-    let dev_name = |k: &str, d: &crate::usage::Device| names.get(&d.mac).cloned().unwrap_or_else(|| k.trim_start_matches("ip ").to_string());
+    let active = format!("{HERE}?range={id}");
     let running = u.updated > 0 && now.saturating_sub(u.updated) < 300;
     html! {
         (tabs(&tab_refs, &active))
@@ -82,29 +77,21 @@ fn body(c: &Config, range: &str, device: &str) -> Markup {
                 @else { "The counts are not current: service vsfw-usage last saved them " (super::backup::when(u.updated)) ". See Status > Services." }
             }
         }
-        @let (chart_title, chart_label) = match dev {
-            Some((k, d)) => (format!("{}: {label}", dev_name(k, d)), dev_name(k, d)),
-            None => (format!("All clients: {label}"), "all clients".to_string()),
-        };
-        div.panel {
-            div.panel-heading {
-                (chart_title)
-                @if dev.is_some() { a.small href={ (HERE) "?range=" (id) } { "All clients" } }
-            }
-            div.panel-body {
-                div.traffic-chart data-src={ (HERE) "/data?range=" (id) (dsuffix) } data-range=(id) data-names="Download,Upload" aria-label={ "Internet traffic of " (chart_label) } {}
-                p.help { "Average rate " @if secs <= 3600 { "each minute" } @else { "each hour" } ": download (to the client) and upload. "
-                    @if dev.is_none() { "Select a device in the table for its own graph." } }
-            }
-        }
+        (panel(&format!("All clients: {label}"), html! {
+            div.traffic-chart data-src={ (HERE) "/data?range=" (id) } data-range=(id) data-names="Download,Upload" aria-label="Internet traffic of all clients" {}
+            p.help { "Average rate " @if secs <= 3600 { "each minute" } @else { "each hour" } ": download (to the client) and upload. "
+                "Each device's own graph is in its row; select the row for a larger one, under it." }
+        }))
         (panel_flush(&format!("{label}: {} down, {} up", bytes(all_dn), bytes(all_up)), html! {
             table.table {
-                thead { tr { th { "Device" } th { "Addresses" } th { "Download" } th { "Upload" } th { "Total" } th.w-bar { "Share" } } }
+                thead { tr { th { "Device" } th { "Addresses" } th { "Download" } th { "Upload" } th { "Total" } th.w-bar { "Share" } th.w-spark { "Graph" } } }
                 tbody {
-                    @if rows.is_empty() { (empty_row(6, "No traffic counted in this period.")) }
+                    @if rows.is_empty() { (empty_row(7, "No traffic counted in this period.")) }
                     @for (key, d, dn, up) in &rows {
                         @let name = names.get(&d.mac).cloned().unwrap_or_default();
-                        tr data-href={ (HERE) "?range=" (id) (dq(key)) } tabindex="0" title="Graph of this device" class=[dev.is_some_and(|(k, _)| k == key.as_str()).then_some("selected")] {
+                        @let src = format!("{HERE}/data?range={id}&device={}", super::leases::enc(key));
+                        @let who = if name.is_empty() { key.trim_start_matches("ip ").to_string() } else { name.clone() };
+                        tr.usage-row data-graph=(src) data-range=(id) data-who=(who) tabindex="0" aria-expanded="false" title="Select for a larger graph" {
                             td data-sort=(if name.is_empty() { key.to_string() } else { name.to_lowercase() }) {
                                 @if !name.is_empty() { (name) br; }
                                 @if !d.mac.is_empty() { span.mono.small.muted { (super::maclookup::link(&d.mac)) } } @else if name.is_empty() { span.muted { "VPN or other routed client" } }
@@ -128,6 +115,7 @@ fn body(c: &Config, range: &str, device: &str) -> Markup {
                                     span.up style={ "width:" (format!("{:.1}", *up as f64 * 100.0 / top as f64)) "%" } {}
                                 }
                             }
+                            td.w-spark { (spark(&u.series(Some(key.as_str()), secs, now).1)) }
                         }
                     }
                 }
@@ -141,9 +129,31 @@ pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>, Query(q): 
     let ctx = st.ctx(&s).await;
     let c = st.config().await;
     let range = q.get("range").cloned().unwrap_or_else(|| "day".into());
-    let device = q.get("device").cloned().unwrap_or_default();
-    let b = tokio::task::spawn_blocking(move || body(&c, &range, &device)).await.unwrap_or_default();
+    let b = tokio::task::spawn_blocking(move || body(&c, &range)).await.unwrap_or_default();
     html(page(&ctx, &["Status", "Client Usage"], b))
+}
+
+/// A small graph of one device's series (download filled, upload as a line), scaled to
+/// its own peak; at most 96 points (neighbors summed).
+fn spark(pts: &[(u64, f64, f64)]) -> Markup {
+    const W: f64 = 120.0;
+    const H: f64 = 26.0;
+    let per = pts.len().div_ceil(96).max(1);
+    let v: Vec<(f64, f64)> = pts.chunks(per).map(|c| (c.iter().map(|p| p.1).sum::<f64>() / c.len() as f64, c.iter().map(|p| p.2).sum::<f64>() / c.len() as f64)).collect();
+    let max = v.iter().map(|p| p.0.max(p.1)).fold(0.0, f64::max);
+    if v.len() < 2 || max <= 0.0 {
+        return html! {};
+    }
+    let x = |i: usize| i as f64 * W / (v.len() - 1) as f64;
+    let y = |a: f64| H - 1.0 - a / max * (H - 2.0);
+    let line = |k: usize| v.iter().enumerate().map(|(i, p)| format!("{}{:.1} {:.1}", if i == 0 { "M" } else { "L" }, x(i), y(if k == 0 { p.0 } else { p.1 }))).collect::<String>();
+    let dn = line(0);
+    html! {
+        svg.spark viewBox={ "0 0 " (W) " " (H) } preserveAspectRatio="none" aria-hidden="true" {
+            path.spark-dn d={ (dn) "L" (W) " " (H) "L0 " (H) "Z" } {}
+            path.spark-up d=(line(1)) {}
+        }
+    }
 }
 
 /// The graph's data: {step, points: [[time, download, upload]]} in bits per second.
