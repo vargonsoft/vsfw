@@ -1,30 +1,37 @@
 # TODO
 
-Features pfSense has that vsfw does not (yet), grouped by how much a home
-firewall needs them. "Built, untested" means the generator exists but has not
-run against a real ISP.
+What vsfw does not do yet, or has not been tested doing, grouped by how
+much a home firewall needs it. "Built, untested" means the code exists but
+has not run against the real service or hardware.
 
-## Needed before replacing pfSense
+## Needed for wider use
 
-- **Packaging leftovers.** `packaging/release.sh` builds the package, image,
-  checksums and a signed apt repository; an upgrade from the previous
-  release through that repository is tested. Still to do: a public place to
-  publish the repository, and the signing key's custody.
-- **Disk image leftovers** (`packaging/image`). Built and boot-tested in
-  QEMU, and running on the owner's Proxmox VM (UEFI), where a kernel update
-  through apt (kernel-install writing the new entry to the ESP) worked on
-  2026-12-14. Still to do:
-  - testing on real hardware (legacy BIOS boot exists since 2026-12-15:
-    `build-image.sh --bios`, tested under SeaBIOS in QEMU only; a GRUB
-    package update reinstalling the boot code is untested);
+- **Updates from releases.** vsfw checks this project's GitHub releases and
+  installs a newer one (System > Updates). Tested in QEMU, from a build
+  older than a published release; not yet on a real firewall. Still to do:
+  - signed checksums: `SHA256SUMS` is not signed, so a release is trusted as
+    far as GitHub and HTTPS are;
+  - a way back to the previous release from the web interface (today:
+    `apt install` an older package by hand).
+- **Packaging leftovers.** `packaging/release.sh` can also build a signed apt
+  repository; an upgrade through it is tested, but it is not published
+  anywhere, and the signing key has no custody plan. The GitHub releases
+  may make it unnecessary.
+- **Disk images and installer** (`packaging/image`, `packaging/iso`). Built
+  and tested in QEMU (UEFI and SeaBIOS; the ISO from a CD and from a USB
+  drive), and running on the owner's Proxmox VM (UEFI), where a kernel
+  update through apt worked on 2026-12-14. Still to do:
+  - testing on real hardware, the ISO included;
+  - a GRUB package update reinstalling the BIOS boot code (untested);
+  - the images are 330 MB, so a VM imported from one must have its disk
+    grown before updates fit; the image could grow itself, or ship larger;
   - optional appliance-style updates (A/B root partitions, no apt).
 - **Dynamic DNS (built in).** Only Namecheap has run against the real
   service; the other 45 are built from their documented APIs and tested
   against recorded replies. RFC 2136 is tested against BIND 9.20 (all six
-  key algorithms, signed replies, source address). Not carried over from
-  pfSense: services that have shut down (Google Domains, Yandex, DHS, DyNS,
-  GratisDNS) and those pfSense drives through their web login (Hover,
-  one.com).
+  key algorithms, signed replies, source address). Not supported: services
+  that have shut down (Google Domains, Yandex, DHS, DyNS, GratisDNS) and
+  those with no update API, only a web login (Hover, one.com).
 - **IPv6 against a real ISP.** Running on the owner's router since
   2026-12-14 (DHCPv6 prefix delegation, LAN SLAAC and DHCPv6) with no
   known problems; renumbering has not happened there yet. WAN DHCPv6 with
