@@ -154,7 +154,7 @@ pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
                             @if k.wifi6 { ", WiFi 6" }
                             @if !k.ap && !k.bands.is_empty() { ". " span.text-danger { "This card cannot be an access point." } }
                         }
-                        None => span.text-warn { "not on this system" },
+                        None => span.text-warn { "Not on this system" },
                     }
                     @if let Some(r) = radio {
                         ". " @if r.enabled { (if r.band == "5g" { "5 GHz" } else { "2.4 GHz" }) ", channel " (if r.channel == 0 { "automatic".to_string() } else { r.channel.to_string() }) ", " (r.width) " MHz" } @else { span.muted { "off" } }
