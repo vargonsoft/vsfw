@@ -15,7 +15,7 @@
 #   1. checks: no uncommitted changes to tracked files, HEAD is GitHub's main, and the
 #      tag v<version> does not exist yet;
 #   2. the annotated tag v<version> is pushed to every remote: the workflow starts;
-#   3. the workflow run is followed until it ends (about 20-30 minutes);
+#   3. the workflow run is followed until it ends (about 7-9 minutes);
 #   4. SHA256SUMS and the package are downloaded from the release and checked.
 set -eu
 cd "$(dirname "$0")/.."
