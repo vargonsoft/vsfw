@@ -778,6 +778,13 @@ pub async fn states(State(st): State<S>, Extension(s): Extension<Sess>, q: axum:
             }
         }
         @if let Err(e) = &res { div.alert.alert-danger { (e) } }
+        @if let Some((n, max)) = crate::sysinfo::conntrack() {
+            p {
+                "State table: " strong { (crate::sysinfo::fmt_count(n)) } " of " (crate::sysinfo::fmt_count(max)) " connections in use"
+                (format!(" ({:.0}%).", n as f64 * 100.0 / max.max(1) as f64))
+                @if n * 10 >= max * 9 { " " span.badge.badge-bad { "Nearly full: new connections are dropped once it is full." } }
+            }
+        }
         (panel_flush(&format!("Connection states ({})", list.len()), html! {
             div.table-wrap { table.table {
                 thead { tr { th { "Protocol" } th { "From" } th { "To" } th { "Translated (NAT)" } th { "State" } th { "Expires" } } }

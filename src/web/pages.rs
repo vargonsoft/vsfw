@@ -111,6 +111,13 @@ pub async fn dashboard(State(st): State<S>, Extension(s): Extension<Sess>, heade
                             tr { th { "Swap usage" } td { (bar(used as f64 * 100.0 / si.swap_total_kb as f64)) div.muted { (fmt_kb(used)) " of " (fmt_kb(si.swap_total_kb)) } } }
                         }
                         tr { th { "Disk usage (/)" } td { (bar(disk_pct)) div.muted { (fmt_kb(si.disk_used_kb)) " of " (fmt_kb(si.disk_total_kb)) } } }
+                        // Connections the firewall tracks: when the table is full, new ones are dropped.
+                        @if let Some((n, max)) = crate::sysinfo::conntrack() {
+                            tr { th { "State table" } td {
+                                (bar(n as f64 * 100.0 / max.max(1) as f64))
+                                div.muted { (crate::sysinfo::fmt_count(n)) " of " (crate::sysinfo::fmt_count(max)) " connections " a.small href="/diagnostics/states" { "States" } }
+                            } }
+                        }
                     }
                 }))
                 @for i in cfg.interfaces.iter().filter(|i| i.enabled) {

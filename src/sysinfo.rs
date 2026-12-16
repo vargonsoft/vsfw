@@ -181,6 +181,26 @@ fn default_gw(fam: &[&str]) -> Option<String> {
     Some(format!("{} via {}", r["gateway"].as_str()?, r["dev"].as_str().unwrap_or("?")))
 }
 
+/// The connection (state) table: entries in use and its size. None when connection
+/// tracking is not loaded.
+pub fn conntrack() -> Option<(u64, u64)> {
+    let n = |f: &str| std::fs::read_to_string(format!("/proc/sys/net/netfilter/{f}")).ok()?.trim().parse::<u64>().ok();
+    Some((n("nf_conntrack_count")?, n("nf_conntrack_max")?))
+}
+
+/// A count with thousands separators: 65,536.
+pub fn fmt_count(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 pub fn fmt_uptime(secs: u64) -> String {
     let (d, h, m) = (secs / 86400, secs % 86400 / 3600, secs % 3600 / 60);
     match d {
@@ -230,6 +250,11 @@ pub fn timezones() -> &'static [String] {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn counts() {
+        assert_eq!((super::fmt_count(7), super::fmt_count(2048), super::fmt_count(65536), super::fmt_count(1234567)), ("7".into(), "2,048".into(), "65,536".into(), "1,234,567".into()));
+    }
+
     #[test]
     fn delegated_prefixes() {
         let j = r#"{"Name":"ens18","DHCPv6Client":{"Prefixes":[{"Prefix":[32,1,13,184,18,0,0,0,0,0,0,0,0,0,0,0],"PrefixLength":56,"PreferredLifetimeUSec":1,"ValidLifetimeUSec":2}]}}"#;
