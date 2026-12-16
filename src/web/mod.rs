@@ -6,6 +6,7 @@ mod services;
 mod cert;
 mod updates;
 mod packages;
+mod power;
 mod qos;
 mod tailscale;
 mod tools;
@@ -178,7 +179,7 @@ pub fn need(path: &str) -> Need {
     match (seg[0], seg.get(1).copied().unwrap_or("")) {
         ("", _) | ("logout", _) | ("system", "account") => Need::Anyone,
         ("apply", _) => Need::Apply,
-        ("system", "users" | "backup" | "packages") | ("status", "import") => Need::Admin,
+        ("system", "users" | "backup" | "packages" | "power") | ("status", "import") => Need::Admin,
         (s, _) => USER_SECTIONS.iter().find(|(k, _, _)| *k == s).map(|(k, _, _)| Need::Section(k)).unwrap_or(Need::Admin),
     }
 }
@@ -798,6 +799,8 @@ fn router(st: S) -> Router {
         .route("/system/updates/log/close", post(updates::close_log))
         .route("/system/updates/install", post(updates::install))
         .route("/system/updates/reboot", post(updates::reboot))
+        .route("/system/power", get(power::view))
+        .route("/system/power/{op}", post(power::act))
         .route("/system/certificate", get(cert::view).post(cert::save))
         .route("/system/certificate/upload", post(cert::upload))
         .route("/system/certificate/acme", post(cert::acme_now))

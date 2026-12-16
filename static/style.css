@@ -427,6 +427,7 @@ ol.steps { margin: 0 0 1rem 1.2rem; padding: 0; }
 
 /* Restart screen (System > Updates > Restart now). */
 .restart-box { text-align: center; }
+.dash-power { margin-top: .4rem; }
 .restart-box h2 { margin: .4rem 0 .8rem; }
 .restart-timer { font-size: 2rem; font-variant-numeric: tabular-nums; margin: .6rem 0; }
 .restart-timer span { font-weight: 600; }

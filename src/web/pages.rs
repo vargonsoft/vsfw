@@ -94,7 +94,12 @@ pub async fn dashboard(State(st): State<S>, Extension(s): Extension<Sess>) -> Re
                                 None => span.muted { "Measuring…" }
                             }
                         } }
-                        tr { th { "Uptime" } td { (fmt_uptime(si.uptime_secs)) } }
+                        tr { th { "Uptime" } td {
+                            (fmt_uptime(si.uptime_secs))
+                            @if ctx.user_rec.as_ref().is_some_and(|u| u.is_admin()) {
+                                div.dash-power { (super::power::restart_button()) " " a.small href="/system/power" { "More…" } }
+                            }
+                        } }
                         tr { th { "Load average" } td { (format!("{:.2}, {:.2}, {:.2}", si.load[0], si.load[1], si.load[2])) } }
                         tr { th { "Memory usage" } td { (bar(mem_pct)) div.muted { (fmt_kb(mem_used)) " of " (fmt_kb(si.mem_total_kb)) } } }
                         @if si.swap_total_kb > 0 {

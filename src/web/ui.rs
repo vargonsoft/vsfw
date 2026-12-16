@@ -31,7 +31,7 @@ fn menu(ctx: &Ctx) -> Vec<(&'static str, Vec<(String, String)>)> {
         ifs.push((if *enabled { label.clone() } else { format!("{label} (off)") }, format!("/interfaces/{id}")));
     }
     vec![
-        ("System", vec![s("General Setup", "/system/general"), s("Users", "/system/users"), s("Certificate", "/system/certificate"), s("Updates", "/system/updates"), s("Packages", "/system/packages"), s("Notifications", "/system/notifications"), s("Routing", "/system/routing"), s("Logging", "/system/logging"), s("Backup & History", "/system/backup")]),
+        ("System", vec![s("General Setup", "/system/general"), s("Users", "/system/users"), s("Certificate", "/system/certificate"), s("Updates", "/system/updates"), s("Packages", "/system/packages"), s("Power", "/system/power"), s("Notifications", "/system/notifications"), s("Routing", "/system/routing"), s("Logging", "/system/logging"), s("Backup & History", "/system/backup")]),
         ("Interfaces", ifs),
         ("Firewall", vec![s("Rules", "/firewall/rules"), s("NAT", "/firewall/forwards"), s("Aliases", "/firewall/aliases"), s("Schedules", "/firewall/schedules"), s("Traffic Shaper", "/firewall/shaper")]),
         (
@@ -219,28 +219,42 @@ pub fn login_page(error: Option<&str>, no_users: bool) -> Markup {
 /// come back, then opens the login page (sessions do not survive a restart). The script
 /// is inline: /static is not reachable while the firewall is down.
 pub fn restart_page() -> Markup {
+    power_page(false)
+}
+
+/// Shown after "Shut down": the firewall goes down and stays off. The page still
+/// watches, and opens the login page if it comes back.
+pub fn shutdown_page() -> Markup {
+    power_page(true)
+}
+
+fn power_page(off: bool) -> Markup {
     html! {
         (DOCTYPE)
         html lang="en" {
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
-                title { "Restarting - vsfw" }
+                title { (if off { "Shutting Down - vsfw" } else { "Restarting - vsfw" }) }
                 // In the page itself: the firewall may be gone before a stylesheet or the
                 // logo could be fetched.
                 (self_contained_style())
             }
-            body.login-body {
+            body.login-body data-off=[off.then_some("1")] {
                 div.login-box.restart-box {
                     div.login-brand {
                         img.login-logo src=(svg_data_uri(include_str!("../../static/logo.svg"))) alt="" width="96" height="96";
                         div { span.brand-mark { "vs" } span.brand-name { "fw" } }
                     }
-                    h2 { "Restarting" }
+                    h2 { (if off { "Shutting Down" } else { "Restarting" }) }
                     p #restart-state { "The firewall is shutting down." }
                     p.restart-timer { "Waiting " span #restart-secs { "0:00" } }
-                    p.muted.small #restart-note { "The login page opens when the firewall is back, usually within a minute." }
-                    noscript { p { "Reload " a href="/login" { "the login page" } " in a minute." } }
+                    @if off {
+                        p.muted.small #restart-note { "It stays off until it is started again: with its power button, or from the hypervisor (for example Start in Proxmox)." }
+                    } @else {
+                        p.muted.small #restart-note { "The login page opens when the firewall is back, usually within a minute." }
+                        noscript { p { "Reload " a href="/login" { "the login page" } " in a minute." } }
+                    }
                 }
                 script { (PreEscaped(RESTART_JS)) }
             }
@@ -254,10 +268,12 @@ const RESTART_JS: &str = r#"
   const secs = document.getElementById("restart-secs");
   const state = document.getElementById("restart-state");
   const note = document.getElementById("restart-note");
+  const off = document.body.dataset.off === "1";
   let down = false;
   setInterval(() => {
     const s = Math.floor((Date.now() - t0) / 1000);
     secs.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+    if (off) return;
     if (!down && s >= 90) note.textContent = "The firewall still answers: the restart may not have started. Reload this page or open the login page to check.";
     if (down && s >= 300) note.textContent = "Still waiting. Check the firewall's console if it does not come back.";
   }, 1000);
@@ -273,7 +289,7 @@ const RESTART_JS: &str = r#"
         return;
       }
     } catch (_) {
-      if (!down) { down = true; state.textContent = "The firewall is down. Waiting for it to come back."; }
+      if (!down) { down = true; state.textContent = off ? "The firewall is off." : "The firewall is down. Waiting for it to come back."; }
     }
     setTimeout(probe, 2000);
   };
