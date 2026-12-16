@@ -215,6 +215,8 @@ label.check.block { display: flex; }
 .btn-default { background: var(--surface); color: var(--text); border-color: var(--border); }
 .btn-default:hover { background: var(--row-hover); }
 .btn-danger { background: var(--danger, #c0392b); }
+.btn-outline-danger { background: transparent; color: var(--danger, #c0392b); border-color: var(--danger, #c0392b); }
+.btn-outline-danger:hover { background: var(--danger, #c0392b); color: #fff; }
 .toolbar { display: flex; gap: 1rem; align-items: center; justify-content: space-between; flex-wrap: wrap; margin-bottom: 1rem; }
 
 /* ---------- dashboard ---------- */

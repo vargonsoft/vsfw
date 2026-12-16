@@ -16,7 +16,7 @@ fn boot_entries(json: &str) -> crate::power::Boot {
 /// The Restart button, for this page and the dashboard (which has no Shut Down button:
 /// a firewall shut down by mistake stays off until someone starts it).
 pub fn restart_button() -> Markup {
-    post_text_btn(&format!("{BASE}/reboot"), "Restart", "Restart the firewall", "btn-default btn-sm", Some("Restart the firewall now? The network is down until it is back up, usually within a minute."))
+    post_text_btn(&format!("{BASE}/reboot"), "Restart", "Restart the firewall", "btn-outline-danger btn-sm", Some("Restart the firewall now? The network is down until it is back up, usually within a minute."))
 }
 
 /// Restart and Shut Down buttons, for this page.
@@ -43,7 +43,7 @@ fn form(b: &crate::power::Boot, running: &str, pending: bool) -> Markup {
             } @else {
                 p.panel-note {
                     "Once: the restart after that one starts the default entry again. "
-                    "An older kernel helps when a kernel update brought a problem. "
+                    "An older kernel helps if there are problems with a kernel update. "
                     @if b.entries.iter().any(|e| e.recovery) { "Recovery mode starts a console only, without the network: it needs the console (the screen, a serial cable or the hypervisor's console). " }
                     "Boot loader: " (b.loader) "."
                 }
