@@ -1,5 +1,6 @@
-//! systemd-networkd files: one .network per interface, a .netdev per VLAN,
-//! and a small .network for VLAN parents that aren't interfaces themselves.
+//! systemd-networkd files: one .network per interface, a .netdev per VLAN and bridge,
+//! a .network per bridge member, and a small .network for VLAN parents and bridges
+//! that aren't interfaces themselves.
 
 use super::HEADER;
 use crate::model::*;
@@ -54,12 +55,45 @@ pub fn files(c: &Config) -> Vec<NetFile> {
             purpose: format!("{} interface ({})", i.label(), if i.is_wan() { "WAN" } else { "LAN" }),
         });
     }
-    // VLAN parents that aren't interfaces of their own still need to be up and carry the VLANs.
+    for b in &c.bridges {
+        let desc = if b.description.is_empty() { String::new() } else { format!(" ({})", b.description.replace('\n', " ")) };
+        out.push(NetFile {
+            path: format!("{DIR}/05-vsfw-bridge-{}.netdev", b.device),
+            content: format!(
+                "# {HEADER}\n# Bridge {}{desc}: {}\n[NetDev]\nName={}\nKind=bridge\n\n[Bridge]\nSTP={}\n",
+                b.device,
+                b.members.join(", "),
+                b.device,
+                if b.stp { "yes" } else { "no" }
+            ),
+            purpose: format!("bridge {}", b.device),
+        });
+        for m in &b.members {
+            out.push(NetFile {
+                path: format!("{DIR}/12-vsfw-member-{m}.network"),
+                content: format!(
+                    "# {HEADER}\n# A port of bridge {}; no addresses of its own.\n[Match]\nName={m}\n\n[Link]\nRequiredForOnline=no\n\n[Network]\nBridge={}\nLinkLocalAddressing=no\nIPv6AcceptRA=no\nConfigureWithoutCarrier=yes\n",
+                    b.device, b.device
+                ),
+                purpose: format!("{m}: port of bridge {}", b.device),
+            });
+        }
+    }
+    // VLAN parents and bridges that aren't interfaces of their own still need to be up (and carry the VLANs).
     let mut parents: Vec<&str> = c.active().filter(|i| i.is_vlan()).map(|i| i.vlan_parent.as_str()).collect();
+    parents.extend(c.bridges.iter().map(|b| b.device.as_str()));
     parents.sort();
     parents.dedup();
     for p in parents {
         if c.active().any(|i| i.device == p) {
+            continue;
+        }
+        if c.bridges.iter().any(|b| b.device == p) {
+            let mut o = format!("# {HEADER}\n# Bridge {p}: no interface uses it; up, with no addresses.\n[Match]\nName={p}\n\n[Link]\nRequiredForOnline=no\n\n[Network]\nLinkLocalAddressing=no\nIPv6AcceptRA=no\nConfigureWithoutCarrier=yes\n");
+            for v in vlans_on(c, p) {
+                let _ = writeln!(o, "VLAN={}", v.device);
+            }
+            out.push(NetFile { path: format!("{DIR}/15-vsfw-parent-{p}.network"), content: o, purpose: format!("bridge {p}") });
             continue;
         }
         let mut o = format!("# {HEADER}\n# Carries VLANs only; no addresses of its own.\n[Match]\nName={p}\n\n[Link]\nRequiredForOnline=no\n\n[Network]\nLinkLocalAddressing=no\nIPv6AcceptRA=no\n");
@@ -234,6 +268,41 @@ mod tests {
         assert!(s.contains("DenyList=10.0.0.1"));
         assert!(s.contains("PrefixDelegationHint=::/64"));
         assert!(s.contains("Hostname=testhost"));
+    }
+
+    #[test]
+    fn bridge_files() {
+        let mut c = sample();
+        let lan = c.interfaces.iter().position(|i| i.id == "lan").unwrap();
+        let old = c.interfaces[lan].device.clone();
+        c.interfaces[lan].device = "br0".into();
+        for v in c.interfaces.iter_mut().filter(|v| v.vlan_parent == old) {
+            v.vlan_parent = "br0".into();
+            v.device = format!("br0.{}", v.vlan_tag);
+        }
+        c.bridges.push(Bridge { device: "br0".into(), members: vec![old.clone(), "ens21".into()], stp: true, description: "LAN ports".into() });
+        c.bridges.push(Bridge { device: "br1".into(), members: vec!["ens22".into()], ..Default::default() });
+        assert!(validate(&c).is_empty(), "{:?}", validate(&c));
+        let f = files(&c);
+        assert!(file(&f, "05-vsfw-bridge-br0.netdev").contains("[NetDev]\nName=br0\nKind=bridge\n\n[Bridge]\nSTP=yes"));
+        assert!(file(&f, &format!("12-vsfw-member-{old}.network")).contains(&format!("Name={old}\n")));
+        assert!(file(&f, "12-vsfw-member-ens21.network").contains("Bridge=br0\n"));
+        assert!(file(&f, "20-vsfw-lan.network").contains("Name=br0\n"));
+        assert!(file(&f, "20-vsfw-lan.network").contains("VLAN=br0.10\n"), "a VLAN on the bridge");
+        // br1: no interface uses it; it is still brought up.
+        assert!(file(&f, "15-vsfw-parent-br1.network").contains("Name=br1\n"));
+        assert!(!f.iter().any(|x| x.path.ends_with("15-vsfw-parent-br0.network")));
+        // A member cannot also be an interface's port, nor be in two bridges; a WAN cannot use a bridge.
+        c.bridges[1].members.push("ens21".into());
+        let wan = c.interfaces.iter().position(|i| i.is_wan()).unwrap();
+        let wdev = c.interfaces[wan].device.clone();
+        c.bridges[1].members.push(wdev);
+        let e = validate(&c).join("\n");
+        assert!(e.contains("ens21 is already a member of another bridge"), "{e}");
+        assert!(e.contains("is the network port of interface"), "{e}");
+        c.bridges[1].members.truncate(1);
+        c.interfaces[wan].device = "br1".into();
+        assert!(validate(&c).join("\n").contains("a WAN cannot use a bridge"));
     }
 
     #[test]

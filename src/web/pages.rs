@@ -401,13 +401,16 @@ pub async fn general_save(State(st): State<S>, Extension(s): Extension<Sess>, Fo
 
 // ---------- Interfaces ----------
 
-/// Physical network devices on this system, plus the current one if it's missing.
-fn device_options(current: &str, ifs: &[sysinfo::IfInfo]) -> Vec<(String, String)> {
+/// Network devices on this system (not bridge ports) and the configured bridges, plus
+/// the current one if it's missing.
+fn device_options(c: &Config, current: &str, ifs: &[sysinfo::IfInfo]) -> Vec<(String, String)> {
+    let bridged = |n: &str| c.bridges.iter().any(|b| b.device == n || b.members.iter().any(|m| m == n));
     let mut v: Vec<(String, String)> = ifs
         .iter()
-        .filter(|i| !i.name.contains('.'))
+        .filter(|i| !i.name.contains('.') && !bridged(&i.name))
         .map(|i| (i.name.clone(), format!("{} ({})", i.name, i.mac)))
         .collect();
+    v.extend(c.bridges.iter().map(|b| (b.device.clone(), format!("{} (bridge: {})", b.device, b.members.join(", ")))));
     if !current.is_empty() && !v.iter().any(|(n, _)| n == current) {
         v.insert(0, (current.to_string(), format!("{current} (not on this system)")));
     }
@@ -424,9 +427,10 @@ pub async fn assignments(State(st): State<S>, Extension(s): Extension<Sess>) -> 
     let ctx = st.ctx(&s).await;
     let c = st.config().await;
     let ifs = tokio::task::spawn_blocking(sysinfo::interfaces).await.unwrap_or_default();
-    let used: Vec<&str> = c.interfaces.iter().flat_map(|i| [i.device.as_str(), i.vlan_parent.as_str()]).collect();
+    let mut used: Vec<&str> = c.interfaces.iter().flat_map(|i| [i.device.as_str(), i.vlan_parent.as_str()]).collect();
+    used.extend(c.bridges.iter().flat_map(|b| b.members.iter().map(String::as_str).chain([b.device.as_str()])));
     let free: Vec<&sysinfo::IfInfo> = ifs.iter().filter(|i| !i.name.contains('.') && !used.contains(&i.name.as_str())).collect();
-    let devs = device_options("", &ifs);
+    let devs = device_options(&c, "", &ifs);
     let body = html! {
         (panel_flush("Interface Assignments", html! {
             table.table {
@@ -441,6 +445,7 @@ pub async fn assignments(State(st): State<S>, Extension(s): Extension<Sess>) -> 
                             td.mono {
                                 (i.device)
                                 @if i.is_vlan() { br; span.muted { "VLAN " (i.vlan_tag) " on " (i.vlan_parent) } }
+                                @if let Some(b) = c.bridges.iter().find(|b| b.device == i.device) { br; span.muted { "bridge: " (b.members.join(", ")) } }
                                 @if let Some(m) = ifs.iter().find(|x| x.name == i.device).map(|x| &x.mac).filter(|m| !m.is_empty()) {
                                     br; span.muted.small title="MAC address" { (m) }
                                 }
@@ -476,7 +481,7 @@ pub async fn assignments(State(st): State<S>, Extension(s): Extension<Sess>) -> 
 }
 
 /// Device name for a port, or a VLAN on it.
-fn vlan_device(port: &str, tag: u16) -> String {
+pub(super) fn vlan_device(port: &str, tag: u16) -> String {
     let name = format!("{port}.{tag}");
     if name.len() <= 15 { name } else { format!("vlan{tag}") }
 }
@@ -567,7 +572,7 @@ pub async fn iface_delete(State(st): State<S>, Extension(s): Extension<Sess>, Pa
 
 fn iface_form(c: &Config, i: &Interface, ifs: &[sysinfo::IfInfo], errs: &[String]) -> Markup {
     let port = if i.is_vlan() { &i.vlan_parent } else { &i.device };
-    let devs = device_options(port, ifs);
+    let devs = device_options(c, port, ifs);
     let mode4 = match i.ipv4.as_str() {
         "dhcp" => "dhcp",
         "none" => "none",

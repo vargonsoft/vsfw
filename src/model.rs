@@ -51,6 +51,8 @@ pub struct Config {
     pub sqm: Vec<Sqm>,
     /// Firewall > Traffic Shaper: priorities and bandwidth limits.
     pub qos: Qos,
+    /// Interfaces > Bridges: devices that join network ports into one network.
+    pub bridges: Vec<Bridge>,
     pub updates: Updates,
     pub notifications: Notifications,
     pub geoip: Geoip,
@@ -366,6 +368,54 @@ pub const QOS_PRIORITIES: &[(&str, &str, u8)] = &[
     ("low", "Low: backups, downloads, updates", 8),
 ];
 
+/// A bridge: a device (br0) that joins network ports into one network, like a switch.
+/// An interface uses it as its network port.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct Bridge {
+    /// The device name, e.g. br0.
+    pub device: String,
+    /// Network ports (devices) joined to it.
+    pub members: Vec<String>,
+    /// Spanning tree protocol, against loops when two members reach the same switch.
+    pub stp: bool,
+    pub description: String,
+}
+
+pub fn validate_bridge(c: &Config, b: &Bridge) -> Vec<String> {
+    let mut e = vec![];
+    let name = &b.device;
+    if !is_device_name(name) || name.contains('.') {
+        e.push(format!("Bridge name '{name}' is not a valid device name: letters, digits, - and _, at most 15 characters. Example: br0."));
+    }
+    if c.bridges.iter().filter(|x| x.device == *name).count() > 1 {
+        e.push(format!("There is more than one bridge {name}."));
+    }
+    if b.members.is_empty() {
+        e.push(format!("Bridge {name}: at least one network port is needed."));
+    }
+    for m in &b.members {
+        if !is_device_name(m) {
+            e.push(format!("Bridge {name}: '{m}' is not a valid device name."));
+        } else if m == name || c.bridges.iter().any(|x| x.device == *m) {
+            e.push(format!("Bridge {name}: a bridge cannot be a member of a bridge."));
+        } else if c.bridges.iter().any(|x| x.device != *name && x.members.contains(m)) {
+            e.push(format!("Bridge {name}: {m} is already a member of another bridge."));
+        } else if let Some(i) = c.interfaces.iter().find(|i| i.device == *m) {
+            e.push(format!("Bridge {name}: {m} is the network port of interface {}. A bridge member has no addresses of its own.", i.label()));
+        } else if let Some(i) = c.interfaces.iter().find(|i| i.vlan_parent == *m) {
+            e.push(format!("Bridge {name}: {m} carries VLAN interface {}. Put the VLAN on the bridge instead.", i.label()));
+        }
+    }
+    if b.members.iter().collect::<std::collections::BTreeSet<_>>().len() != b.members.len() {
+        e.push(format!("Bridge {name}: a port is listed twice."));
+    }
+    if c.interfaces.iter().any(|i| i.device == *name && i.is_wan()) {
+        e.push(format!("Bridge {name}: a WAN cannot use a bridge."));
+    }
+    e
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(default)]
 pub struct Qos {
@@ -654,6 +704,7 @@ impl Default for Config {
             default_wan6: String::new(),
             sqm: vec![],
             qos: Qos::default(),
+            bridges: vec![],
             updates: Updates::default(),
             notifications: Notifications::default(),
             geoip: Geoip::default(),
@@ -2418,6 +2469,12 @@ pub fn validate_interface(c: &Config, i: &Interface) -> Vec<String> {
     if !is_device_name(&i.device) {
         e.push(format!("{name}: network device '{}' is not a valid Linux device name (at most 15 characters).", i.device));
     }
+    if let Some(b) = c.bridges.iter().find(|b| b.members.iter().any(|m| *m == i.device || *m == i.vlan_parent)) {
+        e.push(format!("{name}: {} is a member of bridge {}. Use the bridge as the network port.", if i.is_vlan() { &i.vlan_parent } else { &i.device }, b.device));
+    }
+    if i.is_wan() && c.bridges.iter().any(|b| b.device == i.device) {
+        e.push(format!("{name}: a WAN cannot use a bridge."));
+    }
     if i.is_vlan() {
         if !(1..=4094).contains(&i.vlan_tag) {
             e.push(format!("{name}: VLAN tag must be 1-4094."));
@@ -2935,6 +2992,9 @@ pub fn validate(c: &Config) -> Vec<String> {
     e.extend(validate_certificate(c));
     for q in &c.sqm {
         e.extend(validate_sqm(c, q));
+    }
+    for b in &c.bridges {
+        e.extend(validate_bridge(c, b));
     }
     for (n, r) in c.qos.rules.iter().enumerate().filter(|(_, r)| r.enabled) {
         e.extend(validate_qos_rule(c, r).into_iter().map(|m| format!("Priority rule {}: {m}", n + 1)));

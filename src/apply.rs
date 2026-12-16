@@ -346,6 +346,42 @@ fn names_in(path: &str, text: &str, nets: &mut BTreeSet<String>, netdevs: &mut B
     }
 }
 
+/// Bridge ports a .network file makes: its `[Match] Name=` devices when it sets `Bridge=`.
+fn bridge_ports_in(text: &str) -> Vec<String> {
+    let (mut names, mut bridged, mut section) = (vec![], false, "");
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            section = line;
+        } else if section == "[Match]" {
+            if let Some(v) = line.strip_prefix("Name=") {
+                names.extend(v.split_whitespace().map(String::from));
+            }
+        } else if section == "[Network]" && line.starts_with("Bridge=") {
+            bridged = true;
+        }
+    }
+    if bridged { names } else { vec![] }
+}
+
+/// What a change leaves behind in the running system that `networkctl reload` does not
+/// undo: virtual devices whose .netdev file goes away (deleted), and ports that stop
+/// being bridge ports (released from their bridge).
+fn stale_links(files: &[(String, Option<NetFile>, Option<NetFile>)]) -> (Vec<String>, Vec<String>) {
+    let (mut before_nd, mut after_nd, mut before_br, mut after_br) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    for (path, before, after) in files.iter().filter(|(p, _, _)| p.starts_with(NETWORKD_DIR)) {
+        for (v, nd, br) in [(before, &mut before_nd, &mut before_br), (after, &mut after_nd, &mut after_br)] {
+            if let Some(NetFile::Text(t)) = v {
+                let mut nets = BTreeSet::new();
+                names_in(path, t, &mut nets, nd);
+                if path.ends_with(".network") {
+                    br.extend(bridge_ports_in(t));
+                }
+            }
+        }
+    }
+    (before_nd.difference(&after_nd).cloned().collect(), before_br.difference(&after_br).cloned().collect())
+}
+
 /// A networkd file as it is on disk, or as a change leaves it: its text, a symlink's
 /// target (masks are links to /dev/null), or None when there is no file.
 #[derive(Debug, Clone, PartialEq)]
@@ -865,6 +901,22 @@ fn apply(staged: &Path, dir: &Path, hash: &str, confirm_secs: u64) -> Result<()>
         log.info(format!("Warning: {f} sorts before vsfw's .network files and may configure the same devices."));
     }
     activate(&mut log, &networkd_devs, &reconfigure);
+    // After networkd has reloaded: before, it still has the old files and may put a port back.
+    let (gone, released) = stale_links(&net_files);
+    for d in &released {
+        log.quiet("ip", &["link", "set", "dev", d, "nomaster"]);
+    }
+    for d in &gone {
+        log.run("ip", &["link", "delete", d]);
+    }
+    // networkd sets a bridge's options only when it creates it.
+    for (path, _, after) in &net_files {
+        let Some(NetFile::Text(t)) = after else { continue };
+        let (Some(name), Some(stp)) = (t.lines().find_map(|l| l.strip_prefix("Name=")), t.lines().find_map(|l| l.strip_prefix("STP="))) else { continue };
+        if path.ends_with(".netdev") && t.contains("Kind=bridge") && !p.new_netdevs.iter().any(|n| n == name) {
+            log.quiet("ip", &["link", "set", "dev", name, "type", "bridge", "stp_state", if stp == "yes" { "1" } else { "0" }]);
+        }
+    }
 
     if log.errors > 0 {
         log.info("Errors occurred; rolling back now.");
@@ -949,7 +1001,8 @@ pub fn rollback(dir: &Path) -> Result<()> {
     units(&mut log);
 
     // Network: back to whichever manager had each device.
-    let (now_devs, _) = networkd_devices(&read_list(&dir.join("installed.json")), Path::new("/"));
+    let restored = read_list(&dir.join("installed.json"));
+    let (now_devs, _) = networkd_devices(&restored, Path::new("/"));
     if p.networkd_was_enabled {
         log.run("networkctl", &["reload"]);
     }
@@ -966,6 +1019,11 @@ pub fn rollback(dir: &Path) -> Result<()> {
             args.extend(back.iter().map(|d| d.as_str()));
             log.run("networkctl", &args);
         }
+    }
+    // Ports the change put in a bridge leave it (after networkd has the old files again).
+    let ports: BTreeSet<String> = restored.iter().filter(|f| f.ends_with(".network")).filter_map(|f| std::fs::read_to_string(f).ok()).flat_map(|t| bridge_ports_in(&t)).collect();
+    for d in p.networkd_devs.iter().filter(|d| !ports.contains(*d)) {
+        log.quiet("ip", &["link", "set", "dev", d, "nomaster"]);
     }
     for d in &p.ifupdown_devs {
         log.run("ifup", &[d]);
@@ -1035,6 +1093,22 @@ mod tests {
         assert_eq!(changed_devices(&files), vec!["ens19"]);
         let files = [nf("10-netplan-ens19.network", Some("->/dev/null"), Some("->/dev/null"))];
         assert!(changed_devices(&files).is_empty());
+    }
+
+    #[test]
+    fn bridge_ports_and_stale_links() {
+        let port = "[Match]\nName=ens21\n\n[Network]\nBridge=br0\n";
+        assert_eq!(bridge_ports_in(port), vec!["ens21"]);
+        assert!(bridge_ports_in("[Match]\nName=br0\n\n[Network]\nAddress=10.0.0.1/24\n").is_empty());
+        let d = |s: &str| format!("{NETWORKD_DIR}/{s}");
+        let t = |s: &str| Some(NetFile::Text(s.into()));
+        let files = vec![
+            (d("05-vsfw-bridge-br0.netdev"), t("[NetDev]\nName=br0\nKind=bridge\n"), None),
+            (d("05-vsfw-bridge-br1.netdev"), t("[NetDev]\nName=br1\nKind=bridge\n"), t("[NetDev]\nName=br1\nKind=bridge\nSTP=yes\n")),
+            (d("12-vsfw-member-ens21.network"), t(port), None),
+            (d("12-vsfw-member-ens22.network"), t("[Match]\nName=ens22\n\n[Network]\nBridge=br1\n"), t("[Match]\nName=ens22\n\n[Network]\nBridge=br1\n")),
+        ];
+        assert_eq!(stale_links(&files), (vec!["br0".to_string()], vec!["ens21".to_string()]));
     }
 
     #[test]

@@ -12,6 +12,7 @@ mod tools;
 mod notify;
 mod shaper;
 mod backup;
+mod bridges;
 mod fullbackup;
 mod diag;
 mod traffic;
@@ -834,6 +835,9 @@ fn router(st: S) -> Router {
         .route("/diagnostics/states", get(diag::states))
         .route("/diagnostics/states/reset", post(diag::states_reset))
         .route("/interfaces", get(pages::assignments).post(pages::iface_add))
+        .route("/interfaces/bridges", get(bridges::list))
+        .route("/interfaces/bridges/edit/{idx}", get(bridges::edit).post(bridges::save))
+        .route("/interfaces/bridges/{idx}/delete", post(bridges::delete))
         .route("/interfaces/{iface}", get(pages::interface).post(pages::interface_save))
         .route("/interfaces/{iface}/delete", post(pages::iface_delete))
         .route("/interfaces/{iface}/toggle", post(pages::iface_toggle))

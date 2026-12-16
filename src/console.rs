@@ -163,6 +163,11 @@ impl Con<'_> {
                 bail!("{} is assigned to more than one interface; nothing saved.", i.device);
             }
         }
+        for i in c.interfaces.iter().filter(|i| i.vlan_parent.is_empty()) {
+            if let Some(b) = c.bridges.iter().find(|b| b.members.contains(&i.device)) {
+                bail!("{} is a port of bridge {}; assign {} instead. Nothing saved.", i.device, b.device, b.device);
+            }
+        }
         if yes("Save?") {
             self.save(&c, "console: assign interfaces");
         }

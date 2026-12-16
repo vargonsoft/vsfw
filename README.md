@@ -8,7 +8,7 @@ vsfw keeps the whole configuration in one file, `/etc/vsfw/config.toml`, and
 generates the system files that implement it:
 
 - nftables: firewall and NAT;
-- systemd-networkd: interfaces, VLANs, DHCP client, IPv6 prefix delegation;
+- systemd-networkd: interfaces, VLANs, bridges, DHCP client, IPv6 prefix delegation;
 - dnsmasq: DNS, DHCP, DHCPv6, router advertisements;
 - chrony: NTP;
 - miniupnpd: UPnP and NAT-PMP.
@@ -44,7 +44,8 @@ vsfw imports a pfSense `config.xml` and reports anything it cannot carry over.
 - Connection states: view and reset.
 
 **Interfaces and routing**
-- Any number of WAN and LAN interfaces, and VLANs.
+- Any number of WAN and LAN interfaces, VLANs, and bridges that join
+  network ports into one LAN.
 - WAN addresses: DHCP or static.
 - IPv6: DHCPv6 prefix delegation, with LAN SLAAC, DHCPv6 and router
   advertisements.

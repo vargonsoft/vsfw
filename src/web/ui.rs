@@ -26,7 +26,7 @@ pub struct Ctx {
 
 fn menu(ctx: &Ctx) -> Vec<(&'static str, Vec<(String, String)>)> {
     let s = |a: &str, b: &str| (a.to_string(), b.to_string());
-    let mut ifs = vec![s("Assignments", "/interfaces")];
+    let mut ifs = vec![s("Assignments", "/interfaces"), s("Bridges", "/interfaces/bridges")];
     for (id, label, enabled) in &ctx.ifaces {
         ifs.push((if *enabled { label.clone() } else { format!("{label} (off)") }, format!("/interfaces/{id}")));
     }
