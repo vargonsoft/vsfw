@@ -360,8 +360,8 @@ pub async fn account(State(st): State<S>, Extension(s): Extension<Sess>) -> Resp
                         option value="dark" { "Dark" }
                         option value="midnight" { "Midnight (dark blue)" }
                         option value="paper" { "Paper (warm light)" }
-                        option value="cyan" { "Cyan (dark teal)" }
-                        option value="red" { "Red (dark crimson)" }
+                        option value="lagoon" { "Lagoon (dark teal)" }
+                        option value="ember" { "Ember (dark crimson)" }
                         option value="contrast" { "High contrast" }
                     }
                     (help("Applies at once, in this browser only. The button in the top bar switches between Light and Dark."))
