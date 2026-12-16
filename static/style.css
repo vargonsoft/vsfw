@@ -600,3 +600,7 @@ details > summary { cursor: pointer; font-size: .85rem; color: var(--primary); m
 /* The theme button in the top bar (shown by app.js). */
 .theme-toggle { background: none; border: 0; color: var(--topbar-text); font-size: 1.05rem; padding: .2rem .4rem; cursor: pointer; border-radius: 6px; }
 .theme-toggle:hover { background: var(--topbar-hover); }
+
+/* Client Usage: a client's further addresses, opened on a click. */
+details.addr-more > summary { margin-top: 0; font-size: inherit; }
+details.addr-more[open] > summary { color: var(--muted); }

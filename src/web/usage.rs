@@ -91,7 +91,13 @@ fn body(c: &Config, range: &str) -> Markup {
                             }
                             td.mono.small {
                                 @for (i, (a, _)) in d.addrs.iter().rev().take(3).enumerate() { @if i > 0 { br; } (a) }
-                                @if d.addrs.len() > 3 { br; span.muted { "and " (d.addrs.len() - 3) " more" } }
+                                // The rest on a click (no script needed).
+                                @if d.addrs.len() > 3 {
+                                    details.addr-more {
+                                        summary { "and " (d.addrs.len() - 3) " more" }
+                                        @for (i, (a, _)) in d.addrs.iter().rev().skip(3).enumerate() { @if i > 0 { br; } (a) }
+                                    }
+                                }
                             }
                             td data-sort=(dn) { (bytes(*dn)) }
                             td data-sort=(up) { (bytes(*up)) }
