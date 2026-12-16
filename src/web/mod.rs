@@ -736,6 +736,10 @@ async fn static_favicon() -> Response {
     ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "max-age=86400")], include_bytes!("../../static/favicon-48.png").as_slice()).into_response()
 }
 
+async fn static_theme_js() -> Response {
+    ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../../static/theme.js")).into_response()
+}
+
 async fn static_js() -> Response {
     ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../../static/app.js")).into_response()
 }
@@ -746,6 +750,7 @@ fn router(st: S) -> Router {
         .route("/logout", post(logout))
         .route("/static/style.css", get(static_css))
         .route("/static/app.js", get(static_js))
+        .route("/static/theme.js", get(static_theme_js))
         .route("/static/logo.svg", get(static_logo))
         .route("/static/logo-180.png", get(static_logo_180))
         .route("/static/favicon-48.png", get(static_favicon))

@@ -1,51 +1,105 @@
-/* vsfw. Light and dark themes follow the OS setting. */
+/* vsfw. Themes: Automatic (light or dark, as the OS is set) by default, or one chosen
+   on the Account page (html[data-theme], set by theme.js before the page is drawn).
+   Light and Dark share one set of variables: light-dark() picks by color-scheme. */
 
 :root {
-  --bg: #f2f4f7;
-  --surface: #ffffff;
-  --surface-2: #f7f8fa;
-  --text: #1d2430;
-  --muted: #6b7584;
-  --border: #dde2e9;
-  --topbar: #1b2129;
+  --bg: light-dark(#f2f4f7, #11151b);
+  --surface: light-dark(#ffffff, #181e26);
+  --surface-2: light-dark(#f7f8fa, #1d242e);
+  --text: light-dark(#1d2430, #e3e8ef);
+  --muted: light-dark(#6b7584, #8e99a8);
+  --border: light-dark(#dde2e9, #2a333f);
+  --topbar: light-dark(#1b2129, #0b0f14);
   --topbar-text: #e6e9ee;
-  --topbar-hover: #2a323d;
-  --heading: #262e39;
+  --topbar-hover: light-dark(#2a323d, #1c232c);
+  --heading: light-dark(#262e39, #222b36);
   --heading-text: #f2f4f7;
   --accent: #e2533c;
-  --primary: #2f6fdb;
-  --primary-hover: #245bb8;
+  --primary: light-dark(#2f6fdb, #4c8cf5);
+  --primary-hover: light-dark(#245bb8, #3b78de);
   --success: #1f9d55;
   --success-hover: #188046;
   --danger: #d23b3b;
   --warn: #c98a07;
   --info: #2f6fdb;
-  --row-hover: #f3f6fb;
+  --row-hover: light-dark(#f3f6fb, #1f2732);
   --code-bg: #0f141a;
   --code-text: #d7dde6;
   --radius: 8px;
   --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 1px 3px rgba(16, 24, 40, .08);
-  color-scheme: light;
+  color-scheme: light dark;
+}
+:root[data-theme="light"], :root[data-theme="paper"] { color-scheme: light; }
+:root[data-theme="dark"], :root[data-theme="midnight"], :root[data-theme="contrast"] {
+  color-scheme: dark;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .4);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) { --shadow: 0 1px 2px rgba(0, 0, 0, .4); }
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #11151b;
-    --surface: #181e26;
-    --surface-2: #1d242e;
-    --text: #e3e8ef;
-    --muted: #8e99a8;
-    --border: #2a333f;
-    --topbar: #0b0f14;
-    --topbar-hover: #1c232c;
-    --heading: #222b36;
-    --row-hover: #1f2732;
-    --primary: #4c8cf5;
-    --primary-hover: #3b78de;
-    --shadow: 0 1px 2px rgba(0, 0, 0, .4);
-    color-scheme: dark;
-  }
+/* Midnight: dark, in deep blue. */
+:root[data-theme="midnight"] {
+  --bg: #0b1220;
+  --surface: #111a2c;
+  --surface-2: #16213a;
+  --text: #dbe4f3;
+  --muted: #8b9bb7;
+  --border: #23314e;
+  --topbar: #070c17;
+  --topbar-hover: #18243d;
+  --heading: #1a2643;
+  --row-hover: #182440;
+  --primary: #5b8def;
+  --primary-hover: #4a7bdc;
+  --code-bg: #060a13;
 }
+
+/* Paper: light, in warm off-white. */
+:root[data-theme="paper"] {
+  --bg: #f3eee4;
+  --surface: #fffdf8;
+  --surface-2: #f8f3e9;
+  --text: #2b261f;
+  --muted: #776c5c;
+  --border: #e2d8c6;
+  --topbar: #2f2a24;
+  --topbar-text: #f1ebe0;
+  --topbar-hover: #40392f;
+  --heading: #3a332a;
+  --heading-text: #f3eee4;
+  --row-hover: #f2ebdd;
+  --primary: #2c64c7;
+  --primary-hover: #2353a8;
+  --code-bg: #24201b;
+  --code-text: #e8e1d4;
+}
+
+/* High contrast: white on black, bright colors, strong borders. */
+:root[data-theme="contrast"] {
+  --bg: #000000;
+  --surface: #000000;
+  --surface-2: #101010;
+  --text: #ffffff;
+  --muted: #d4d4d4;
+  --border: #a0a0a0;
+  --topbar: #000000;
+  --topbar-text: #ffffff;
+  --topbar-hover: #262626;
+  --heading: #1c1c1c;
+  --heading-text: #ffffff;
+  --row-hover: #1c1c1c;
+  --primary: #6aa8ff;
+  --primary-hover: #8dbdff;
+  --success: #3ddc84;
+  --success-hover: #2fc372;
+  --danger: #ff6b6b;
+  --warn: #ffcc33;
+  --info: #6aa8ff;
+  --code-bg: #000000;
+  --code-text: #ffffff;
+}
+:root[data-theme="contrast"] .topbar { border-bottom: 1px solid var(--border); }
 
 * { box-sizing: border-box; }
 html { font-size: 15px; }
@@ -380,8 +434,7 @@ pre.diff .ctx { opacity: .75; }
 pre.diff .gap { opacity: .5; }
 
 /* Traffic graphs. In/Out: categorical slots 1 and 2 (validated against both surfaces). */
-:root { --series-in: #257de0; --series-out: #f47230; }
-@media (prefers-color-scheme: dark) { :root { --series-in: #338ced; --series-out: #e76624; } }
+:root { --series-in: light-dark(#257de0, #338ced); --series-out: light-dark(#f47230, #e76624); }
 .traffic-chart { position: relative; height: 220px; }
 .traffic-chart[data-compact] { height: 130px; }
 .traffic-chart svg { display: block; width: 100%; height: 100%; overflow: visible; }
@@ -462,3 +515,7 @@ body.session-ended-open { overflow: hidden; }
 table.counters { border-collapse: collapse; font-size: .85rem; }
 table.counters td { padding: 0 .9rem 0 0; border: 0; }
 details > summary { cursor: pointer; font-size: .85rem; color: var(--primary); margin-top: .35rem; }
+
+/* The theme button in the top bar (shown by app.js). */
+.theme-toggle { background: none; border: 0; color: var(--topbar-text); font-size: 1.05rem; padding: .2rem .4rem; cursor: pointer; border-radius: 6px; }
+.theme-toggle:hover { background: var(--topbar-hover); }

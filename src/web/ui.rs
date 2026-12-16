@@ -75,6 +75,8 @@ pub fn page(ctx: &Ctx, crumbs: &[&str], body: Markup) -> Markup {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (ctx.hostname) " - " (title) }
+                // The chosen theme, before anything is drawn.
+                script src="/static/theme.js" {}
                 link rel="stylesheet" href="/static/style.css";
                 (icons())
                 script src="/static/app.js" defer {}
@@ -103,6 +105,8 @@ pub fn page(ctx: &Ctx, crumbs: &[&str], body: Markup) -> Markup {
                     }
                     div.topbar-right {
                         span.host { (ctx.hostname) "." (ctx.domain) }
+                        // Light or dark (app.js shows it and gives it its symbol).
+                        button.theme-toggle type="button" hidden { "☾" }
                         a.user-link href="/system/account" title="Account: password and two-factor login" { (ctx.user) }
                         form method="post" action="/logout" {
                             button.link-btn type="submit" title={ "Log out " (ctx.user) } { "Log out" }
@@ -162,6 +166,8 @@ pub fn code_page(error: Option<&str>) -> Markup {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { "Two-factor code - vsfw" }
+                // The chosen theme, before anything is drawn.
+                script src="/static/theme.js" {}
                 link rel="stylesheet" href="/static/style.css";
                 (icons())
             }
@@ -189,6 +195,8 @@ pub fn login_page(error: Option<&str>, no_users: bool) -> Markup {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { "Log in - vsfw" }
+                // The chosen theme, before anything is drawn.
+                script src="/static/theme.js" {}
                 link rel="stylesheet" href="/static/style.css";
                 (icons())
             }
@@ -657,6 +665,12 @@ mod restart_tests {
         // from /static/ while the firewall is down.
         assert!(h.contains("/login?probe=") && h.contains("<style>") && h.contains("data:image/svg+xml,"));
         assert!(!h.contains("src=\"/static/") && !h.contains("href=\"/static/"), "fetches a file from /static/");
+        // The chosen theme, inline too, before the stylesheet; the shut-down page as well.
+        for h in [h, super::shutdown_page().into_string()] {
+            let (t, st) = (h.find("localStorage.getItem(\"vsfw-theme\")"), h.find("<style>"));
+            assert!(t.is_some() && t < st, "theme script missing or after the stylesheet");
+            assert!(h.contains("[data-theme=\"midnight\"]"));
+        }
     }
 }
 
@@ -670,8 +684,13 @@ fn icons() -> Markup {
 }
 
 /// The stylesheet inside the page, for pages shown while the firewall goes down.
+/// For the pages shown while the web interface is down (restart, shut down): the
+/// stylesheet and the theme script inline, so the chosen theme still applies.
 pub fn self_contained_style() -> Markup {
-    html! { style { (PreEscaped(include_str!("../../static/style.css"))) } }
+    html! {
+        script { (PreEscaped(include_str!("../../static/theme.js"))) }
+        style { (PreEscaped(include_str!("../../static/style.css"))) }
+    }
 }
 
 /// An SVG as a data: URI (percent-encoded), for an image that must not be fetched.

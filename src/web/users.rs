@@ -350,6 +350,22 @@ pub async fn account(State(st): State<S>, Extension(s): Extension<Sess>) -> Resp
             }))
             div.form-actions { button.btn.btn-primary type="submit" { "Change password" } }
         }
+        (panel("Appearance", html! {
+            div.form-row {
+                label for="theme" { "Theme" }
+                div.field {
+                    select #theme name="theme" {
+                        option value="auto" { "Automatic (light or dark, as the device is set)" }
+                        option value="light" { "Light" }
+                        option value="dark" { "Dark" }
+                        option value="midnight" { "Midnight (dark blue)" }
+                        option value="paper" { "Paper (warm light)" }
+                        option value="contrast" { "High contrast" }
+                    }
+                    (help("Applies at once, in this browser only. The button in the top bar switches between Light and Dark."))
+                }
+            }
+        }))
         (panel("Two-factor login", html! {
             @if !u.totp_secret.is_empty() {
                 p { span.badge.badge-ok { "On" } " Login asks for a code from the authenticator app after the password." }
