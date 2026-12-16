@@ -62,9 +62,11 @@ jobs:
 
       - name: Build and test
         run: |
+          # Docker's official Debian image from Amazon's public mirror: Docker Hub refuses
+          # GitHub's shared runners at times (toomanyrequests).
           docker run --rm --privileged -v /dev:/dev -v "$PWD:/src" -w /src \
             -e VSFW_VERSION="$V" -e CARGO_HOME=/src/.ci/cargo -e RUSTUP_HOME=/src/.ci/rustup \
-            debian:trixie sh packaging/ci/build-and-test.sh
+            public.ecr.aws/docker/library/debian:trixie sh packaging/ci/build-and-test.sh
           # The container ran as root; the cache and the upload run as the runner's user.
           sudo chown -R "$(id -u):$(id -g)" target .ci
 

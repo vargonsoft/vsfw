@@ -16,4 +16,4 @@ echo "Building and testing vsfw $V in a container"
 exec docker run --rm --privileged -v /dev:/dev -v "$PWD:/src" -w /src \
     -e VSFW_VERSION="$V" -e CARGO_HOME=/src/.ci/cargo -e RUSTUP_HOME=/src/.ci/rustup \
     -e OWNER="$(id -u):$(id -g)" \
-    debian:trixie sh -c 'rc=0; sh packaging/ci/build-and-test.sh || rc=$?; chown -R "$OWNER" target .ci 2>/dev/null; exit $rc'
+    public.ecr.aws/docker/library/debian:trixie sh -c 'rc=0; sh packaging/ci/build-and-test.sh || rc=$?; chown -R "$OWNER" target .ci 2>/dev/null; exit $rc'

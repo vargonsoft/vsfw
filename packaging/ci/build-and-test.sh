@@ -4,7 +4,7 @@
 # with the host's /dev (loop devices for the disk images; KVM for fast tests):
 #
 #   docker run --rm --privileged -v /dev:/dev -v "$PWD:/src" -w /src \
-#     -e VSFW_VERSION=<version> debian:trixie sh packaging/ci/build-and-test.sh
+#     -e VSFW_VERSION=<version> public.ecr.aws/docker/library/debian:trixie sh packaging/ci/build-and-test.sh
 #
 # Output: target/release/<version>/ (packaging/release.sh --image), and the tests'
 # serial logs in target/ci-logs/. Any failure stops the script with a non-zero status.
