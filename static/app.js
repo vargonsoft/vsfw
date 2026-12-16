@@ -98,7 +98,8 @@ labelTables(document);
     if (busy || stopped || document.hidden) return;
     busy = true;
     try {
-      const r = await fetch(location.pathname, { headers: { Accept: "text/html" }, cache: "no-store" });
+      // Marked as the live refresh: the server then starts no release check (GitHub).
+      const r = await fetch(location.pathname, { headers: { Accept: "text/html", "X-Vsfw-Live": "1" }, cache: "no-store" });
       if (sessionEnded(r) || !r.ok || r.redirected) {
         stopped = true;
         note.textContent = "Not updating";

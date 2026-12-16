@@ -194,12 +194,10 @@ fn get(agent: &ureq::Agent, url: &str, limit: u64) -> Result<Vec<u8>> {
     Ok(r.body_mut().with_config().limit(limit).read_to_vec().with_context(|| url.to_string())?)
 }
 
-/// How old the last release check may get before the dashboard or System > Updates
-/// starts another one.
 /// The automatic release check (the web interface, in the background).
 pub const RELEASE_CHECK_EVERY: u64 = 3600;
-/// Opening the dashboard or System > Updates checks right then, unless the last check
-/// is more recent than this.
+/// Opening (or reloading) the dashboard or System > Updates checks right then, unless
+/// the last check is more recent than this. The dashboard's live refresh never checks.
 pub const RELEASE_CHECK_COOLDOWN: u64 = 60;
 
 impl ReleaseState {

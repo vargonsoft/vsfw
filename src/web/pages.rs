@@ -53,7 +53,7 @@ fn bar(pct: f64) -> Markup {
     }
 }
 
-pub async fn dashboard(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
+pub async fn dashboard(State(st): State<S>, Extension(s): Extension<Sess>, headers: axum::http::HeaderMap) -> Response {
     let ctx = st.ctx(&s).await;
     let cfg = st.config().await;
     let si = tokio::task::spawn_blocking(|| sysinfo::gather(UNIT_NAMES)).await.unwrap_or_default();
@@ -68,7 +68,11 @@ pub async fn dashboard(State(st): State<S>, Extension(s): Extension<Sess>) -> Re
         tokio::task::spawn_blocking(move || devs.into_iter().map(|d| { let p = sysinfo::delegated(&d); (d, p) }).collect()).await.unwrap_or_default()
     };
 
-    super::updates::check_release_now(&st).await;
+    // Opening or reloading the page checks GitHub (with the cooldown); the page's own
+    // refresh every 5 seconds never does, so an open dashboard does not poll GitHub.
+    if !headers.contains_key("x-vsfw-live") {
+        super::updates::check_release_now(&st).await;
+    }
     let rel = crate::updates::read_release_state();
     let body = html! {
         div.dash {
