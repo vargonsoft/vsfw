@@ -1,7 +1,7 @@
 #!/bin/sh
 set -e
 if [ "$1" = remove ]; then
-    systemctl disable vsfw.service vsfw-swap.service vsfw-console@tty1.service vsfw-console@ttyS0.service >/dev/null 2>&1 || true
+    systemctl disable vsfw.service vsfw-swap.service vsfw-console@tty1.service vsfw-console@ttyS0.service vsfw-splash@tty1.service vsfw-splash@ttyS0.service >/dev/null 2>&1 || true
     [ -d /run/systemd/system ] && systemctl stop vsfw.service 'vsfw-console@*.service' >/dev/null 2>&1 || true
 fi
 exit 0

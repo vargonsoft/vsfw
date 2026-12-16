@@ -35,6 +35,12 @@ if [ "$1" = configure ]; then
         update-grub >/dev/null 2>&1 || true
     fi
     systemctl enable vsfw.service vsfw-swap.service >/dev/null 2>&1 || true
+    # The start-up screen, on the terminals that have the console menu.
+    for t in tty1 ttyS0; do
+        if systemctl -q is-enabled "vsfw-console@$t.service" 2>/dev/null; then
+            systemctl enable "vsfw-splash@$t.service" >/dev/null 2>&1 || true
+        fi
+    done
     # Not in a chroot or image build, where systemd is not running.
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload

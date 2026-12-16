@@ -409,6 +409,10 @@ impl Con<'_> {
     }
 
     fn menu(&self) -> Result<()> {
+        // A clean screen with the logo, where the start-up screen had it: no boot
+        // messages above the menu.
+        print!("\x1b[H\x1b[2J");
+        print_banner();
         loop {
             self.status();
             let pending = crate::apply::pending(self.apply_dir).is_some();
@@ -462,6 +466,55 @@ impl Con<'_> {
             }
             pause();
         }
+    }
+}
+
+pub const BANNER: &str = "\
+██╗   ██╗███████╗╔══════╗╔══╗    ╔══╗
+██║   ██║██╔════╝║╔═════╝║  ║    ║  ║
+██║   ██║███████╗║╚════╗ ║  ║ ╔╗ ║  ║
+╚██╗ ██╔╝╚════██║║╔════╝ ║  ║╔╝╚╗║  ║
+ ╚████╔╝ ███████║║║      ╚╗ ╚╝  ╚╝ ╔╝
+  ╚═══╝  ╚══════╝╚╝       ╚══╝  ╚══╝ ";
+
+fn print_banner() {
+    println!();
+    for l in BANNER.lines() {
+        println!("  {l}");
+    }
+}
+
+fn active(unit: &str) -> bool {
+    std::process::Command::new("systemctl").args(["-q", "is-active", unit]).status().is_ok_and(|s| s.success())
+}
+
+/// What the boot waits for, for the start-up screen.
+fn starting_what() -> &'static str {
+    if active("network-online.target") { "Starting the services" } else { "Waiting for the network" }
+}
+
+/// `vsfw splash`: the banner, then a "Starting" line with the time since the start, until
+/// the boot is finished (or the console menu stops this service). At most 10 minutes.
+pub fn splash() -> Result<()> {
+    use std::io::Write;
+    let mut out = std::io::stdout();
+    print!("\x1b[H\x1b[2J");
+    print_banner();
+    println!("\n  vsfw {}\n", env!("VSFW_VERSION"));
+    let t0 = std::time::Instant::now();
+    let spin = ['|', '/', '-', '\\'];
+    let mut i = 0usize;
+    loop {
+        let s = t0.elapsed().as_secs();
+        let state = std::process::Command::new("systemctl").arg("is-system-running").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+        if state != "starting" && state != "initializing" || s > 600 {
+            println!("\r  Started.{:40}", "");
+            return Ok(());
+        }
+        print!("\r  {} {} ({s} s){:10}", spin[i % 4], starting_what(), "");
+        let _ = out.flush();
+        i += 1;
+        std::thread::sleep(std::time::Duration::from_millis(250));
     }
 }
 

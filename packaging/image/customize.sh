@@ -102,7 +102,7 @@ mkdir -p "$T/var/log/journal"
 
 # The console menu on screen and serial port in place of a login prompt; root has
 # no password (the menu has a shell). SSH: keys only, host keys made at first boot.
-chroot "$T" systemctl enable vsfw-console@tty1.service vsfw-console@ttyS0.service >/dev/null 2>&1
+chroot "$T" systemctl enable vsfw-console@tty1.service vsfw-console@ttyS0.service vsfw-splash@tty1.service vsfw-splash@ttyS0.service >/dev/null 2>&1
 rm -f "$T"/etc/ssh/ssh_host_*
 mkdir -p "$T/etc/systemd/system/ssh.service.d"
 printf "[Service]\nExecStartPre=\nExecStartPre=/usr/bin/ssh-keygen -A\nExecStartPre=/usr/sbin/sshd -t\n" > "$T/etc/systemd/system/ssh.service.d/vsfw-keygen.conf"

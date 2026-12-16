@@ -1,0 +1,24 @@
+# The vsfw start-up screen on a terminal: the banner and a "Starting" line from early
+# in the boot until the console menu (vsfw-console@, which stops it) takes the
+# terminal. Enabled with vsfw-console@ for the same terminals (the package's postinst).
+# No Conflicts= with vsfw-console@: both start in the boot's one transaction, and
+# systemd would drop one of them (it dropped the menu). The menu stops this instead.
+[Unit]
+Description=vsfw start-up screen on %I
+DefaultDependencies=no
+After=systemd-vconsole-setup.service
+Before=shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+# As vsfw-console@: a serial port without a UART behind it is skipped.
+ExecCondition=/bin/sh -c 'case "%I" in ttyS*) ! grep -qx 0 /sys/class/tty/%I/type ;; esac'
+ExecStart=/usr/sbin/vsfw splash
+StandardInput=null
+StandardOutput=tty
+StandardError=journal
+TTYPath=/dev/%I
+Environment=TERM=linux
+
+[Install]
+WantedBy=sysinit.target

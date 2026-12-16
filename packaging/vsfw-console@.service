@@ -17,6 +17,8 @@ ExecCondition=/bin/sh -c 'case "%I" in ttyS*) ! grep -qx 0 /sys/class/tty/%I/typ
 # Network devices get their final names (enp0s2, ...) from udev during boot; a menu
 # shown before that lists kernel names (eth0) that are gone when the change is applied.
 ExecStartPre=-/usr/bin/udevadm settle --timeout=60
+# The start-up screen (vsfw-splash@) leaves the terminal to the menu.
+ExecStartPre=-/usr/bin/systemctl stop vsfw-splash@%i.service
 ExecStart=/usr/sbin/vsfw console
 StandardInput=tty
 StandardOutput=tty

@@ -67,6 +67,9 @@ enum Cmd {
     },
     /// Set a user's password, read from stdin. Creates the user if needed.
     /// Console menu for recovery: interfaces, addresses, passwords, restore, apply. Needs root.
+    /// The start-up screen (vsfw-splash@.service): the banner and a "Starting" line,
+    /// until the boot is finished.
+    Splash,
     Console {
         #[arg(short, long, default_value = "/etc/vsfw/config.toml")]
         config: PathBuf,
@@ -298,6 +301,7 @@ fn main() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::Import { xml, maps, out } => cmd_import(&xml, maps, out),
         Cmd::Generate { config, out } => cmd_generate(&config, &out),
+        Cmd::Splash => console::splash(),
         Cmd::Console { config, state, apply_dir } => console::run_menu(&config, &state, &apply_dir),
         Cmd::Passwd { config, user, state } => cmd_passwd(&config, &user, &state),
         Cmd::Apply { config, dir, confirm_secs } => apply::apply_config(&config, &dir, confirm_secs),
