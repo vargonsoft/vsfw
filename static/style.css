@@ -444,3 +444,10 @@ th[aria-sort] { color: var(--text); }
 .usage-bar { display: flex; height: .55rem; border-radius: 999px; overflow: hidden; background: var(--surface-2); min-width: 4rem; }
 .usage-bar .dn { background: var(--series-in, #338ced); }
 .usage-bar .up { background: var(--series-out, #e76624); }
+
+/* A background request found the session ended: the page is covered, with only "Log in again". */
+.session-ended { position: fixed; inset: 0; z-index: 2000; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, .55); padding: 1rem; }
+.session-ended-box { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.5rem 1.75rem; max-width: 26rem; box-shadow: 0 8px 30px rgba(0, 0, 0, .35); text-align: center; }
+.session-ended-box h2 { margin-top: 0; color: var(--text); font-size: 1.3rem; }
+body.session-ended-open { overflow: hidden; }
+.update-log-note:empty { display: none; }

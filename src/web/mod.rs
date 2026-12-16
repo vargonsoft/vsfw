@@ -44,6 +44,41 @@ use ui::{Ctx, Flash};
 const COOKIE: &str = "vsfw_session";
 /// Time to enter the two-factor code after the password.
 const CODE_TTL: Duration = Duration::from_secs(300);
+/// Signed-in sessions, kept across restarts of the web interface (an update restarts it).
+const SESSIONS_FILE: &str = "sessions.json";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedSession {
+    token: String,
+    user: String,
+    cred: String,
+    /// Unix time.
+    expires: u64,
+}
+
+/// A short digest of a user's password hash: it changes when the password does.
+fn cred_print(bcrypt_hash: &str) -> String {
+    ring::digest::digest(&ring::digest::SHA256, bcrypt_hash.as_bytes()).as_ref()[..12].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// The saved sessions that are still valid: not expired, and their user still exists
+/// with the same password.
+fn load_sessions(path: &std::path::Path, cfg: &Config) -> HashMap<String, Session> {
+    let saved: Vec<SavedSession> = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let now = unix_now();
+    saved
+        .into_iter()
+        .filter(|x| x.expires > now && cfg.users.iter().any(|u| u.name == x.user && cred_print(&u.bcrypt_hash) == x.cred))
+        .map(|x| {
+            let s = Session { user: x.user, cred: x.cred, expires: Some(Instant::now() + Duration::from_secs(x.expires - now)), ..Default::default() };
+            (x.token, s)
+        })
+        .collect()
+}
 const CODE_TRIES: u8 = 5;
 
 pub struct PendingImport {
@@ -55,6 +90,9 @@ pub struct PendingImport {
 #[derive(Default)]
 struct Session {
     user: String,
+    /// The user's password hash as at sign-in (cred_print): a saved session is restored
+    /// after a restart only while it still matches.
+    cred: String,
     expires: Option<Instant>,
     /// The password was right; the two-factor code is still needed.
     code_needed: bool,
@@ -283,9 +321,44 @@ impl AppState {
         }
     }
 
-    /// End the sessions of a user (deleted, or the password changed), except `keep`.
-    pub fn end_sessions(&self, user: &str, keep: Option<&str>) {
-        self.sessions.lock().unwrap().retain(|t, x| x.user != user || Some(t.as_str()) == keep);
+    /// End the sessions of a user (deleted, or the password changed), except `keep`,
+    /// which takes the user's current password.
+    pub async fn end_sessions(&self, user: &str, keep: Option<&str>) {
+        let cred = self.cfg.read().await.users.iter().find(|u| u.name == user).map(|u| cred_print(&u.bcrypt_hash)).unwrap_or_default();
+        {
+            let mut sessions = self.sessions.lock().unwrap();
+            sessions.retain(|t, x| x.user != user || Some(t.as_str()) == keep);
+            if let Some(s) = keep.and_then(|k| sessions.get_mut(k)) {
+                s.cred = cred;
+            }
+        }
+        self.save_sessions();
+    }
+
+    /// Keep the signed-in sessions on disk (mode 600), so a restart signs no one out.
+    pub fn save_sessions(&self) {
+        let now_i = Instant::now();
+        let now = unix_now();
+        let list: Vec<SavedSession> = self
+            .sessions
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, s)| !s.code_needed && s.expires.is_some_and(|e| e > now_i))
+            .map(|(t, s)| SavedSession { token: t.clone(), user: s.user.clone(), cred: s.cred.clone(), expires: now + s.expires.map(|e| (e - now_i).as_secs()).unwrap_or(0) })
+            .collect();
+        let path = self.state_dir.join(SESSIONS_FILE);
+        let tmp = path.with_extension("tmp");
+        let res = (|| -> std::io::Result<()> {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+            f.write_all(serde_json::to_string(&list).unwrap_or_default().as_bytes())?;
+            std::fs::rename(&tmp, &path)
+        })();
+        if let Err(e) = res {
+            eprintln!("Saving the sessions failed: {e}");
+        }
     }
 
     pub fn totp_setup(&self, s: &Sess) -> Option<String> {
@@ -554,6 +627,7 @@ async fn login_post(
         let u = c.users.iter().find(|u| u.name == user);
         (u.map(|u| u.bcrypt_hash.clone()), u.is_some_and(|u| !u.totp_secret.is_empty()), c.users.is_empty())
     };
+    let cred = hash.as_deref().map(cred_print).unwrap_or_default();
     let ok = match hash {
         Some(h) => tokio::task::spawn_blocking(move || bcrypt::verify(pass, &h).unwrap_or(false)).await.unwrap_or(false),
         None => false,
@@ -567,12 +641,13 @@ async fn login_post(
     }
     let token = random_token();
     if totp {
-        st.sessions.lock().unwrap().insert(token.clone(), Session { user, expires: Some(Instant::now() + CODE_TTL), code_needed: true, ..Default::default() });
+        st.sessions.lock().unwrap().insert(token.clone(), Session { user, cred, expires: Some(Instant::now() + CODE_TTL), code_needed: true, ..Default::default() });
         return ([(header::SET_COOKIE, session_cookie(&token))], Redirect::to("/login/code")).into_response();
     }
     eprintln!("vsfw-auth: Web UI login succeeded for user '{who}' from {}", peer.ip());
     let ttl = session_ttl(&st).await;
-    st.sessions.lock().unwrap().insert(token.clone(), Session { user, expires: Some(Instant::now() + ttl), ..Default::default() });
+    st.sessions.lock().unwrap().insert(token.clone(), Session { user, cred, expires: Some(Instant::now() + ttl), ..Default::default() });
+    st.save_sessions();
     ([(header::SET_COOKIE, session_cookie(&token))], Redirect::to("/")).into_response()
 }
 
@@ -608,6 +683,7 @@ async fn login_code_post(
             s.code_needed = false;
             s.expires = Some(Instant::now() + ttl);
         }
+        st.save_sessions();
         return Redirect::to("/").into_response();
     }
     eprintln!("vsfw-auth: Web UI login failed for user '{who}' from {}: wrong two-factor code", peer.ip());
@@ -632,6 +708,7 @@ async fn login_code_post(
 
 async fn logout(State(st): State<S>, axum::Extension(s): axum::Extension<Sess>) -> Response {
     st.sessions.lock().unwrap().remove(&s.token);
+    st.save_sessions();
     let cookie = format!("{COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0");
     ([(header::SET_COOKIE, cookie)], Redirect::to("/login")).into_response()
 }
@@ -860,12 +937,13 @@ pub async fn serve(cfg_path: PathBuf, state_dir: PathBuf, listen: Option<String>
     anyhow::ensure!(!dev_http || sock.ip().is_loopback(), "--dev-http only listens on 127.0.0.1 or ::1");
 
     let state_dir_for_traffic = state_dir.join("traffic.json");
+    let sessions = load_sessions(&state_dir.join(SESSIONS_FILE), &cfg);
     let st = Arc::new(AppState {
         cfg: RwLock::new(cfg),
         cfg_stamp: Mutex::new(file_stamp(&cfg_path)),
         cfg_path,
         state_dir,
-        sessions: Mutex::new(HashMap::new()),
+        sessions: Mutex::new(sessions),
         apply_dir,
         scheme: if dev_http { "http" } else { "https" },
         traffic: Mutex::new(crate::traffic::Traffic::load(&state_dir_for_traffic)),
@@ -901,6 +979,8 @@ pub async fn serve(cfg_path: PathBuf, state_dir: PathBuf, listen: Option<String>
                 };
                 if stop {
                     let _ = st.traffic.lock().unwrap().save(&path);
+                    // With the sessions' current expiry times.
+                    st.save_sessions();
                     std::process::exit(0);
                 }
                 let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
@@ -979,6 +1059,35 @@ mod tests {
         assert!(same_origin(&h, &u1, "https"));
         h.insert(header::ORIGIN, "https://evil.example".parse().unwrap());
         assert!(!same_origin(&h, &u2, "https") && !same_origin(&h, &u1, "https"));
+     }
+
+    #[test]
+    fn saved_sessions() {
+        let mut cfg = Config::default();
+        cfg.users.push(User { name: "admin".into(), bcrypt_hash: "$2b$12$old".into(), ..Default::default() });
+        let dir = std::env::temp_dir().join(format!("vsfw-sessions-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(SESSIONS_FILE);
+        let now = unix_now();
+        let cred = cred_print("$2b$12$old");
+        let saved = vec![
+            SavedSession { token: "ok".into(), user: "admin".into(), cred: cred.clone(), expires: now + 600 },
+            SavedSession { token: "expired".into(), user: "admin".into(), cred: cred.clone(), expires: now - 1 },
+            SavedSession { token: "gone".into(), user: "deleted".into(), cred: cred.clone(), expires: now + 600 },
+            SavedSession { token: "oldpass".into(), user: "admin".into(), cred: cred_print("$2b$12$older"), expires: now + 600 },
+        ];
+        std::fs::write(&path, serde_json::to_string(&saved).unwrap()).unwrap();
+        let got = load_sessions(&path, &cfg);
+        assert_eq!(got.keys().collect::<Vec<_>>(), vec!["ok"]);
+        let left = got["ok"].expires.unwrap() - Instant::now();
+        assert!(left > Duration::from_secs(590) && left <= Duration::from_secs(600));
+        // A password change ends the saved sessions too.
+        cfg.users[0].bcrypt_hash = "$2b$12$new".into();
+        assert!(load_sessions(&path, &cfg).is_empty());
+        // A missing or broken file: no sessions.
+        std::fs::write(&path, "not json").unwrap();
+        assert!(load_sessions(&path, &cfg).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 

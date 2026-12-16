@@ -34,15 +34,28 @@ window.matchMedia("(min-width: 901px)").addEventListener("change", (m) => { if (
 const sessionEnded = (r) => {
   if (!r.redirected || !new URL(r.url).pathname.startsWith("/login")) return false;
   if (!document.querySelector(".session-ended")) {
+    // Covers the page: nothing on it works without a session.
     const d = document.createElement("div");
-    d.className = "alert alert-danger session-ended";
-    d.append("The session has ended, so this page no longer updates. ");
+    d.className = "session-ended";
+    d.setAttribute("role", "alertdialog");
+    d.setAttribute("aria-modal", "true");
+    d.setAttribute("aria-labelledby", "session-ended-title");
+    const box = document.createElement("div");
+    box.className = "session-ended-box";
+    const h = document.createElement("h2");
+    h.id = "session-ended-title";
+    h.textContent = "Session ended";
+    const p = document.createElement("p");
+    p.textContent = "The session has ended: it expired, or the web interface was restarted. This page no longer updates.";
     const a = document.createElement("a");
+    a.className = "btn btn-primary";
     a.href = "/login";
     a.textContent = "Log in again";
-    d.append(a, ".");
-    const main = document.querySelector("main, .container");
-    if (main) main.prepend(d);
+    box.append(h, p, a);
+    d.append(box);
+    document.body.append(d);
+    document.body.classList.add("session-ended-open");
+    a.focus();
   }
   return true;
 };
@@ -358,6 +371,11 @@ document.addEventListener("change", (e) => {
 (() => {
   const pre = document.querySelector("pre[data-update-log]");
   if (!pre) return;
+  // An update restarts the web interface: say so while it does not answer.
+  const note = document.createElement("p");
+  note.className = "help update-log-note";
+  pre.after(note);
+  let down = 0;
   const follow = () => pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
   pre.scrollTop = pre.scrollHeight;
   const tick = async () => {
@@ -365,13 +383,18 @@ document.addEventListener("change", (e) => {
       const r = await fetch(pre.dataset.updateLog, { headers: { Accept: "application/json" } });
       if (sessionEnded(r)) return;
       if (r.ok) {
+        down = 0;
+        note.textContent = "";
         const d = await r.json();
         const stay = follow();
         if (d.log !== pre.textContent) pre.textContent = d.log;
         if (stay) pre.scrollTop = pre.scrollHeight;
         if (!d.running) { setTimeout(() => location.reload(), 1500); return; }
       }
-    } catch (_) { /* the web interface may be restarting; try again */ }
+    } catch (_) {
+      // The web interface is restarting (the update installs a new vsfw); try again.
+      if (++down >= 2) note.textContent = "The web interface is restarting with the new version; the log continues when it is back.";
+    }
     setTimeout(tick, 2000);
   };
   setTimeout(tick, 2000);

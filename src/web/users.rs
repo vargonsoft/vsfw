@@ -294,7 +294,7 @@ pub async fn save_edit(State(st): State<S>, Extension(s): Extension<Sess>, UrlPa
     match r {
         Ok(()) => {
             if changed_pass {
-                st.end_sessions(&name, Some(&s.token));
+                st.end_sessions(&name, Some(&s.token)).await;
             }
             back(&st, &s, HERE, "success", format!("User {name} saved."))
         }
@@ -324,7 +324,7 @@ pub async fn delete(State(st): State<S>, Extension(s): Extension<Sess>, UrlPath(
         .await;
     match r {
         Ok(()) => {
-            st.end_sessions(&name, None);
+            st.end_sessions(&name, None).await;
             back(&st, &s, HERE, "success", format!("User {name} deleted. SSH keys of the user stop working when applied."))
         }
         Err(e) => back(&st, &s, HERE, "danger", e.join(" ")),
@@ -419,7 +419,7 @@ pub async fn change_password(State(st): State<S>, Extension(s): Extension<Sess>,
         .await
     {
         Ok(()) => {
-            st.end_sessions(&s.user, Some(&s.token));
+            st.end_sessions(&s.user, Some(&s.token)).await;
             eprintln!("vsfw-auth: Web UI password changed for user '{}'", s.user);
             back(&st, &s, ACCOUNT, "success", "Password changed.")
         }
