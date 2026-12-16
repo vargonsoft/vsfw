@@ -609,7 +609,7 @@ const initSort = (root) => root.querySelectorAll("table.table").forEach((t) => {
 initSort(document);
 // Themes: the Account page's choice (live), and the top bar's button, which switches
 // between Light and Dark (from a dark theme to Light, from a light one to Dark).
-const THEMES_DARK = ["dark", "midnight", "contrast"];
+const THEMES_DARK = ["dark", "midnight", "contrast", "cyan", "red"];
 const setTheme = (t) => {
   try { if (t === "auto") localStorage.removeItem("vsfw-theme"); else localStorage.setItem("vsfw-theme", t); } catch (e) { /* not kept */ }
   if (t === "auto") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
