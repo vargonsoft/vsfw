@@ -30,7 +30,10 @@ fn form(c: &Config, i: &Info, errs: &[String]) -> Markup {
             (panel_flush(title, html! {
                 p.panel-note {
                     @if i.running { "Updates are being installed. The log below follows the installation; the page reloads when it is done." }
-                    @else { "The log of the last installation started here. " a href="/status/logs/updates" { "All update logs" } }
+                    @else {
+                        "The log of the last installation started here. " a href="/status/logs/updates" { "All update logs" } " "
+                        (post_text_btn("/system/updates/log/close", "Close", "Hide this log until the next installation", "btn-default btn-sm", None))
+                    }
                 }
                 pre.code.log id="update-log" data-update-log=[i.running.then_some("/system/updates/log")] { (i.log) }
             }))
@@ -102,12 +105,31 @@ fn form(c: &Config, i: &Info, errs: &[String]) -> Markup {
     }
 }
 
+/// The closed "Last Installation" log is remembered by a digest of its text, so a new
+/// installation (a different log) shows again.
+fn log_digest(log: &str) -> String {
+    ring::digest::digest(&ring::digest::SHA256, log.as_bytes()).as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn closed_file(st: &S) -> std::path::PathBuf {
+    st.state_dir().join("updates-log-closed")
+}
+
 async fn show(st: &S, s: &Sess, errs: &[String]) -> Response {
     let ctx = st.ctx(s).await;
     let c = st.config().await;
     let errs = errs.to_vec();
     let log = st.privileged(&["updates", "log"]).await.unwrap_or_default();
-    let body = tokio::task::spawn_blocking(move || form(&c, &Info { log, ..info() }, &errs)).await.unwrap_or_default();
+    let closed = std::fs::read_to_string(closed_file(st)).unwrap_or_default();
+    let body = tokio::task::spawn_blocking(move || {
+        let mut i = Info { log, ..info() };
+        if !i.running && !i.log.is_empty() && closed.trim() == log_digest(&i.log) {
+            i.log.clear();
+        }
+        form(&c, &i, &errs)
+    })
+    .await
+    .unwrap_or_default();
     html(page(&ctx, &["System", "Updates"], body))
 }
 
@@ -138,6 +160,15 @@ pub async fn log(State(st): State<S>) -> Response {
     let log = st.privileged(&["updates", "log"]).await.unwrap_or_default();
     let running = tokio::task::spawn_blocking(crate::updates::running_now).await.unwrap_or_default();
     axum::Json(serde_json::json!({ "running": running, "log": log })).into_response()
+}
+
+/// Close the "Last Installation" log until the next installation.
+pub async fn close_log(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
+    let log = st.privileged(&["updates", "log"]).await.unwrap_or_default();
+    if let Err(e) = std::fs::write(closed_file(&st), log_digest(&log)) {
+        return back(&st, &s, "/system/updates", "danger", format!("Closing the log failed: {e}"));
+    }
+    Redirect::to("/system/updates").into_response()
 }
 
 pub async fn check(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
