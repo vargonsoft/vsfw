@@ -8,7 +8,7 @@ pub const UNIT: &str = "/etc/systemd/system/vsfw-hostapd.service";
 
 /// The radios hostapd serves: enabled, with at least the first network on.
 pub fn active(c: &Config) -> impl Iterator<Item = &Radio> {
-    c.wifi.radios.iter().filter(|r| r.enabled && r.networks.first().is_some_and(|s| s.enabled))
+    c.wifi.radios.iter().filter(|r| r.enabled && !r.is_client() && r.networks.first().is_some_and(|s| s.enabled))
 }
 
 pub fn conf_path(r: &Radio) -> String {
@@ -135,6 +135,83 @@ WantedBy=multi-user.target
     )
 }
 
+pub const CLIENT_UNIT: &str = "/etc/systemd/system/vsfw-wpa-supplicant.service";
+
+/// Radios in client mode that join a network.
+pub fn clients(c: &Config) -> impl Iterator<Item = &Radio> {
+    c.wifi.radios.iter().filter(|r| r.enabled && r.is_client())
+}
+
+pub fn client_path(r: &Radio) -> String {
+    format!("{GEN_DIR}/wpa_supplicant-{}.conf", r.device)
+}
+
+fn hex(s: &str) -> String {
+    s.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+/// wpa_supplicant's file for a radio in client mode. The name is written in hex, so any
+/// character is safe; a quoted password ends at its last quote.
+pub fn wpa_supplicant(c: &Config, r: &Radio) -> String {
+    let k = &r.client;
+    let mut o = String::new();
+    macro_rules! l { ($($t:tt)*) => {{ let _ = writeln!(o, $($t)*); }} }
+    l!("# {HEADER}");
+    l!("# WiFi client on {}: joins \"{}\"", r.device, k.ssid.replace('\n', " "));
+    l!("ctrl_interface=DIR=/run/wpa_supplicant GROUP=root");
+    l!("country={}", c.wifi.country);
+    l!("update_config=0");
+    l!("network={{");
+    l!("\tssid={}", hex(&k.ssid));
+    if k.hidden {
+        l!("\tscan_ssid=1");
+    }
+    match k.security.as_str() {
+        "open" => l!("\tkey_mgmt=NONE"),
+        "wpa2" => {
+            l!("\tkey_mgmt=WPA-PSK");
+            l!("\tpsk=\"{}\"", k.passphrase);
+        }
+        "wpa3" => {
+            l!("\tkey_mgmt=SAE");
+            l!("\tieee80211w=2");
+            l!("\tsae_password=\"{}\"", k.passphrase);
+        }
+        _ => {
+            l!("\tkey_mgmt=WPA-PSK SAE");
+            l!("\tieee80211w=1");
+            l!("\tpsk=\"{}\"", k.passphrase);
+            l!("\tsae_password=\"{}\"", k.passphrase);
+        }
+    }
+    l!("}}");
+    o
+}
+
+/// One wpa_supplicant for every client radio (-N starts the next interface).
+pub fn client_unit(c: &Config) -> String {
+    let args: Vec<String> = clients(c).map(|r| format!("-D nl80211 -i {} -c {}", r.device, client_path(r))).collect();
+    format!(
+        "# {HEADER}
+[Unit]
+Description=vsfw WiFi clients (wpa_supplicant)
+After=network-pre.target
+Before=network.target
+
+[Service]
+Type=simple
+ExecStartPre=-/usr/sbin/rfkill unblock wlan
+ExecStart=/usr/sbin/wpa_supplicant -s {}
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+",
+        args.join(" -N ")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,6 +259,32 @@ mod tests {
         assert!(!s.contains("wlan0_2") && !s.contains("ssid=Off"));
         assert!(unit(&c).contains("ExecStart=/usr/sbin/hostapd /etc/vsfw/generated/hostapd-wlan0.conf\n"));
         assert_eq!((ht40("5g", 48), ht40("2g", 11), center80(157)), ("[HT40-]", "[HT40-]", 155));
+    }
+
+    #[test]
+    fn client_conf() {
+        let mut c = sample();
+        c.wifi.country = "US".into();
+        let mk = |dev: &str, sec: &str| Radio {
+            device: dev.into(),
+            enabled: true,
+            mode: "client".into(),
+            client: WifiClient { ssid: "Café \"Up\"".into(), security: sec.into(), passphrase: "pass\"word 1".into(), hidden: true },
+            ..Default::default()
+        };
+        c.wifi.radios = vec![mk("wlan0", "wpa2-wpa3"), mk("wlan1", "wpa3")];
+        assert!(validate_wifi(&c).is_empty(), "{:?}", validate_wifi(&c));
+        let s = wpa_supplicant(&c, &c.wifi.radios[0]);
+        for want in ["country=US\n", "\tssid=436166c3a92022557022\n", "\tscan_ssid=1\n", "\tkey_mgmt=WPA-PSK SAE\n\tieee80211w=1\n\tpsk=\"pass\"word 1\"\n"] {
+            assert!(s.contains(want), "{want:?} missing:\n{s}");
+        }
+        assert!(wpa_supplicant(&c, &c.wifi.radios[1]).contains("\tkey_mgmt=SAE\n\tieee80211w=2\n\tsae_password="));
+        assert!(client_unit(&c).contains("-s -D nl80211 -i wlan0 -c /etc/vsfw/generated/wpa_supplicant-wlan0.conf -N -D nl80211 -i wlan1 -c"));
+        assert_eq!(active(&c).count(), 0, "no access point for client radios");
+        c.bridges.push(Bridge { device: "br0".into(), members: vec!["wlan0".into()], ..Default::default() });
+        c.wifi.radios[1].client.passphrase = "short".into();
+        let e = validate_wifi(&c).join("\n");
+        assert!(e.contains("cannot be a bridge port") && e.contains("8 to 63"), "{e}");
     }
 
     #[test]

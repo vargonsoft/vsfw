@@ -20,7 +20,8 @@ pub struct Optional {
     /// systemd-detect-virt values for which the package is suggested ("wifi": when the
     /// machine has a WiFi card).
     pub virt: &'static [&'static str],
-    /// Installed along with it (and removed with it).
+    /// Installed along with it (and left installed when it is removed: other packages of
+    /// the list may use them too).
     pub with: &'static [&'static str],
 }
 
@@ -30,6 +31,15 @@ pub const CATALOG: &[Optional] = &[
         title: "WiFi access point",
         what: "hostapd, the access point daemon for Linux WiFi cards, with iw (WiFi device settings) and wireless-regdb (the channels and powers each country allows).",
         provides: "Interfaces > Wireless: WiFi networks served by the firewall's WiFi cards, each one an interface or a bridge port. Most cards also need their firmware package.",
+        service: None,
+        virt: &["wifi"],
+        with: &["iw", "wireless-regdb"],
+    },
+    Optional {
+        name: "wpasupplicant",
+        title: "WiFi client",
+        what: "wpa_supplicant, the program that connects a Linux WiFi card to a network (WPA2, WPA3), with iw and wireless-regdb.",
+        provides: "Interfaces > Wireless: a WiFi card in client mode joins another network, for example as a WAN (a hotspot, a building's WiFi). Most cards also need their firmware package.",
         service: None,
         virt: &["wifi"],
         with: &["iw", "wireless-regdb"],
@@ -147,10 +157,6 @@ pub fn change(action: &str, name: &str) -> Result<()> {
             let r = apt(&args);
             let _ = Command::new("apt-get").arg("clean").status();
             r?;
-            if !p.with.is_empty() {
-                // Removed with it (autoremove), unless installed for other reasons before.
-                let _ = Command::new("apt-mark").arg("auto").args(p.with).status();
-            }
             println!("{} is installed.", p.name);
             if let Some(u) = p.service {
                 // Some (the QEMU agent) start only when their device appears, at boot: start

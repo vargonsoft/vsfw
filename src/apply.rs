@@ -44,6 +44,7 @@ pub const UNITS: &[(&str, &str)] = &[
     ("vsfw-miniupnpd", "/usr/sbin/miniupnpd"),
     ("vsfw-tailscale", "/usr/sbin/tailscaled"),
     ("vsfw-hostapd", "/usr/sbin/hostapd"),
+    ("vsfw-wpa-supplicant", "/usr/sbin/wpa_supplicant"),
 ];
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -600,7 +601,7 @@ fn units(log: &mut Log) {
     }
     // Replaced by vsfw-ddns in vsfw 0.1 (its unit file is removed as a no longer generated file).
     log.quiet("systemctl", &["disable", "--now", "vsfw-ddclient.service"]);
-    for unit in ["dnsmasq.service", "ddclient.service", "miniupnpd.service", "hostapd.service"] {
+    for unit in ["dnsmasq.service", "ddclient.service", "miniupnpd.service", "hostapd.service", "wpa_supplicant.service"] {
         if exists(&format!("/usr/lib/systemd/system/{unit}")) || exists(&format!("/lib/systemd/system/{unit}")) || exists(&format!("/etc/init.d/{}", unit.trim_end_matches(".service"))) {
             log.quiet("systemctl", &["disable", "--now", unit]);
         }

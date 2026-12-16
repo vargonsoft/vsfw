@@ -478,6 +478,24 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
             secret: false,
         });
     }
+    if wifi::clients(c).next().is_some() {
+        for r in wifi::clients(c) {
+            files.push(GenFile {
+                path: wifi::client_path(r),
+                mode: 0o600,
+                content: wifi::wpa_supplicant(c, r),
+                purpose: format!("WiFi client on {} (wpa_supplicant)", r.device),
+                secret: true,
+            });
+        }
+        files.push(GenFile {
+            path: wifi::CLIENT_UNIT.into(),
+            mode: 0o644,
+            content: wifi::client_unit(c),
+            purpose: "Service that runs wpa_supplicant with the files above".into(),
+            secret: false,
+        });
+    }
     if c.upnp.enabled {
         files.push(GenFile {
             path: format!("{GEN_DIR}/miniupnpd.conf"),

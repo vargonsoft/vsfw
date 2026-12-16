@@ -72,6 +72,37 @@ pub fn cards(c: &Config) -> Vec<Card> {
     v
 }
 
+/// A client card's connection, from `iw dev X link` (needs no root).
+#[derive(Default, Clone)]
+pub struct Link {
+    pub connected: bool,
+    pub ssid: String,
+    pub signal: String,
+    pub bitrate: String,
+    pub freq: String,
+}
+
+pub fn parse_link(text: &str) -> Link {
+    let mut l = Link { connected: text.starts_with("Connected to"), ..Default::default() };
+    for line in text.lines().map(str::trim) {
+        if let Some((k, v)) = line.split_once(": ") {
+            match k {
+                "SSID" => l.ssid = v.to_string(),
+                "signal" => l.signal = v.to_string(),
+                "tx bitrate" => l.bitrate = v.split_whitespace().take(2).collect::<Vec<_>>().join(" "),
+                "freq" => l.freq = v.split('.').next().unwrap_or(v).to_string(),
+                _ => {}
+            }
+        }
+    }
+    l
+}
+
+fn link(dev: &str) -> Link {
+    let o = std::process::Command::new("iw").args(["dev", dev, "link"]).output();
+    parse_link(&o.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default())
+}
+
 /// What uses a network's device: an interface or a bridge.
 fn used_by(c: &Config, dev: &str) -> Markup {
     if let Some(i) = c.interfaces.iter().find(|i| i.device == dev) {
@@ -103,11 +134,13 @@ pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
     let ctx = st.ctx(&s).await;
     let c = st.config().await;
     let c2 = c.clone();
-    let (found, hostapd, state) = tokio::task::spawn_blocking(move || {
-        (cards(&c2), std::path::Path::new("/usr/sbin/hostapd").exists(), crate::packages::service_state("vsfw-hostapd.service"))
+    let (found, hostapd, state, links) = tokio::task::spawn_blocking(move || {
+        let links: Vec<(String, Link)> = c2.wifi.radios.iter().filter(|r| r.is_client()).map(|r| (r.device.clone(), link(&r.device))).collect();
+        (cards(&c2), std::path::Path::new("/usr/sbin/hostapd").exists(), crate::packages::service_state("vsfw-hostapd.service"), links)
     })
     .await
     .unwrap_or_default();
+    let supplicant = std::path::Path::new("/usr/sbin/wpa_supplicant").exists();
     let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
     let drivers = std::path::Path::new(&format!("/usr/lib/modules/{}/kernel/net/mac80211", release.trim())).exists();
     let mut devs: Vec<String> = found.iter().map(|x| x.device.clone()).collect();
@@ -118,18 +151,22 @@ pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
     }
     let body = html! {
         p.lead {
-            "The firewall's WiFi cards as access points. Each network (SSID) has a device of its own, used like a network port: "
-            "assign it to an interface for a subnet of its own (a guest network), or add it to a bridge to share a LAN's subnet."
+            "The firewall's WiFi cards, as access points or as clients. An access point's networks (SSIDs) each have a device of their own, used like a network port: "
+            "assign it to an interface for a subnet of its own (a guest network), or add it to a bridge to share a LAN's subnet. "
+            "A card in client mode joins another network; assign its device to an interface, normally a WAN."
         }
         @if !drivers {
             div.alert.alert-warning {
                 "The running kernel has no WiFi drivers: images before 2026.12.16 left them out. They come with the next kernel update (System > Updates), after a restart."
             }
         }
-        @if !hostapd {
+        @if !hostapd && c.wifi.radios.iter().any(|r| !r.is_client()) {
             div.alert.alert-warning { "The access point software is not installed. " a href="/system/packages" { "System > Packages: WiFi access point" } }
         }
-        @if c.wifi.radios.iter().any(|r| r.enabled) {
+        @if !supplicant && c.wifi.radios.iter().any(|r| r.is_client()) {
+            div.alert.alert-warning { "The WiFi client software is not installed. " a href="/system/packages" { "System > Packages: WiFi client" } }
+        }
+        @if c.wifi.radios.iter().any(|r| r.enabled && !r.is_client()) {
             p.muted { "Access point service: " strong { (if state.is_empty() { "unknown" } else { &state }) } }
         }
         form method="post" {
@@ -156,11 +193,34 @@ pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
                         }
                         None => span.text-warn { "Not on this system" },
                     }
-                    @if let Some(r) = radio {
+                    @if let Some(r) = radio.filter(|r| !r.is_client()) {
                         ". " @if r.enabled { (if r.band == "5g" { "5 GHz" } else { "2.4 GHz" }) ", channel " (if r.channel == 0 { "automatic".to_string() } else { r.channel.to_string() }) ", " (r.width) " MHz" } @else { span.muted { "off" } }
                     }
                 }
-                @if let Some(r) = radio {
+                @if let Some(r) = radio.filter(|r| r.is_client()) {
+                    @let l = links.iter().find(|x| x.0 == *dev).map(|x| x.1.clone()).unwrap_or_default();
+                    table.table {
+                        thead { tr { th { "Joins network" } th { "Security" } th { "Connection" } th { "Used by" } } }
+                        tbody {
+                            tr class=[(!r.enabled).then_some("disabled")] {
+                                td { (r.client.ssid) @if r.client.hidden { " " span.badge.badge-muted { "hidden" } } }
+                                td { (security_label(&r.client.security)) }
+                                td {
+                                    @if !r.enabled { span.muted { "off" } }
+                                    @else if l.connected {
+                                        span.badge.badge-ok { "connected" } br;
+                                        span.small.muted { (l.signal) @if !l.bitrate.is_empty() { ", " (l.bitrate) } @if !l.freq.is_empty() { ", " (l.freq) " MHz" } }
+                                    } @else { span.badge.badge-warn { "not connected" } }
+                                }
+                                td { (used_by(&c, dev)) }
+                            }
+                        }
+                    }
+                    div.panel-body {
+                        a.btn.btn-default href=(format!("{BASE}/{dev}/client")) { "Client settings" } " "
+                        (post_text_btn(&format!("{BASE}/{dev}/delete"), "Remove", "Remove the client settings", "btn-danger", Some(&format!("Remove the client settings of {dev}?"))))
+                    }
+                } @else if let Some(r) = radio {
                     table.table {
                         thead { tr { th.w-switch { "On" } th { "Network (SSID)" } th { "Security" } th { "Device" } th { "Used by" } th.actions { "Actions" } } }
                         tbody {
@@ -187,13 +247,14 @@ pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
                     }
                 } @else {
                     div.panel-body {
-                        a.btn.btn-primary href=(format!("{BASE}/{dev}/radio")) { "Set up an access point" }
+                        a.btn.btn-primary href=(format!("{BASE}/{dev}/radio")) { "Set up an access point" } " "
+                        a.btn.btn-default href=(format!("{BASE}/{dev}/client")) { "Join a network (client)" }
                     }
                 }
             }))
         }
         p.help {
-            "Changing a radio or network restarts the access points when applied: WiFi clients reconnect within a few seconds. "
+            "Changing a radio or network restarts the access points (or the clients) when applied: connections come back within a few seconds. "
             "Traffic between the networks and the LAN follows the firewall rules of their interfaces; a network on a bridge is part of that bridge's LAN."
         }
     };
@@ -288,6 +349,7 @@ pub async fn radio_edit(State(st): State<S>, Extension(s): Extension<Sess>, Path
         return not_found();
     }
     let body = match c.wifi.radios.iter().find(|r| r.device == dev) {
+        Some(r) if r.is_client() => return Redirect::to(&format!("{BASE}/{dev}/client")).into_response(),
         Some(r) => radio_form(&dev, r, None, &[]),
         None => {
             let r = Radio { device: dev.clone(), enabled: true, band: "2g".into(), channel: 6, width: 20, ..Default::default() };
@@ -319,6 +381,9 @@ pub async fn radio_save(State(st): State<S>, Extension(s): Extension<Sess>, Path
     let res = st
         .mutate(|c| {
             let existing = c.wifi.radios.iter().position(|r| r.device == dev);
+            if existing.is_some_and(|i| c.wifi.radios[i].is_client()) {
+                return Err(vec![format!("{dev} is in client mode. Remove its client settings first.")]);
+            }
             let mut r = existing.map(|i| c.wifi.radios[i].clone()).unwrap_or_else(|| Radio { device: dev.clone(), ..Default::default() });
             r.enabled = fon(&f, "enabled");
             r.band = fget(&f, "band");
@@ -369,6 +434,11 @@ pub async fn radio_delete(State(st): State<S>, Extension(s): Extension<Sess>, Pa
     let res = st
         .mutate(|c| {
             let i = c.wifi.radios.iter().position(|r| r.device == dev).ok_or(vec!["There is no access point on that card.".to_string()])?;
+            if c.wifi.radios[i].is_client() {
+                if let Some(u) = in_use(c, &dev) {
+                    return Err(vec![format!("{dev} is used by {u}. Give it another network port first.")]);
+                }
+            }
             for net in &c.wifi.radios[i].networks {
                 if let Some(u) = in_use(c, &net.device) {
                     return Err(vec![format!("{} is used by {u}. Give it another network port first.", net.device)]);
@@ -381,6 +451,98 @@ pub async fn radio_delete(State(st): State<S>, Extension(s): Extension<Sess>, Pa
     match res {
         Ok(()) => back(&st, &s, BASE, "success", "Access point removed. Apply the change to stop it."),
         Err(e) => back(&st, &s, BASE, "danger", e.join("\n")),
+    }
+}
+
+fn client_form(dev: &str, r: &Radio, errs: &[String]) -> Markup {
+    let k = &r.client;
+    let sec: Vec<(&str, &str)> = vec![("wpa2-wpa3", "WPA2 or WPA3 (whichever the network offers)"), ("wpa3", "WPA3 only"), ("wpa2", "WPA2 only"), ("open", "Open: no password")];
+    html! {
+        (errors(errs))
+        form method="post" {
+            (panel(&format!("WiFi Client on {dev}"), html! {
+                (check_field("Enable", "enabled", r.enabled, "Join this network", ""))
+                (text_field("Network name (SSID)", "ssid", &k.ssid, "The network to join."))
+                (select_field("Security", "security", &k.security, &sec, ""))
+                div.form-row {
+                    label for="passphrase" { "Password" }
+                    div.field {
+                        input #passphrase type="password" name="passphrase" autocomplete="off" placeholder=(if k.passphrase.is_empty() { "" } else { "(unchanged)" });
+                        (help("The network's password. Blank keeps the current one."))
+                    }
+                }
+                (check_field("Hidden network", "hidden", k.hidden, "The network does not broadcast its name", "Searches for it by name."))
+            }))
+            p.help { "Then assign " span.mono { (dev) } " to an interface (Interfaces > Assignments), normally a WAN with DHCP." }
+            (save_bar(BASE))
+        }
+    }
+}
+
+pub async fn client_edit(State(st): State<S>, Extension(s): Extension<Sess>, Path(dev): Path<String>) -> Response {
+    let ctx = st.ctx(&s).await;
+    let c = st.config().await;
+    if !is_device_name(&dev) {
+        return not_found();
+    }
+    let r = match c.wifi.radios.iter().find(|r| r.device == dev) {
+        Some(r) if !r.is_client() => return Redirect::to(&format!("{BASE}/{dev}/radio")).into_response(),
+        Some(r) => r.clone(),
+        None => Radio { device: dev.clone(), enabled: true, mode: "client".into(), client: WifiClient { security: "wpa2-wpa3".into(), ..Default::default() }, ..Default::default() },
+    };
+    html(page(&ctx, &["Interfaces", "Wireless", &dev, "Client"], client_form(&dev, &r, &[])))
+}
+
+pub async fn client_save(State(st): State<S>, Extension(s): Extension<Sess>, Path(dev): Path<String>, Form(f): Form<F>) -> Response {
+    if !is_device_name(&dev) {
+        return not_found();
+    }
+    let mut shown = None;
+    let res = st
+        .mutate(|c| {
+            let existing = c.wifi.radios.iter().position(|r| r.device == dev);
+            if existing.is_some_and(|i| !c.wifi.radios[i].is_client()) {
+                return Err(vec![format!("{dev} is an access point. Remove the access point first.")]);
+            }
+            let old = existing.map(|i| c.wifi.radios[i].client.clone()).unwrap_or_default();
+            let pass = fget(&f, "passphrase");
+            let r = Radio {
+                device: dev.clone(),
+                enabled: fon(&f, "enabled"),
+                mode: "client".into(),
+                client: WifiClient {
+                    ssid: fget(&f, "ssid").trim().to_string(),
+                    security: fget(&f, "security"),
+                    passphrase: if pass.is_empty() { old.passphrase } else { pass },
+                    hidden: fon(&f, "hidden"),
+                },
+                ..Default::default()
+            };
+            shown = Some(r.clone());
+            let mut e: Vec<String> = validate_radio(&r).into_iter().map(|m| format!("{}{}", m[..1].to_uppercase(), &m[1..])).collect();
+            if r.enabled && c.wifi.country.is_empty() {
+                e.push("Choose the country (Interfaces > Wireless, Settings) first.".into());
+            }
+            if c.bridges.iter().any(|b| b.members.contains(&dev)) {
+                e.push(format!("{dev} is a bridge port; a card in client mode cannot be one."));
+            }
+            if !e.is_empty() {
+                return Err(e);
+            }
+            match existing {
+                Some(i) => c.wifi.radios[i] = r,
+                None => c.wifi.radios.push(r),
+            }
+            Ok(())
+        })
+        .await;
+    match res {
+        Ok(()) => back(&st, &s, BASE, "success", format!("Client settings saved. Assign {dev} to an interface (normally a WAN) if it is not yet, then apply.")),
+        Err(e) => {
+            let ctx = st.ctx(&s).await;
+            let r = shown.unwrap_or_else(|| Radio { device: dev.clone(), mode: "client".into(), ..Default::default() });
+            html(page(&ctx, &["Interfaces", "Wireless", &dev, "Client"], client_form(&dev, &r, &e)))
+        }
     }
 }
 
@@ -501,6 +663,15 @@ mod tests {
         let t = "Wiphy phy0\n\tBand 1:\n\t\tCapabilities: 0x1ff\n\tBand 2:\n\t\tHE Iftypes: managed\n\tSupported interface modes:\n\t\t * IBSS\n\t\t * managed\n\t\t * AP\n\t\t * monitor\n\tBand 4:\n";
         assert_eq!(parse_phy_info(t), (vec!["2.4 GHz", "5 GHz", "6 GHz"], true, true));
         assert_eq!(parse_phy_info("\tSupported interface modes:\n\t\t * managed\n\tBand 1:\n"), (vec!["2.4 GHz"], false, false));
+    }
+
+    #[test]
+    fn link_info() {
+        let t = "Connected to 02:00:00:00:00:00 (on wlan1)\n\tSSID: Cafe\n\tfreq: 2437.0\n\tRX: 1234 bytes (10 packets)\n\tsignal: -30 dBm\n\ttx bitrate: 54.0 MBit/s\n";
+        let l = parse_link(t);
+        assert!(l.connected);
+        assert_eq!((l.ssid.as_str(), l.signal.as_str(), l.bitrate.as_str(), l.freq.as_str()), ("Cafe", "-30 dBm", "54.0 MBit/s", "2437"));
+        assert!(!parse_link("Not connected.\n").connected);
     }
 
     #[test]

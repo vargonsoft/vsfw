@@ -385,6 +385,10 @@ pub struct Wifi {
 pub struct Radio {
     pub device: String,
     pub enabled: bool,
+    /// "ap" (serves networks; also when empty) or "client" (joins a network, e.g. as a WAN).
+    pub mode: String,
+    /// Client mode: the network to join.
+    pub client: WifiClient,
     /// "2g" (2.4 GHz) or "5g".
     pub band: String,
     /// 0: chosen automatically (needs driver support).
@@ -396,6 +400,24 @@ pub struct Radio {
     pub description: String,
     /// The first network is the radio's own device; the others get devices of their own.
     pub networks: Vec<Ssid>,
+}
+
+/// The network a radio in client mode joins.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct WifiClient {
+    pub ssid: String,
+    /// "wpa2-wpa3" (whichever the network offers), "wpa3", "wpa2" or "open".
+    pub security: String,
+    pub passphrase: String,
+    /// The network does not broadcast its name.
+    pub hidden: bool,
+}
+
+impl Radio {
+    pub fn is_client(&self) -> bool {
+        self.mode == "client"
+    }
 }
 
 /// One network (SSID) of a radio. Its device is used like a network port: an interface's
@@ -447,6 +469,9 @@ pub fn validate_wifi(c: &Config) -> Vec<String> {
                 e.push(format!("WiFi: device {} is used twice.", s.device));
             }
         }
+        if r.is_client() && c.bridges.iter().any(|b| b.members.contains(&r.device)) {
+            e.push(format!("WiFi {}: a card in client mode cannot be a bridge port.", r.device));
+        }
         if r.enabled && c.interfaces.iter().any(|i| i.is_wan() && r.networks.iter().any(|s| s.device == i.device)) {
             e.push(format!("WiFi {}: a WAN cannot use an access point's network.", r.device));
         }
@@ -458,6 +483,29 @@ pub fn validate_radio(r: &Radio) -> Vec<String> {
     let mut e = vec![];
     if !is_device_name(&r.device) {
         e.push(format!("'{}' is not a valid device name.", r.device));
+    }
+    if r.is_client() {
+        let k = &r.client;
+        if k.ssid.is_empty() || k.ssid.len() > 32 || k.ssid.chars().any(char::is_control) {
+            e.push("the network name must be 1 to 32 bytes long, without control characters.".into());
+        }
+        match k.security.as_str() {
+            "open" => {}
+            "wpa2" | "wpa2-wpa3" | "wpa3" => {
+                let n = k.passphrase.chars().count();
+                if !(8..=63).contains(&n) || !k.passphrase.chars().all(|c| (' '..='~').contains(&c)) {
+                    e.push("the password must be 8 to 63 printable ASCII characters.".into());
+                }
+            }
+            _ => e.push("unknown security.".into()),
+        }
+        if !r.networks.is_empty() {
+            e.push("a card in client mode serves no networks of its own.".into());
+        }
+        return e;
+    }
+    if !matches!(r.mode.as_str(), "" | "ap") {
+        e.push(format!("unknown mode '{}'.", r.mode));
     }
     let channels = match r.band.as_str() {
         "2g" => WIFI_CHANNELS_2G,

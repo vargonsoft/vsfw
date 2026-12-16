@@ -49,6 +49,8 @@ vsfw imports a pfSense `config.xml` and reports anything it cannot carry over.
 - WiFi access points (hostapd, an optional package): several networks
   (SSIDs) per card, WPA2 and WPA3, each network its own subnet or part of a
   LAN through a bridge.
+- WiFi as a WAN (wpa_supplicant, an optional package): a WiFi card joins
+  another network (WPA2 or WPA3) and works as any other WAN.
 - WAN addresses: DHCP or static.
 - IPv6: DHCPv6 prefix delegation, with LAN SLAAC, DHCPv6 and router
   advertisements.
