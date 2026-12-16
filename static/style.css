@@ -29,7 +29,7 @@
   --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 1px 3px rgba(16, 24, 40, .08);
   color-scheme: light dark;
 }
-:root[data-theme="light"], :root[data-theme="paper"], :root[data-theme="sage"] { color-scheme: light; }
+:root[data-theme="light"], :root[data-theme="paper"], :root[data-theme="sage"], :root[data-theme="rose"] { color-scheme: light; }
 :root[data-theme="dark"], :root[data-theme="midnight"], :root[data-theme="contrast"],
 :root[data-theme="lagoon"], :root[data-theme="ember"] {
   color-scheme: dark;
@@ -132,6 +132,28 @@
   --primary-hover: #255a71;
   --code-bg: #18211b;
   --code-text: #dbe5dd;
+}
+
+/* Rose: light, in soft rose, with a deep red top bar and a red login screen. Buttons
+   slate blue, apart from the red of danger buttons and errors. */
+:root[data-theme="rose"] {
+  --bg: #f6eeee;
+  --surface: #fffbfb;
+  --surface-2: #faf3f3;
+  --text: #2b1f21;
+  --muted: #7a6669;
+  --border: #e6d6d8;
+  --topbar: #8e1b2b;
+  --topbar-text: #fbecee;
+  --topbar-hover: #a62637;
+  --heading: #3c2427;
+  --heading-text: #f6eeee;
+  --row-hover: #f5e9ea;
+  --primary: #33598f;
+  --primary-hover: #284a78;
+  --code-bg: #221618;
+  --code-text: #eadcde;
+  --login-bg: radial-gradient(circle at 30% 20%, #c8323f, #7d1220 75%);
 }
 
 /* High contrast: white on black, bright colors, strong borders. */
@@ -351,7 +373,7 @@ label.check.block { display: flex; }
 pre.code { margin: 0; padding: 1rem 1.1rem; background: var(--code-bg); color: var(--code-text); font-size: .82rem; line-height: 1.5; overflow-x: auto; max-height: 560px; }
 
 /* ---------- login ---------- */
-.login-body { align-items: center; justify-content: center; background: radial-gradient(circle at 30% 20%, #26303c, #0f1318 70%); }
+.login-body { align-items: center; justify-content: center; background: var(--login-bg, radial-gradient(circle at 30% 20%, #26303c, #0f1318 70%)); }
 .login-box { width: 340px; max-width: calc(100vw - 2rem); background: var(--surface); border-radius: 12px; padding: 1.8rem; box-shadow: 0 20px 50px rgba(0, 0, 0, .4); }
 .login-brand { font-size: 2.2rem; font-weight: 800; text-align: center; margin-bottom: 1.2rem; letter-spacing: -.03em; line-height: 1.1; }
 .login-logo { display: block; width: 96px; height: 96px; margin: 0 auto .5rem; }

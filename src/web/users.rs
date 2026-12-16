@@ -361,6 +361,7 @@ pub async fn account(State(st): State<S>, Extension(s): Extension<Sess>) -> Resp
                         option value="midnight" { "Midnight (dark blue)" }
                         option value="paper" { "Paper (warm light)" }
                         option value="sage" { "Sage (light green)" }
+                        option value="rose" { "Rose (light red, red login screen)" }
                         option value="lagoon" { "Lagoon (dark teal)" }
                         option value="ember" { "Ember (dark crimson)" }
                         option value="contrast" { "High contrast" }
