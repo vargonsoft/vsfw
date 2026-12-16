@@ -451,6 +451,12 @@ files. The workflow builds in a Debian 13 container
 QEMU, and publishes the release. A run by hand from the Actions tab builds
 and tests without publishing.
 
+The same build and test runs locally with Docker:
+
+```sh
+sh packaging/ci/local.sh
+```
+
 Before publishing a release, also test the update path: a firewall on an older
 build must find the latest published release and install it.
 
