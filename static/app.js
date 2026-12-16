@@ -432,12 +432,15 @@ window.addEventListener("pageshow", () => document.querySelectorAll("form[data-b
 
 // <pre data-stream-out>: the output text as it comes.
 // <tbody data-stream-out="trace">: one JSON line per traceroute hop, in any order.
+// <tbody data-stream-out="mtr">: one JSON line per second, the whole mtr table.
 const runStream = async (f, out) => {
-  const trace = out.dataset.streamOut === "trace";
+  const mode = out.dataset.streamOut;
+  const trace = mode === "trace";
+  const json = trace || mode === "mtr";
   const panel = out.closest(".panel");
   const err = document.querySelector("[data-stream-err]");
   const fail = (msg) => {
-    if (err && trace) {
+    if (err && json) {
       err.textContent = msg;
       err.hidden = false;
       out.replaceChildren();
@@ -447,14 +450,14 @@ const runStream = async (f, out) => {
   };
   out.textContent = "";
   if (err) err.hidden = true;
-  if (panel) panel.hidden = trace; // a route table appears with its first hop
+  if (panel) panel.hidden = json; // a route table appears with its first hop
   let rest = "";
   const take = (text) => {
-    if (!trace) { out.textContent += text; return; }
+    if (!json) { out.textContent += text; return; }
     rest += text;
     const lines = rest.split("\n");
     rest = lines.pop();
-    for (const l of lines) if (l.trim()) traceHop(out, JSON.parse(l), fail);
+    for (const l of lines) if (l.trim()) (trace ? traceHop : mtrTable)(out, JSON.parse(l), fail);
   };
   try {
     const r = await fetch(f.dataset.stream, { method: "POST", body: new URLSearchParams(new FormData(f)) });
@@ -475,6 +478,29 @@ const runStream = async (f, out) => {
   } finally {
     setBusy(f, false);
   }
+};
+
+// mtr's table so far: every row redrawn from the snapshot.
+const mtrTable = (tbody, m, fail) => {
+  if (m.error) { fail(m.error); return; }
+  const panel = tbody.closest(".panel");
+  const note = panel.querySelector("[data-mtr-note]");
+  if (note) note.textContent = m.done ? "done" : "running…";
+  if (!m.hops.length) return;
+  panel.hidden = false;
+  const ms = (v) => (v === null || v === undefined ? "–" : v.toFixed(1));
+  const rows = m.hops.map((h) => {
+    const tr = document.createElement("tr");
+    const td = (text, cls) => { const c = document.createElement("td"); if (cls) c.className = cls; c.textContent = text; tr.append(c); return c; };
+    td(String(h.hop));
+    if (h.address === null) td("no answer", "muted"); else td(h.address, "mono");
+    const loss = td(h.sent ? h.loss.toFixed(1) + " %" : "–");
+    if (h.loss >= 50) loss.className = "text-danger"; else if (h.loss > 0) loss.className = "text-warn";
+    td(String(h.sent));
+    for (const v of [h.last, h.avg, h.best, h.worst, h.stdev]) td(ms(v), "nowrap");
+    return tr;
+  });
+  tbody.replaceChildren(...rows);
 };
 
 // One traceroute hop: rows up to it exist (earlier ones "waiting…" until their answer);

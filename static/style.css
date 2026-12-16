@@ -66,6 +66,7 @@ code, .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; 
 .static-value { padding-top: .45rem; }
 .small { font-size: .85em; }
 .text-danger { color: var(--danger); }
+.text-warn { color: var(--warn); }
 
 /* ---------- top bar ---------- */
 .topbar {

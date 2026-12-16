@@ -81,20 +81,190 @@ pub async fn mtr(State(st): State<S>, Extension(s): Extension<Sess>, Form(f): Fo
             Ok((a, n)) => tokio::task::spawn_blocking(move || run("mtr", &a.iter().map(String::as_str).collect::<Vec<_>>(), u64::from(n) + 30)).await.unwrap_or_default(),
         };
     }
-    let extra = number_field("Rounds", "count", rounds, "Probes per hop, one per second: 1 to 60. The report shows when all rounds are done.");
+    let extra = number_field("Rounds", "count", rounds, "Probes per hop, one per second: 1 to 60.");
     let body = html! {
         (trace_tabs("/diagnostics/mtr"))
         (tool_form(&c, &f, "/diagnostics/mtr", Some("/diagnostics/mtr/stream"), extra))
-        (result_panel(&out))
-        p.help { "mtr sends probes to every hop on the way, round after round. Loss% is the share of probes a hop did not answer: loss at one hop only, with none further on, is usually a router that rates-limits its answers, not real loss. Avg, Best and Wrst are round-trip times in milliseconds; StDev is their spread." }
+        div.alert.alert-danger data-stream-err hidden { }
+        // Filled once a second while mtr runs (static/app.js); without scripts the form
+        // posts and the report below shows when mtr is done.
+        section.panel hidden {
+            div.panel-heading { h2 { "Route" } span.live-note.muted data-mtr-note {} }
+            div.panel-body.flush {
+                table.table.no-stack data-nosort {
+                    thead { tr { th { "Hop" } th { "Address" } th { "Loss" } th { "Sent" } th { "Last" } th { "Average" } th { "Best" } th { "Worst" } th { "Std. dev." } } }
+                    tbody data-stream-out="mtr" {}
+                }
+            }
+        }
+        @if !out.is_empty() { (panel_flush("Report", html! { pre.code { (out) } })) }
+        p.help { "mtr sends probes to every hop on the way, round after round; the table updates every second. Loss is the share of probes a hop did not answer: loss at one hop only, with none further on, is usually a router that rate-limits its answers, not real loss. Last, Average, Best and Worst are round-trip times in milliseconds; Std. dev. is their spread." }
     };
     html(page(&ctx, &["Diagnostics", "mtr"], body))
 }
 
+/// Per-hop statistics from `mtr --raw` events, as mtr's report shows them.
+#[derive(Default)]
+pub struct MtrStats {
+    /// Per hop (index = hop - 1): address, probes sent (seq -> when), replies (seq -> µs).
+    hops: Vec<(String, HashMap<u64, std::time::Instant>, HashMap<u64, u64>)>,
+}
+
+impl MtrStats {
+    fn hop(&mut self, pos: usize) -> &mut (String, HashMap<u64, std::time::Instant>, HashMap<u64, u64>) {
+        while self.hops.len() <= pos {
+            self.hops.push(Default::default());
+        }
+        &mut self.hops[pos]
+    }
+
+    /// One raw line: "x POS SEQ" (sent), "h POS ADDR" (host), "p POS USEC SEQ" (reply).
+    pub fn line(&mut self, l: &str, now: std::time::Instant) {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        let n = |i: usize| f.get(i).and_then(|x| x.parse::<u64>().ok());
+        match (f.first().copied(), n(1)) {
+            (Some("x"), Some(pos)) if pos < 64 => {
+                if let Some(seq) = n(2) {
+                    self.hop(pos as usize).1.insert(seq, now);
+                }
+            }
+            (Some("h"), Some(pos)) if pos < 64 => {
+                if let Some(a) = f.get(2) {
+                    self.hop(pos as usize).0 = a.to_string();
+                }
+            }
+            (Some("p"), Some(pos)) if pos < 64 => {
+                if let (Some(us), Some(seq)) = (n(2), n(3)) {
+                    self.hop(pos as usize).2.insert(seq, us);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The table so far. A probe counts as lost once it is `grace` old without a reply
+    /// (at the end: any probe without one).
+    pub fn snapshot(&self, now: std::time::Instant, grace: std::time::Duration, done: bool) -> serde_json::Value {
+        let mut last = self.hops.iter().rposition(|h| !h.0.is_empty()).map(|i| i + 1).unwrap_or(0);
+        // Probes sent past the destination get its answer too: the table ends at its first row.
+        if last > 0 {
+            let dest = &self.hops[last - 1].0;
+            last = self.hops.iter().position(|h| &h.0 == dest).map(|i| i + 1).unwrap_or(last);
+        }
+        let hops: Vec<serde_json::Value> = self.hops[..last]
+            .iter()
+            .enumerate()
+            .map(|(i, (addr, sent, replies))| {
+                let settled = sent.iter().filter(|(seq, t)| done || replies.contains_key(seq) || now.duration_since(**t) >= grace).count();
+                let got: Vec<f64> = replies.values().map(|us| *us as f64 / 1000.0).collect();
+                let lost = settled.saturating_sub(replies.len().min(settled));
+                let ms = |v: f64| (v * 10.0).round() / 10.0;
+                let (avg, best, worst, sd) = if got.is_empty() {
+                    (None, None, None, None)
+                } else {
+                    let avg = got.iter().sum::<f64>() / got.len() as f64;
+                    let sd = (got.iter().map(|x| (x - avg).powi(2)).sum::<f64>() / got.len() as f64).sqrt();
+                    (Some(ms(avg)), Some(ms(got.iter().cloned().fold(f64::MAX, f64::min))), Some(ms(got.iter().cloned().fold(0.0, f64::max))), Some(ms(sd)))
+                };
+                let last_ms = replies.iter().max_by_key(|(seq, _)| **seq).map(|(_, us)| ms(*us as f64 / 1000.0));
+                serde_json::json!({
+                    "hop": i + 1,
+                    "address": if addr.is_empty() { None } else { Some(addr) },
+                    "sent": settled,
+                    "loss": if settled == 0 { 0.0 } else { (lost as f64 * 1000.0 / settled as f64).round() / 10.0 },
+                    "last": last_ms, "avg": avg, "best": best, "worst": worst, "stdev": sd,
+                })
+            })
+            .collect();
+        serde_json::json!({ "hops": hops, "done": done })
+    }
+}
+
+/// mtr as it runs: one JSON line per second with the whole table,
+/// {"hops":[{"hop":1,"address":"10.0.2.2","sent":3,"loss":0.0,"last":0.5,"avg":..,"best":..,"worst":..,"stdev":..}],"done":false},
+/// the last with "done": true; or {"error":"..."}.
 pub async fn mtr_stream(Form(f): Form<F>) -> Response {
-    match mtr_args(&f) {
-        Ok((a, n)) => stream("mtr", a, u64::from(n) + 30),
-        Err(e) => (axum::http::StatusCode::BAD_REQUEST, e).into_response(),
+    use tokio::io::AsyncBufReadExt;
+    let (mut a, rounds) = match mtr_args(&f) {
+        Ok(x) => x,
+        Err(e) => return (axum::http::StatusCode::BAD_REQUEST, e).into_response(),
+    };
+    // Raw events instead of the report printed at the end.
+    a.retain(|x| x != "--report" && x != "--report-wide" && x != "--show-ips");
+    a.insert(0, "--raw".into());
+    let (tx, rx) = tokio::sync::mpsc::channel::<axum::body::Bytes>(16);
+    tokio::spawn(async move {
+        let line = |v: serde_json::Value| axum::body::Bytes::from(format!("{v}\n"));
+        let child = tokio::process::Command::new("mtr").args(&a).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true).spawn();
+        let mut child = match child {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = tx.send(line(serde_json::json!({ "error": format!("mtr: {e}") }))).await;
+                return;
+            }
+        };
+        let mut out = tokio::io::BufReader::new(child.stdout.take().expect("piped")).lines();
+        let mut err = child.stderr.take().expect("piped");
+        let mut stats = MtrStats::default();
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(u64::from(rounds) + 30);
+        let grace = std::time::Duration::from_secs(2);
+        loop {
+            tokio::select! {
+                l = out.next_line() => match l {
+                    Ok(Some(l)) => stats.line(&l, std::time::Instant::now()),
+                    _ => break,
+                },
+                _ = tick.tick() => {
+                    if tx.send(line(stats.snapshot(std::time::Instant::now(), grace, false))).await.is_err() {
+                        return; // the browser went away; kill_on_drop stops mtr
+                    }
+                }
+                _ = tokio::time::sleep_until(deadline) => break,
+            }
+        }
+        let _ = child.kill().await;
+        let snap = stats.snapshot(std::time::Instant::now(), grace, true);
+        if snap["hops"].as_array().is_none_or(|h| h.is_empty()) {
+            let mut e = String::new();
+            let _ = tokio::io::AsyncReadExt::read_to_string(&mut err, &mut e).await;
+            let msg = e.lines().find(|l| !l.trim().is_empty()).unwrap_or("mtr got no answers.").trim().to_string();
+            let _ = tx.send(line(serde_json::json!({ "error": msg }))).await;
+        } else {
+            let _ = tx.send(line(snap)).await;
+        }
+    });
+    super::diag::stream_body(rx, "application/x-ndjson")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mtr_raw() {
+        let t0 = std::time::Instant::now();
+        let mut m = MtrStats::default();
+        for l in ["x 0 33000", "h 0 10.0.2.2", "p 0 512 33000", "x 1 33001", "x 1 33002", "h 1 192.0.2.1", "p 1 9000 33001", "x 0 33003", "p 0 1500 33003"] {
+            m.line(l, t0);
+        }
+        // Hop 2's second probe is still in flight: not lost yet.
+        let s = m.snapshot(t0, std::time::Duration::from_secs(2), false);
+        assert_eq!(s["hops"][0]["sent"], 2);
+        assert_eq!(s["hops"][0]["loss"], 0.0);
+        assert_eq!(s["hops"][0]["best"], 0.5);
+        assert_eq!(s["hops"][0]["last"], 1.5);
+        assert_eq!(s["hops"][1]["sent"], 1);
+        assert_eq!(s["hops"][1]["address"], "192.0.2.1");
+        // At the end it is lost.
+        // A probe past the destination answers from it: no extra row.
+        m.line("x 2 33004", t0);
+        m.line("h 2 192.0.2.1", t0);
+        let s = m.snapshot(t0, std::time::Duration::from_secs(2), true);
+        assert_eq!(s["hops"].as_array().unwrap().len(), 2);
+        assert_eq!(s["hops"][1]["sent"], 2);
+        assert_eq!(s["hops"][1]["loss"], 50.0);
+        assert_eq!(s["done"], true);
     }
 }
 
