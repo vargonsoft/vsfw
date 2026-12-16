@@ -14,6 +14,11 @@ if [ "$1" = configure ]; then
         chmod 0600 /etc/vsfw/config.toml
     fi
     chmod 0440 /etc/sudoers.d/vsfw
+    # Connection tracking loads at boot from now on (/usr/lib/modules-load.d/vsfw.conf),
+    # so the boot settings' connection table size applies. Earlier versions lost it at
+    # every start (kernel default, as low as 2048): set it now.
+    modprobe nf_conntrack 2>/dev/null || true
+    [ -f /etc/sysctl.d/90-vsfw.conf ] && sysctl -q -p /etc/sysctl.d/90-vsfw.conf >/dev/null 2>&1 || true
     # Images before 2026.12.16 left the WiFi drivers out of every kernel package (a dpkg
     # path-exclude from the image build). Kernel updates bring them from now on.
     f=/etc/dpkg/dpkg.cfg.d/99mmdebstrap

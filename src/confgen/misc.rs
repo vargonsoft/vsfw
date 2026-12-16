@@ -16,7 +16,8 @@ net.ipv4.conf.all.accept_source_route = 0
 net.ipv6.conf.all.accept_redirects = 0
 net.ipv6.conf.all.accept_source_route = 0
 net.ipv4.tcp_syncookies = 1
-# Room for a busy home network's connections.
+# Room for a busy home network's connections (nf_conntrack loads at boot first:
+# /usr/lib/modules-load.d/vsfw.conf).
 net.netfilter.nf_conntrack_max = 65536
 # Any user may ping (ICMP sockets, no raw socket needed): the web interface runs
 # Diagnostics > Ping as an unprivileged user. Debian's default, from the optional

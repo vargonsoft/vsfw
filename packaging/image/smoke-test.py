@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Boot a vsfw image in QEMU (UEFI, 256 MB, two NICs) and set it up through the
-serial console menu, then sign in to the web interface from the LAN side.
+serial console menu, then sign in to the web interface from the LAN side; restart it
+and check that the boot settings applied (the connection table's size).
 
   python3 -I packaging/image/smoke-test.py target/image/vsfw-<ver>-x86_64-uefi.qcow2
   python3 -I packaging/image/smoke-test.py --bios target/image/vsfw-<ver>-x86_64-bios.qcow2
@@ -107,6 +108,21 @@ try:
     cookie = (r.getheader("set-cookie") or "").split(";")[0]
     c.request("GET", "/", headers={"Cookie": cookie}); r = c.getresponse(); page = r.read().decode()
     step(f"dashboard: {r.status}, {'signed in' if 'Log out' in page else 'NOT signed in'}")
+    # A restart with the configuration in place: the boot settings must apply in full
+    # (the connection table's size needs nf_conntrack loaded before systemd-sysctl).
+    send("s\n"); expect(r"Type exit"); time.sleep(1)
+    send("systemctl reboot\n")
+    expect(r"Select: ", 900)
+    step("restarted: console menu up")
+    send("s\n"); expect(r"Type exit"); time.sleep(2)
+    send("echo; echo ct=$(cat /proc/sys/net/netfilter/nf_conntrack_max); systemctl is-active vsfw vsfw-dnsmasq; systemctl --failed --no-legend; echo END-OF-CHECKS\n")
+    m = expect(r"echo END-OF-CHECKS\r?\n(.*?)END-OF-CHECKS", 120)
+    print(m.group(1).replace("\r", ""))
+    ct = re.search(r"ct=(\d+)", m.group(1))
+    step(f"after the restart: connection table size {ct.group(1) if ct else '?'}")
+    if not ct or ct.group(1) != "65536":
+        raise SystemExit(f"connection table size after a restart: {ct.group(1) if ct else 'unknown'}, not 65536")
+    send("exit\n")
 finally:
     qemu.kill()
     print(f"serial log: {log.name}")
