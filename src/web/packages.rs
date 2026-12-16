@@ -11,6 +11,7 @@ struct Info {
     installed: HashMap<String, String>,
     services: HashMap<&'static str, String>,
     virt: String,
+    wifi: bool,
     running: bool,
     log: String,
 }
@@ -22,7 +23,7 @@ fn info(log: String) -> Info {
         .filter(|p| installed.contains_key(p.name))
         .filter_map(|p| p.service.map(|u| (p.name, crate::packages::service_state(u))))
         .collect();
-    Info { installed, services, virt: crate::packages::virt(), running: crate::packages::running(), log }
+    Info { installed, services, virt: crate::packages::virt(), wifi: crate::packages::has_wifi(), running: crate::packages::running(), log }
 }
 
 fn action_btn(path: &str, name: &str, label: &str, class: &str, confirm: String, disabled: bool) -> Markup {
@@ -58,7 +59,7 @@ fn form(i: &Info) -> Markup {
                         tr {
                             td.nowrap {
                                 strong { (p.title) } br; span.mono.muted { (p.name) }
-                                @if ver.is_none() && p.virt.contains(&i.virt.as_str()) { br; span.badge.badge-info { "suggested here" } }
+                                @if ver.is_none() && (p.virt.contains(&i.virt.as_str()) || (i.wifi && p.virt.contains(&"wifi"))) { br; span.badge.badge-info { "suggested here" } }
                             }
                             td { (p.what) br; span.muted { (p.provides) } }
                             td.nowrap {

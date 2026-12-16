@@ -53,6 +53,8 @@ pub struct Config {
     pub qos: Qos,
     /// Interfaces > Bridges: devices that join network ports into one network.
     pub bridges: Vec<Bridge>,
+    /// Interfaces > Wireless: WiFi access points.
+    pub wifi: Wifi,
     pub updates: Updates,
     pub notifications: Notifications,
     pub geoip: Geoip,
@@ -367,6 +369,150 @@ pub const QOS_PRIORITIES: &[(&str, &str, u8)] = &[
     ("normal", "Normal", 0),
     ("low", "Low: backups, downloads, updates", 8),
 ];
+
+/// Interfaces > Wireless: WiFi radios as access points (hostapd).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct Wifi {
+    /// ISO 3166 country code: which channels and powers are allowed.
+    pub country: String,
+    pub radios: Vec<Radio>,
+}
+
+/// A WiFi card (its network device, e.g. wlan0) and the networks it serves.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct Radio {
+    pub device: String,
+    pub enabled: bool,
+    /// "2g" (2.4 GHz) or "5g".
+    pub band: String,
+    /// 0: chosen automatically (needs driver support).
+    pub channel: u16,
+    /// Channel width in MHz: 20, 40 or 80 (5 GHz).
+    pub width: u16,
+    /// WiFi 6 (802.11ax) on cards that have it.
+    pub wifi6: bool,
+    pub description: String,
+    /// The first network is the radio's own device; the others get devices of their own.
+    pub networks: Vec<Ssid>,
+}
+
+/// One network (SSID) of a radio. Its device is used like a network port: an interface's
+/// port, or a bridge member.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct Ssid {
+    pub enabled: bool,
+    /// The network device: the radio's for the first network, e.g. wlan0_1 for others.
+    pub device: String,
+    pub ssid: String,
+    /// "wpa2", "wpa3", "wpa2-wpa3" or "open".
+    pub security: String,
+    pub passphrase: String,
+    pub hidden: bool,
+    /// Clients of this network cannot reach each other directly.
+    pub isolate: bool,
+}
+
+pub const WIFI_SECURITY: &[(&str, &str)] = &[
+    ("wpa2-wpa3", "WPA2 and WPA3 (recommended)"),
+    ("wpa3", "WPA3 only"),
+    ("wpa2", "WPA2 only"),
+    ("open", "Open: no password, not encrypted"),
+];
+
+pub const WIFI_CHANNELS_2G: &[u16] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
+pub const WIFI_CHANNELS_5G: &[u16] = &[36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165];
+
+impl Wifi {
+    /// The SSID using a device, with its radio.
+    pub fn ssid_of(&self, dev: &str) -> Option<(&Radio, &Ssid)> {
+        self.radios.iter().find_map(|r| r.networks.iter().find(|s| s.device == dev).map(|s| (r, s)))
+    }
+}
+
+pub fn validate_wifi(c: &Config) -> Vec<String> {
+    let mut e = vec![];
+    let w = &c.wifi;
+    let on = w.radios.iter().any(|r| r.enabled);
+    if on && !(w.country.len() == 2 && w.country.chars().all(|c| c.is_ascii_uppercase())) {
+        e.push("WiFi: the country must be a two-letter code, e.g. US or DE.".into());
+    }
+    let mut devs = std::collections::BTreeSet::new();
+    for r in &w.radios {
+        e.extend(validate_radio(r).into_iter().map(|m| format!("WiFi {}: {m}", r.device)));
+        for s in &r.networks {
+            if !devs.insert(s.device.clone()) {
+                e.push(format!("WiFi: device {} is used twice.", s.device));
+            }
+        }
+        if r.enabled && c.interfaces.iter().any(|i| i.is_wan() && r.networks.iter().any(|s| s.device == i.device)) {
+            e.push(format!("WiFi {}: a WAN cannot use an access point's network.", r.device));
+        }
+    }
+    e
+}
+
+pub fn validate_radio(r: &Radio) -> Vec<String> {
+    let mut e = vec![];
+    if !is_device_name(&r.device) {
+        e.push(format!("'{}' is not a valid device name.", r.device));
+    }
+    let channels = match r.band.as_str() {
+        "2g" => WIFI_CHANNELS_2G,
+        "5g" => WIFI_CHANNELS_5G,
+        _ => {
+            e.push("the band must be 2.4 GHz or 5 GHz.".into());
+            &[][..]
+        }
+    };
+    if r.channel != 0 && !channels.is_empty() && !channels.contains(&r.channel) {
+        e.push(format!("channel {} is not a {} channel.", r.channel, if r.band == "2g" { "2.4 GHz" } else { "5 GHz" }));
+    }
+    match (r.band.as_str(), r.width) {
+        (_, 20) | ("2g", 40) | ("5g", 40) => {}
+        ("5g", 80) if r.channel != 165 => {}
+        ("5g", 80) => e.push("channel 165 allows 20 MHz only.".into()),
+        _ => e.push(format!("a width of {} MHz is not possible on this band.", r.width)),
+    }
+    if r.networks.is_empty() {
+        e.push("at least one network is needed.".into());
+    }
+    if let Some(first) = r.networks.first() {
+        if first.device != r.device {
+            e.push("the first network must use the radio's own device.".into());
+        }
+    }
+    for s in &r.networks {
+        e.extend(validate_ssid(s).into_iter().map(|m| format!("network '{}': {m}", s.ssid)));
+    }
+    e
+}
+
+pub fn validate_ssid(s: &Ssid) -> Vec<String> {
+    let mut e = vec![];
+    if s.ssid.is_empty() || s.ssid.len() > 32 {
+        e.push("the network name must be 1 to 32 bytes long.".into());
+    }
+    if s.ssid.chars().any(char::is_control) {
+        e.push("the network name cannot contain control characters.".into());
+    }
+    if !is_device_name(&s.device) {
+        e.push(format!("'{}' is not a valid device name.", s.device));
+    }
+    match s.security.as_str() {
+        "open" => {}
+        "wpa2" | "wpa2-wpa3" | "wpa3" => {
+            let n = s.passphrase.chars().count();
+            if !(8..=63).contains(&n) || !s.passphrase.chars().all(|c| (' '..='~').contains(&c)) {
+                e.push("the password must be 8 to 63 printable ASCII characters.".into());
+            }
+        }
+        _ => e.push("unknown security.".into()),
+    }
+    e
+}
 
 /// A bridge: a device (br0) that joins network ports into one network, like a switch.
 /// An interface uses it as its network port.
@@ -705,6 +851,7 @@ impl Default for Config {
             sqm: vec![],
             qos: Qos::default(),
             bridges: vec![],
+            wifi: Wifi::default(),
             updates: Updates::default(),
             notifications: Notifications::default(),
             geoip: Geoip::default(),
@@ -2996,6 +3143,7 @@ pub fn validate(c: &Config) -> Vec<String> {
     for b in &c.bridges {
         e.extend(validate_bridge(c, b));
     }
+    e.extend(validate_wifi(c));
     for (n, r) in c.qos.rules.iter().enumerate().filter(|(_, r)| r.enabled) {
         e.extend(validate_qos_rule(c, r).into_iter().map(|m| format!("Priority rule {}: {m}", n + 1)));
     }

@@ -411,6 +411,18 @@ fn device_options(c: &Config, current: &str, ifs: &[sysinfo::IfInfo]) -> Vec<(St
         .map(|i| (i.name.clone(), format!("{} ({})", i.name, i.mac)))
         .collect();
     v.extend(c.bridges.iter().map(|b| (b.device.clone(), format!("{} (bridge: {})", b.device, b.members.join(", ")))));
+    for r in &c.wifi.radios {
+        for n in &r.networks {
+            if bridged(&n.device) {
+                continue;
+            }
+            let label = format!("{} (WiFi: {})", n.device, n.ssid);
+            match v.iter_mut().find(|(d, _)| *d == n.device) {
+                Some(x) => x.1 = label,
+                None => v.push((n.device.clone(), label)),
+            }
+        }
+    }
     if !current.is_empty() && !v.iter().any(|(n, _)| n == current) {
         v.insert(0, (current.to_string(), format!("{current} (not on this system)")));
     }

@@ -7,6 +7,7 @@ pub(crate) mod dnsmasq;
 pub(crate) mod misc;
 pub mod ntp;
 mod networkd;
+pub mod wifi;
 pub(crate) mod nft;
 
 use crate::model::{Config, is_hostname, validate};
@@ -456,6 +457,24 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
             mode: 0o644,
             content: misc::tailscale_unit(),
             purpose: "Starts tailscaled and applies the Tailscale settings".into(),
+            secret: false,
+        });
+    }
+    if wifi::active(c).next().is_some() {
+        for r in wifi::active(c) {
+            files.push(GenFile {
+                path: wifi::conf_path(r),
+                mode: 0o600,
+                content: wifi::hostapd(c, r),
+                purpose: format!("WiFi access point on {} (hostapd)", r.device),
+                secret: true,
+            });
+        }
+        files.push(GenFile {
+            path: wifi::UNIT.into(),
+            mode: 0o644,
+            content: wifi::unit(c),
+            purpose: "Service that runs hostapd with the files above".into(),
             secret: false,
         });
     }

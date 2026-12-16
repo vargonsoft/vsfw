@@ -46,6 +46,9 @@ vsfw imports a pfSense `config.xml` and reports anything it cannot carry over.
 **Interfaces and routing**
 - Any number of WAN and LAN interfaces, VLANs, and bridges that join
   network ports into one LAN.
+- WiFi access points (hostapd, an optional package): several networks
+  (SSIDs) per card, WPA2 and WPA3, each network its own subnet or part of a
+  LAN through a bridge.
 - WAN addresses: DHCP or static.
 - IPv6: DHCPv6 prefix delegation, with LAN SLAAC, DHCPv6 and router
   advertisements.

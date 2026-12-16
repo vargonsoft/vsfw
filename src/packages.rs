@@ -17,11 +17,23 @@ pub struct Optional {
     pub provides: &'static str,
     /// The service the package runs, if any, shown with its state.
     pub service: Option<&'static str>,
-    /// systemd-detect-virt values for which the package is suggested.
+    /// systemd-detect-virt values for which the package is suggested ("wifi": when the
+    /// machine has a WiFi card).
     pub virt: &'static [&'static str],
+    /// Installed along with it (and removed with it).
+    pub with: &'static [&'static str],
 }
 
 pub const CATALOG: &[Optional] = &[
+    Optional {
+        name: "hostapd",
+        title: "WiFi access point",
+        what: "hostapd, the access point daemon for Linux WiFi cards, with iw (WiFi device settings) and wireless-regdb (the channels and powers each country allows).",
+        provides: "Interfaces > Wireless: WiFi networks served by the firewall's WiFi cards, each one an interface or a bridge port. Most cards also need their firmware package.",
+        service: None,
+        virt: &["wifi"],
+        with: &["iw", "wireless-regdb"],
+    },
     Optional {
         name: "qemu-guest-agent",
         title: "QEMU guest agent",
@@ -29,6 +41,7 @@ pub const CATALOG: &[Optional] = &[
         provides: "Clean shutdown and restart from the host, the firewall's addresses in the host's summary, and frozen file systems during backups for consistent snapshots. Needs the virtual machine's QEMU Guest Agent option (Proxmox: Options); the agent starts when the virtual machine has the agent's channel.",
         service: Some("qemu-guest-agent.service"),
         virt: &["kvm", "qemu"],
+        with: &[],
     },
     Optional {
         name: "open-vm-tools",
@@ -37,6 +50,7 @@ pub const CATALOG: &[Optional] = &[
         provides: "Clean shutdown and restart from the host, the firewall's addresses in vSphere, time synchronization with the host, and quiesced snapshots.",
         service: Some("open-vm-tools.service"),
         virt: &["vmware"],
+        with: &[],
     },
     Optional {
         name: "hyperv-daemons",
@@ -45,6 +59,7 @@ pub const CATALOG: &[Optional] = &[
         provides: "Key-value exchange (the firewall's addresses in Hyper-V Manager), file copy from the host, and backups with the volume shadow copy service.",
         service: Some("hv-kvp-daemon.service"),
         virt: &["microsoft"],
+        with: &[],
     },
     Optional {
         name: "mtr-tiny",
@@ -53,6 +68,7 @@ pub const CATALOG: &[Optional] = &[
         provides: "An mtr tab on Diagnostics > Traceroute: the loss and delay at each hop to a destination, over many rounds. Also the `mtr` command.",
         service: None,
         virt: &[],
+        with: &[],
     },
     Optional {
         name: "iperf3",
@@ -61,6 +77,7 @@ pub const CATALOG: &[Optional] = &[
         provides: "Diagnostics > Throughput: a test against an iperf3 server, or the firewall as the server for a machine on a LAN (port 5201 opened only during the test). Also the `iperf3` command; no server runs otherwise.",
         service: None,
         virt: &[],
+        with: &[],
     },
     Optional {
         name: "ethtool",
@@ -69,6 +86,7 @@ pub const CATALOG: &[Optional] = &[
         provides: "On Status > Network Ports: firmware versions, supported and advertised link modes, and the driver's statistics. Also the `ethtool` command for offload and ring buffer settings.",
         service: None,
         virt: &[],
+        with: &[],
     },
 ];
 
@@ -95,6 +113,11 @@ pub fn parse_installed(text: &str) -> std::collections::HashMap<String, String> 
         .collect()
 }
 
+/// Whether the machine has a WiFi card.
+pub fn has_wifi() -> bool {
+    std::fs::read_dir("/sys/class/net").into_iter().flatten().flatten().any(|e| e.path().join("wireless").exists())
+}
+
 /// systemd-detect-virt's answer ("none" on hardware).
 pub fn virt() -> String {
     Command::new("systemd-detect-virt").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
@@ -119,9 +142,15 @@ pub fn change(action: &str, name: &str) -> Result<()> {
     match action {
         "install" => {
             apt(&["update", "-q"])?;
-            let r = apt(&["install", "-y", "-q", "--no-install-recommends", p.name]);
+            let mut args = vec!["install", "-y", "-q", "--no-install-recommends", p.name];
+            args.extend(p.with);
+            let r = apt(&args);
             let _ = Command::new("apt-get").arg("clean").status();
             r?;
+            if !p.with.is_empty() {
+                // Removed with it (autoremove), unless installed for other reasons before.
+                let _ = Command::new("apt-mark").arg("auto").args(p.with).status();
+            }
             println!("{} is installed.", p.name);
             if let Some(u) = p.service {
                 // Some (the QEMU agent) start only when their device appears, at boot: start

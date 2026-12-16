@@ -17,6 +17,7 @@ mod fullbackup;
 mod diag;
 mod traffic;
 mod users;
+mod wireless;
 mod leases;
 mod usage;
 mod upnp;
@@ -835,6 +836,11 @@ fn router(st: S) -> Router {
         .route("/diagnostics/states", get(diag::states))
         .route("/diagnostics/states/reset", post(diag::states_reset))
         .route("/interfaces", get(pages::assignments).post(pages::iface_add))
+        .route("/interfaces/wireless", get(wireless::view).post(wireless::save_country))
+        .route("/interfaces/wireless/{dev}/radio", get(wireless::radio_edit).post(wireless::radio_save))
+        .route("/interfaces/wireless/{dev}/delete", post(wireless::radio_delete))
+        .route("/interfaces/wireless/{dev}/net/{idx}", get(wireless::net_edit).post(wireless::net_save))
+        .route("/interfaces/wireless/{dev}/net/{idx}/{op}", post(wireless::net_op))
         .route("/interfaces/bridges", get(bridges::list))
         .route("/interfaces/bridges/edit/{idx}", get(bridges::edit).post(bridges::save))
         .route("/interfaces/bridges/{idx}/delete", post(bridges::delete))

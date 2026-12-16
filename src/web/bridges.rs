@@ -12,12 +12,20 @@ const BASE: &str = "/interfaces/bridges";
 
 /// Network ports that can join a bridge: devices with hardware behind them (not VLANs,
 /// bridges or tunnels), plus the bridge's current members.
-fn ports(ifs: &[sysinfo::IfInfo], b: &Bridge) -> Vec<(String, String)> {
+fn ports(c: &Config, ifs: &[sysinfo::IfInfo], b: &Bridge) -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = ifs
         .iter()
         .filter(|i| !i.name.contains('.') && std::path::Path::new(&format!("/sys/class/net/{}/device", i.name)).exists())
         .map(|i| (i.name.clone(), i.mac.clone()))
         .collect();
+    for r in &c.wifi.radios {
+        for n in &r.networks {
+            match v.iter_mut().find(|(d, _)| *d == n.device) {
+                Some(x) => x.1 = format!("WiFi: {}", n.ssid),
+                None => v.push((n.device.clone(), format!("WiFi: {}", n.ssid))),
+            }
+        }
+    }
     for m in &b.members {
         if !v.iter().any(|(n, _)| n == m) {
             v.push((m.clone(), "not on this system".into()));
@@ -88,7 +96,7 @@ fn form(c: &Config, b: &Bridge, ifs: &[sysinfo::IfInfo], errs: &[String]) -> Mar
                 div.form-row {
                     span.label { "Network ports" }
                     div.field {
-                        @for (dev, mac) in ports(ifs, b) {
+                        @for (dev, mac) in ports(c, ifs, b) {
                             @let used = used_by(c, &dev, &b.device);
                             label.check.block {
                                 input type="checkbox" name={ "member_" (dev) } checked[b.members.contains(&dev)] disabled[used.is_some()];

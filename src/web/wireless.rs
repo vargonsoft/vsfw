@@ -1,0 +1,497 @@
+//! Interfaces > Wireless: WiFi radios as access points, and their networks (SSIDs).
+
+use super::ui::*;
+use super::*;
+use crate::model::*;
+use axum::Extension;
+use axum::extract::Path;
+use maud::{Markup, PreEscaped, html};
+
+const BASE: &str = "/interfaces/wireless";
+
+/// A WiFi card found on this system.
+#[derive(Default, Clone)]
+pub struct Card {
+    pub device: String,
+    pub phy: String,
+    /// "2.4 GHz", "5 GHz", "6 GHz".
+    pub bands: Vec<&'static str>,
+    pub ap: bool,
+    pub wifi6: bool,
+    pub driver: String,
+}
+
+/// `iw phy X info`: bands, access point mode, WiFi 6.
+pub fn parse_phy_info(text: &str) -> (Vec<&'static str>, bool, bool) {
+    let mut bands = vec![];
+    let (mut in_modes, mut ap, mut he) = (false, false, false);
+    for line in text.lines() {
+        let t = line.trim();
+        match t {
+            "Band 1:" => bands.push("2.4 GHz"),
+            "Band 2:" => bands.push("5 GHz"),
+            "Band 4:" => bands.push("6 GHz"),
+            _ => {}
+        }
+        if t.starts_with("HE Iftypes") {
+            he = true;
+        }
+        if t == "Supported interface modes:" {
+            in_modes = true;
+            continue;
+        }
+        if in_modes {
+            if let Some(m) = t.strip_prefix("* ") {
+                if m == "AP" {
+                    ap = true;
+                }
+            } else {
+                in_modes = false;
+            }
+        }
+    }
+    (bands, ap, he)
+}
+
+/// The WiFi cards: devices with a `wireless` directory that are not a network's extra device.
+pub fn cards(c: &Config) -> Vec<Card> {
+    let extra = |d: &str| c.wifi.radios.iter().any(|r| r.networks.iter().skip(1).any(|s| s.device == d));
+    let mut v = vec![];
+    for e in std::fs::read_dir("/sys/class/net").into_iter().flatten().flatten() {
+        let dev = e.file_name().to_string_lossy().to_string();
+        if !e.path().join("wireless").exists() || extra(&dev) {
+            continue;
+        }
+        let phy = std::fs::read_to_string(e.path().join("phy80211/name")).unwrap_or_default().trim().to_string();
+        let driver = std::fs::read_link(e.path().join("device/driver")).ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string())).unwrap_or_default();
+        let info = std::process::Command::new("iw").args(["phy", &phy, "info"]).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+        let (bands, ap, wifi6) = parse_phy_info(&info);
+        v.push(Card { device: dev, phy, bands, ap, wifi6, driver });
+    }
+    v.sort_by(|a, b| a.device.cmp(&b.device));
+    v
+}
+
+/// What uses a network's device: an interface or a bridge.
+fn used_by(c: &Config, dev: &str) -> Markup {
+    if let Some(i) = c.interfaces.iter().find(|i| i.device == dev) {
+        return html! { a href={ "/interfaces/" (i.id) } { (i.label()) } };
+    }
+    if let Some(b) = c.bridges.iter().find(|b| b.members.iter().any(|m| m == dev)) {
+        return html! { a href="/interfaces/bridges" { "bridge " (b.device) } };
+    }
+    html! { span.text-warn { "not assigned" } }
+}
+
+fn in_use(c: &Config, dev: &str) -> Option<String> {
+    if let Some(i) = c.interfaces.iter().find(|i| i.device == dev || i.vlan_parent == dev) {
+        return Some(format!("interface {}", i.label()));
+    }
+    c.bridges.iter().find(|b| b.members.iter().any(|m| m == dev)).map(|b| format!("bridge {}", b.device))
+}
+
+fn security_label(s: &str) -> &'static str {
+    match s {
+        "wpa2-wpa3" => "WPA2/WPA3",
+        "wpa3" => "WPA3",
+        "wpa2" => "WPA2",
+        _ => "Open",
+    }
+}
+
+pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
+    let ctx = st.ctx(&s).await;
+    let c = st.config().await;
+    let c2 = c.clone();
+    let (found, hostapd, state) = tokio::task::spawn_blocking(move || {
+        (cards(&c2), std::path::Path::new("/usr/sbin/hostapd").exists(), crate::packages::service_state("vsfw-hostapd.service"))
+    })
+    .await
+    .unwrap_or_default();
+    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    let drivers = std::path::Path::new(&format!("/usr/lib/modules/{}/kernel/net/mac80211", release.trim())).exists();
+    let mut devs: Vec<String> = found.iter().map(|x| x.device.clone()).collect();
+    for r in &c.wifi.radios {
+        if !devs.contains(&r.device) {
+            devs.push(r.device.clone());
+        }
+    }
+    let body = html! {
+        p.lead {
+            "The firewall's WiFi cards as access points. Each network (SSID) has a device of its own, used like a network port: "
+            "assign it to an interface for a subnet of its own (a guest network), or add it to a bridge to share a LAN's subnet."
+        }
+        @if !drivers {
+            div.alert.alert-warning {
+                "The running kernel has no WiFi drivers: images before 2026.12.16 left them out. They come with the next kernel update (System > Updates), after a restart."
+            }
+        }
+        @if !hostapd {
+            div.alert.alert-warning { "The access point software is not installed. " a href="/system/packages" { "System > Packages: WiFi access point" } }
+        }
+        @if c.wifi.radios.iter().any(|r| r.enabled) {
+            p.muted { "Access point service: " strong { (if state.is_empty() { "unknown" } else { &state }) } }
+        }
+        form method="post" {
+            (panel("Settings", html! {
+                (text_field("Country", "country", &c.wifi.country, "Two-letter country code (US, DE, GB): decides the channels and transmit powers allowed."))
+            }))
+            div.form-actions { button.btn.btn-primary type="submit" { "Save" } }
+        }
+        @if devs.is_empty() {
+            div.alert.alert-info { "No WiFi card found. A card's driver may need its firmware package; USB adapters and cards passed through to a virtual machine show here once the system sees them." }
+        }
+        @for dev in &devs {
+            @let card = found.iter().find(|x| x.device == *dev);
+            @let radio = c.wifi.radios.iter().find(|r| r.device == *dev);
+            (panel_flush(&format!("WiFi card {dev}"), html! {
+                p.panel-note {
+                    @match card {
+                        Some(k) => {
+                            @if !k.phy.is_empty() { (k.phy) ", " }
+                            (if k.driver.is_empty() { "driver unknown" } else { &k.driver }) ", "
+                            (if k.bands.is_empty() { "bands unknown (iw is not installed?)".to_string() } else { k.bands.join(" and ") })
+                            @if k.wifi6 { ", WiFi 6" }
+                            @if !k.ap && !k.bands.is_empty() { ". " span.text-danger { "This card cannot be an access point." } }
+                        }
+                        None => span.text-warn { "not on this system" },
+                    }
+                    @if let Some(r) = radio {
+                        ". " @if r.enabled { (if r.band == "5g" { "5 GHz" } else { "2.4 GHz" }) ", channel " (if r.channel == 0 { "automatic".to_string() } else { r.channel.to_string() }) ", " (r.width) " MHz" } @else { span.muted { "off" } }
+                    }
+                }
+                @if let Some(r) = radio {
+                    table.table {
+                        thead { tr { th.w-switch { "On" } th { "Network (SSID)" } th { "Security" } th { "Device" } th { "Used by" } th.actions { "Actions" } } }
+                        tbody {
+                            @for (n, net) in r.networks.iter().enumerate() {
+                                @let href = format!("{BASE}/{dev}/net/{n}");
+                                tr class=[(!net.enabled).then_some("disabled")] data-href=(href) tabindex="0" title="Edit network" {
+                                    td { @if n > 0 { (switch_btn(&format!("{BASE}/{dev}/net/{n}/toggle"), net.enabled, "this network", None)) } }
+                                    td { (net.ssid) @if net.hidden { " " span.badge.badge-muted { "hidden" } } }
+                                    td { (security_label(&net.security)) @if net.isolate { br; span.muted.small { "clients isolated" } } }
+                                    td.mono { (net.device) }
+                                    td { (used_by(&c, &net.device)) }
+                                    td.actions {
+                                        a.icon-btn href=(href) title="Edit" aria-label="Edit" { (PreEscaped(ICON_EDIT)) }
+                                        @if n > 0 { (post_btn(&format!("{BASE}/{dev}/net/{n}/delete"), ICON_DELETE, "Delete", "danger", Some(&format!("Delete network {}?", net.ssid)))) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    div.panel-body {
+                        a.btn.btn-success href=(format!("{BASE}/{dev}/net/new")) { (PreEscaped(ICON_ADD)) " Add network" } " "
+                        a.btn.btn-default href=(format!("{BASE}/{dev}/radio")) { "Radio settings" } " "
+                        (post_text_btn(&format!("{BASE}/{dev}/delete"), "Remove", "Remove the access point", "btn-danger", Some(&format!("Remove the access point on {dev} and all its networks?"))))
+                    }
+                } @else {
+                    div.panel-body {
+                        a.btn.btn-primary href=(format!("{BASE}/{dev}/radio")) { "Set up an access point" }
+                    }
+                }
+            }))
+        }
+        p.help {
+            "Changing a radio or network restarts the access points when applied: WiFi clients reconnect within a few seconds. "
+            "Traffic between the networks and the LAN follows the firewall rules of their interfaces; a network on a bridge is part of that bridge's LAN."
+        }
+    };
+    html(page(&ctx, &["Interfaces", "Wireless"], body))
+}
+
+pub async fn save_country(State(st): State<S>, Extension(s): Extension<Sess>, Form(f): Form<F>) -> Response {
+    let country = fget(&f, "country").trim().to_uppercase();
+    let r = st
+        .mutate(|c| {
+            if !country.is_empty() && !(country.len() == 2 && country.chars().all(|x| x.is_ascii_uppercase())) {
+                return Err(vec!["The country must be a two-letter code, e.g. US or DE.".into()]);
+            }
+            c.wifi.country = country.clone();
+            Ok(())
+        })
+        .await;
+    match r {
+        Ok(()) => back(&st, &s, BASE, "success", "WiFi settings saved. Apply the change to use them."),
+        Err(e) => back(&st, &s, BASE, "danger", e.join("\n")),
+    }
+}
+
+fn channel_opts() -> Vec<(String, String)> {
+    let mut v = vec![("0".to_string(), "Automatic (if the card supports it)".to_string())];
+    v.extend(WIFI_CHANNELS_2G.iter().map(|c| (c.to_string(), format!("{c} (2.4 GHz)"))));
+    v.extend(WIFI_CHANNELS_5G.iter().map(|c| (c.to_string(), format!("{c} (5 GHz{})", if (52..=144).contains(c) { ", radar detection" } else { "" }))));
+    v
+}
+
+fn net_fields(s: &Ssid, first: bool) -> Markup {
+    html! {
+        @if !first {
+            (check_field("Disabled", "disabled", !s.enabled, "Disable this network", ""))
+        }
+        (text_field("Network name (SSID)", "ssid", &s.ssid, "Up to 32 bytes."))
+        (select_field("Security", "security", &s.security, WIFI_SECURITY, "WPA2 and WPA3 lets older devices connect with WPA2 and newer ones use WPA3."))
+        div.form-row {
+            label for="passphrase" { "Password" }
+            div.field {
+                input #passphrase type="password" name="passphrase" autocomplete="new-password" placeholder=(if s.passphrase.is_empty() { "" } else { "(unchanged)" });
+                (help("8 to 63 characters. Blank keeps the current password."))
+            }
+        }
+        (check_field("Hidden", "hidden", s.hidden, "Do not broadcast the network name", "Hiding the name does not make a network more secure, and some devices connect less reliably."))
+        (check_field("Client isolation", "isolate", s.isolate, "Clients of this network cannot reach each other", "For guest networks."))
+    }
+}
+
+fn radio_form(dev: &str, r: &Radio, first: Option<&Ssid>, errs: &[String]) -> Markup {
+    let ch = channel_opts();
+    html! {
+        (errors(errs))
+        form method="post" {
+            (panel(&format!("Radio {dev}"), html! {
+                (check_field("Enable", "enabled", r.enabled, "Serve the networks of this card", ""))
+                (select_field("Band", "band", &r.band, &[("2g", "2.4 GHz: longer range, slower"), ("5g", "5 GHz: faster, shorter range")], ""))
+                (select_field("Channel", "channel", &r.channel.to_string(), &as_opts(&ch), "The channel must belong to the band. 5 GHz channels 52 to 144 wait a minute for radar before starting."))
+                (select_field("Channel width", "width", &r.width.to_string(), &[("20", "20 MHz"), ("40", "40 MHz"), ("80", "80 MHz (5 GHz)")], "Wider is faster where few other networks are around. 20 MHz is the usual choice on 2.4 GHz."))
+                (check_field("WiFi 6", "wifi6", r.wifi6, "Enable 802.11ax (cards with WiFi 6 only)", ""))
+                (text_field("Description", "description", &r.description, ""))
+            }))
+            @if let Some(s) = first {
+                (panel("First Network", net_fields(s, true)))
+            }
+            (save_bar(BASE))
+        }
+    }
+}
+
+pub async fn radio_edit(State(st): State<S>, Extension(s): Extension<Sess>, Path(dev): Path<String>) -> Response {
+    let ctx = st.ctx(&s).await;
+    let c = st.config().await;
+    if !is_device_name(&dev) {
+        return not_found();
+    }
+    let body = match c.wifi.radios.iter().find(|r| r.device == dev) {
+        Some(r) => radio_form(&dev, r, None, &[]),
+        None => {
+            let r = Radio { device: dev.clone(), enabled: true, band: "2g".into(), channel: 6, width: 20, ..Default::default() };
+            let first = Ssid { enabled: true, device: dev.clone(), security: "wpa2-wpa3".into(), ..Default::default() };
+            radio_form(&dev, &r, Some(&first), &[])
+        }
+    };
+    html(page(&ctx, &["Interfaces", "Wireless", &dev], body))
+}
+
+fn ssid_from_form(f: &F, old: &Ssid, first: bool) -> Ssid {
+    let pass = fget(f, "passphrase");
+    Ssid {
+        enabled: first || !fon(f, "disabled"),
+        device: old.device.clone(),
+        ssid: fget(f, "ssid").trim().to_string(),
+        security: fget(f, "security"),
+        passphrase: if pass.is_empty() { old.passphrase.clone() } else { pass },
+        hidden: fon(f, "hidden"),
+        isolate: fon(f, "isolate"),
+    }
+}
+
+pub async fn radio_save(State(st): State<S>, Extension(s): Extension<Sess>, Path(dev): Path<String>, Form(f): Form<F>) -> Response {
+    if !is_device_name(&dev) {
+        return not_found();
+    }
+    let mut new_first = None;
+    let res = st
+        .mutate(|c| {
+            let existing = c.wifi.radios.iter().position(|r| r.device == dev);
+            let mut r = existing.map(|i| c.wifi.radios[i].clone()).unwrap_or_else(|| Radio { device: dev.clone(), ..Default::default() });
+            r.enabled = fon(&f, "enabled");
+            r.band = fget(&f, "band");
+            r.channel = fnum(&f, "channel").unwrap_or(0) as u16;
+            r.width = fnum(&f, "width").unwrap_or(20) as u16;
+            r.wifi6 = fon(&f, "wifi6");
+            r.description = fget(&f, "description").trim().to_string();
+            if existing.is_none() {
+                let s = ssid_from_form(&f, &Ssid { device: dev.clone(), ..Default::default() }, true);
+                new_first = Some(s.clone());
+                r.networks = vec![s];
+            }
+            let mut e: Vec<String> = validate_radio(&r).into_iter().map(|m| format!("{}{}", m[..1].to_uppercase(), &m[1..])).collect();
+            if r.enabled && c.wifi.country.is_empty() {
+                e.push("Set the country (Interfaces > Wireless, Settings) first.".into());
+            }
+            if !e.is_empty() {
+                return Err(e);
+            }
+            match existing {
+                Some(i) => c.wifi.radios[i] = r,
+                None => c.wifi.radios.push(r),
+            }
+            Ok(())
+        })
+        .await;
+    match res {
+        Ok(()) if new_first.is_some() => back(&st, &s, BASE, "success", format!("Access point set up on {dev}. Assign {dev} to an interface (Interfaces > Assignments) or add it to a bridge, then apply.")),
+        Ok(()) => back(&st, &s, BASE, "success", "Radio saved. Apply the change to use it."),
+        Err(e) => {
+            let ctx = st.ctx(&s).await;
+            let c = st.config().await;
+            let r = c.wifi.radios.iter().find(|r| r.device == dev).cloned();
+            let mut shown = r.clone().unwrap_or_else(|| Radio { device: dev.clone(), ..Default::default() });
+            shown.enabled = fon(&f, "enabled");
+            shown.band = fget(&f, "band");
+            shown.channel = fnum(&f, "channel").unwrap_or(0) as u16;
+            shown.width = fnum(&f, "width").unwrap_or(20) as u16;
+            shown.wifi6 = fon(&f, "wifi6");
+            shown.description = fget(&f, "description");
+            let first = r.is_none().then(|| ssid_from_form(&f, &Ssid { device: dev.clone(), ..Default::default() }, true));
+            html(page(&ctx, &["Interfaces", "Wireless", &dev], radio_form(&dev, &shown, first.as_ref(), &e)))
+        }
+    }
+}
+
+pub async fn radio_delete(State(st): State<S>, Extension(s): Extension<Sess>, Path(dev): Path<String>) -> Response {
+    let res = st
+        .mutate(|c| {
+            let i = c.wifi.radios.iter().position(|r| r.device == dev).ok_or(vec!["There is no access point on that card.".to_string()])?;
+            for net in &c.wifi.radios[i].networks {
+                if let Some(u) = in_use(c, &net.device) {
+                    return Err(vec![format!("{} is used by {u}. Give it another network port first.", net.device)]);
+                }
+            }
+            c.wifi.radios.remove(i);
+            Ok(())
+        })
+        .await;
+    match res {
+        Ok(()) => back(&st, &s, BASE, "success", "Access point removed. Apply the change to stop it."),
+        Err(e) => back(&st, &s, BASE, "danger", e.join("\n")),
+    }
+}
+
+fn net_form(dev: &str, net: &Ssid, first: bool, errs: &[String]) -> Markup {
+    html! {
+        (errors(errs))
+        form method="post" {
+            (panel(&format!("Network on {dev}"), html! {
+                div.form-row { span.label { "Device" } div.field { span.mono { (net.device) } div.help { "Assign this device to an interface, or add it to a bridge." } } }
+                (net_fields(net, first))
+            }))
+            (save_bar(BASE))
+        }
+    }
+}
+
+/// The next free device for an extra network: wlan0_1, wlan0_2, ...
+fn next_device(c: &Config, radio: &str) -> String {
+    (1..)
+        .map(|n| {
+            let suffix = format!("_{n}");
+            let base: String = radio.chars().take(15 - suffix.len()).collect();
+            format!("{base}{suffix}")
+        })
+        .find(|d| c.wifi.ssid_of(d).is_none() && !c.interfaces.iter().any(|i| i.device == *d))
+        .unwrap_or_default()
+}
+
+pub async fn net_edit(State(st): State<S>, Extension(s): Extension<Sess>, Path((dev, idx)): Path<(String, String)>) -> Response {
+    let ctx = st.ctx(&s).await;
+    let c = st.config().await;
+    let Some(r) = c.wifi.radios.iter().find(|r| r.device == dev) else { return not_found() };
+    let (net, first) = match parse_idx(&idx) {
+        Some(Idx::New) => (Ssid { enabled: true, device: next_device(&c, &dev), security: "wpa2-wpa3".into(), ..Default::default() }, false),
+        Some(Idx::At(i)) => match r.networks.get(i) {
+            Some(n) => (n.clone(), i == 0),
+            None => return not_found(),
+        },
+        None => return not_found(),
+    };
+    html(page(&ctx, &["Interfaces", "Wireless", &dev, if idx == "new" { "Add network" } else { "Edit network" }], net_form(&dev, &net, first, &[])))
+}
+
+pub async fn net_save(State(st): State<S>, Extension(s): Extension<Sess>, Path((dev, idx)): Path<(String, String)>, Form(f): Form<F>) -> Response {
+    let Some(idx) = parse_idx(&idx) else { return not_found() };
+    let mut shown = None;
+    let res = st
+        .mutate(|c| {
+            let next = next_device(c, &dev);
+            let ri = c.wifi.radios.iter().position(|r| r.device == dev).ok_or(vec!["There is no access point on that card.".to_string()])?;
+            let (old, first) = match idx {
+                Idx::New => (Ssid { device: next, ..Default::default() }, false),
+                Idx::At(i) => (c.wifi.radios[ri].networks.get(i).cloned().ok_or(vec!["The network does not exist.".to_string()])?, i == 0),
+            };
+            let net = ssid_from_form(&f, &old, first);
+            shown = Some((net.clone(), first));
+            let e = validate_ssid(&net);
+            if !e.is_empty() {
+                return Err(e);
+            }
+            match idx {
+                Idx::New => c.wifi.radios[ri].networks.push(net),
+                Idx::At(i) => c.wifi.radios[ri].networks[i] = net,
+            }
+            Ok(())
+        })
+        .await;
+    match res {
+        Ok(()) if matches!(idx, Idx::New) => {
+            let d = shown.map(|x| x.0.device).unwrap_or_default();
+            back(&st, &s, BASE, "success", format!("Network added on device {d}. Assign {d} to an interface (Interfaces > Assignments) or add it to a bridge, then apply."))
+        }
+        Ok(()) => back(&st, &s, BASE, "success", "Network saved. Apply the change to use it."),
+        Err(e) => {
+            let ctx = st.ctx(&s).await;
+            let (net, first) = shown.unwrap_or_default();
+            html(page(&ctx, &["Interfaces", "Wireless", &dev, "Edit network"], net_form(&dev, &net, first, &e)))
+        }
+    }
+}
+
+pub async fn net_op(State(st): State<S>, Extension(s): Extension<Sess>, Path((dev, idx, op)): Path<(String, usize, String)>) -> Response {
+    let res = st
+        .mutate(|c| {
+            let ri = c.wifi.radios.iter().position(|r| r.device == dev).ok_or(vec!["There is no access point on that card.".to_string()])?;
+            if idx == 0 || idx >= c.wifi.radios[ri].networks.len() {
+                return Err(vec!["The first network belongs to the radio: change or remove the radio instead.".into()]);
+            }
+            match op.as_str() {
+                "toggle" => {
+                    let n = &mut c.wifi.radios[ri].networks[idx];
+                    n.enabled = !n.enabled;
+                }
+                "delete" => {
+                    let d = c.wifi.radios[ri].networks[idx].device.clone();
+                    if let Some(u) = in_use(c, &d) {
+                        return Err(vec![format!("{d} is used by {u}. Give it another network port first.")]);
+                    }
+                    c.wifi.radios[ri].networks.remove(idx);
+                }
+                _ => return Err(vec!["Unknown action.".into()]),
+            }
+            Ok(())
+        })
+        .await;
+    match res {
+        Ok(()) => Redirect::to(BASE).into_response(),
+        Err(e) => back(&st, &s, BASE, "danger", e.join("\n")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phy_info() {
+        let t = "Wiphy phy0\n\tBand 1:\n\t\tCapabilities: 0x1ff\n\tBand 2:\n\t\tHE Iftypes: managed\n\tSupported interface modes:\n\t\t * IBSS\n\t\t * managed\n\t\t * AP\n\t\t * monitor\n\tBand 4:\n";
+        assert_eq!(parse_phy_info(t), (vec!["2.4 GHz", "5 GHz", "6 GHz"], true, true));
+        assert_eq!(parse_phy_info("\tSupported interface modes:\n\t\t * managed\n\tBand 1:\n"), (vec!["2.4 GHz"], false, false));
+    }
+
+    #[test]
+    fn extra_devices() {
+        let mut c = Config::default();
+        assert_eq!(next_device(&c, "wlan0"), "wlan0_1");
+        c.wifi.radios.push(Radio { device: "wlan0".into(), networks: vec![Ssid { device: "wlan0".into(), ..Default::default() }, Ssid { device: "wlan0_1".into(), ..Default::default() }], ..Default::default() });
+        assert_eq!(next_device(&c, "wlan0"), "wlan0_2");
+        assert_eq!(next_device(&c, "wlp0s20f3abcdef"), "wlp0s20f3abcd_1");
+    }
+}

@@ -14,6 +14,12 @@ if [ "$1" = configure ]; then
         chmod 0600 /etc/vsfw/config.toml
     fi
     chmod 0440 /etc/sudoers.d/vsfw
+    # Images before 2026.12.16 left the WiFi drivers out of every kernel package (a dpkg
+    # path-exclude from the image build). Kernel updates bring them from now on.
+    f=/etc/dpkg/dpkg.cfg.d/99mmdebstrap
+    if [ -f "$f" ] && grep -q 'kernel/net/mac80211' "$f"; then
+        sed -i -e '\#kernel/drivers/net/wireless/#d' -e '\#kernel/net/wireless/#d' -e '\#kernel/net/mac80211/#d' "$f"
+    fi
     systemctl enable vsfw.service >/dev/null 2>&1 || true
     # Not in a chroot or image build, where systemd is not running.
     if [ -d /run/systemd/system ]; then

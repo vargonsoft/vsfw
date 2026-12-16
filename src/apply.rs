@@ -43,6 +43,7 @@ pub const UNITS: &[(&str, &str)] = &[
     ("vsfw-sqm", crate::VSFW_BIN),
     ("vsfw-miniupnpd", "/usr/sbin/miniupnpd"),
     ("vsfw-tailscale", "/usr/sbin/tailscaled"),
+    ("vsfw-hostapd", "/usr/sbin/hostapd"),
 ];
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -346,6 +347,10 @@ fn names_in(path: &str, text: &str, nets: &mut BTreeSet<String>, netdevs: &mut B
     }
 }
 
+fn link_exists(dev: &str) -> bool {
+    Path::new("/sys/class/net").join(dev).exists()
+}
+
 /// Bridge ports a .network file makes: its `[Match] Name=` devices when it sets `Bridge=`.
 fn bridge_ports_in(text: &str) -> Vec<String> {
     let (mut names, mut bridged, mut section) = (vec![], false, "");
@@ -517,11 +522,17 @@ fn activate(log: &mut Log, networkd_devs: &[String], reconfigure: &[String]) {
     if !networkd_devs.is_empty() {
         log.run("systemctl", &["enable", "--now", "systemd-networkd"]);
         log.run("networkctl", &["reload"]);
+        // Devices that do not exist yet (a WiFi network's, which hostapd creates; a bridge
+        // networkd is still creating) are configured by networkd when they appear.
+        let (now, later): (Vec<&String>, Vec<&String>) = reconfigure.iter().partition(|d| link_exists(d));
+        if !later.is_empty() {
+            log.info(format!("Network: {} not present yet; configured when it appears.", later.iter().map(|d| d.as_str()).collect::<Vec<_>>().join(", ")));
+        }
         if reconfigure.is_empty() {
             log.info("Network: no device's settings changed; none reconfigured.");
-        } else {
+        } else if !now.is_empty() {
             let mut args = vec!["reconfigure"];
-            args.extend(reconfigure.iter().map(String::as_str));
+            args.extend(now.iter().map(|d| d.as_str()));
             log.run("networkctl", &args);
         }
     }
@@ -589,7 +600,7 @@ fn units(log: &mut Log) {
     }
     // Replaced by vsfw-ddns in vsfw 0.1 (its unit file is removed as a no longer generated file).
     log.quiet("systemctl", &["disable", "--now", "vsfw-ddclient.service"]);
-    for unit in ["dnsmasq.service", "ddclient.service", "miniupnpd.service"] {
+    for unit in ["dnsmasq.service", "ddclient.service", "miniupnpd.service", "hostapd.service"] {
         if exists(&format!("/usr/lib/systemd/system/{unit}")) || exists(&format!("/lib/systemd/system/{unit}")) || exists(&format!("/etc/init.d/{}", unit.trim_end_matches(".service"))) {
             log.quiet("systemctl", &["disable", "--now", unit]);
         }
@@ -1006,14 +1017,14 @@ pub fn rollback(dir: &Path) -> Result<()> {
     if p.networkd_was_enabled {
         log.run("networkctl", &["reload"]);
     }
-    for d in p.networkd_devs.iter().filter(|d| !now_devs.contains(d)) {
+    for d in p.networkd_devs.iter().filter(|d| !now_devs.contains(d) && link_exists(d)) {
         log.run("ip", &["addr", "flush", "dev", d]);
     }
     if !p.networkd_was_enabled {
         log.run("systemctl", &["disable", "--now", "systemd-networkd", "systemd-networkd.socket"]);
     } else {
         // The devices the change reconfigured get their old settings back; the others kept theirs.
-        let back: Vec<&String> = now_devs.iter().filter(|d| p.reconfigured.as_ref().is_none_or(|r| r.contains(d))).collect();
+        let back: Vec<&String> = now_devs.iter().filter(|d| p.reconfigured.as_ref().is_none_or(|r| r.contains(d)) && link_exists(d)).collect();
         if !back.is_empty() {
             let mut args = vec!["reconfigure"];
             args.extend(back.iter().map(|d| d.as_str()));

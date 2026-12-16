@@ -22,11 +22,11 @@ rm -rf "$TREE" "$IMG.raw" "$IMG.qcow2"
 mkdir -p "$OUT"
 
 # Parts of packages a firewall does not need: documentation, translations, and
-# kernel drivers for graphics, sound, radio, cameras and exotic file systems.
+# kernel drivers for graphics, sound, Bluetooth, cameras and exotic file systems.
+# (WiFi drivers stay: Interfaces > Wireless.)
 EXCLUDE="/usr/share/doc/* /usr/lib/udev/hwdb.d/* /usr/lib/x86_64-linux-gnu/gconv/*.so /usr/share/man/* /usr/share/info/* /usr/share/locale/* /usr/share/lintian/*
  /usr/share/bash-completion/* /usr/share/zsh/* /usr/share/fish/* /usr/share/bug/* /usr/share/common-licenses/*
  /usr/lib/modules/*/kernel/sound/* /usr/lib/modules/*/kernel/drivers/gpu/* /usr/lib/modules/*/kernel/drivers/media/*
- /usr/lib/modules/*/kernel/drivers/net/wireless/* /usr/lib/modules/*/kernel/net/wireless/* /usr/lib/modules/*/kernel/net/mac80211/*
  /usr/lib/modules/*/kernel/drivers/bluetooth/* /usr/lib/modules/*/kernel/net/bluetooth/* /usr/lib/modules/*/kernel/drivers/staging/*
  /usr/lib/modules/*/kernel/drivers/infiniband/* /usr/lib/modules/*/kernel/drivers/isdn/* /usr/lib/modules/*/kernel/drivers/iio/*
  /usr/lib/modules/*/kernel/drivers/input/joystick/* /usr/lib/modules/*/kernel/drivers/input/touchscreen/*
