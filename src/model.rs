@@ -393,7 +393,7 @@ pub struct Radio {
     pub band: String,
     /// 0: chosen automatically (needs driver support).
     pub channel: u16,
-    /// Channel width in MHz: 20, 40 or 80 (5 GHz).
+    /// Channel width in MHz: 20, 40, 80 or 160 (5 GHz).
     pub width: u16,
     /// WiFi 6 (802.11ax) on cards that have it.
     pub wifi6: bool,
@@ -522,6 +522,8 @@ pub fn validate_radio(r: &Radio) -> Vec<String> {
         (_, 20) | ("2g", 40) | ("5g", 40) => {}
         ("5g", 80) if r.channel != 165 => {}
         ("5g", 80) => e.push("channel 165 allows 20 MHz only.".into()),
+        ("5g", 160) if matches!(r.channel, 36..=64 | 100..=128) => {}
+        ("5g", 160) => e.push("160 MHz needs a channel from 36 to 64 or from 100 to 128 (not automatic).".into()),
         _ => e.push(format!("a width of {} MHz is not possible on this band.", r.width)),
     }
     if r.networks.is_empty() {

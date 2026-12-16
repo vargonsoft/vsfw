@@ -33,6 +33,21 @@ fn center80(ch: u16) -> u16 {
     }
 }
 
+/// 160 MHz: the centre channel of the block of eight (36 to 64, 100 to 128).
+fn center160(ch: u16) -> u16 {
+    if ch <= 64 { 50 } else { 114 }
+}
+
+/// hostapd's operating width (1: 80 MHz, 2: 160 MHz) and centre channel, beyond 40 MHz.
+fn wide(r: &Radio) -> Option<(u8, u16)> {
+    match r.width {
+        _ if r.channel == 0 || r.band != "5g" => None,
+        80 => Some((1, center80(r.channel))),
+        160 => Some((2, center160(r.channel))),
+        _ => None,
+    }
+}
+
 pub fn hostapd(c: &Config, r: &Radio) -> String {
     let mut o = String::new();
     macro_rules! l { ($($t:tt)*) => {{ let _ = writeln!(o, $($t)*); }} }
@@ -58,16 +73,20 @@ pub fn hostapd(c: &Config, r: &Radio) -> String {
     }
     if g5 {
         l!("ieee80211ac=1");
-        if r.width == 80 && r.channel != 0 {
-            l!("vht_oper_chwidth=1");
-            l!("vht_oper_centr_freq_seg0_idx={}", center80(r.channel));
+        if r.width == 160 {
+            // hostapd refuses this where the card cannot do 160 MHz.
+            l!("vht_capab=[VHT160]");
+        }
+        if let Some((w, centre)) = wide(r) {
+            l!("vht_oper_chwidth={w}");
+            l!("vht_oper_centr_freq_seg0_idx={centre}");
         }
     }
     if r.wifi6 {
         l!("ieee80211ax=1");
-        if r.width == 80 && r.channel != 0 {
-            l!("he_oper_chwidth=1");
-            l!("he_oper_centr_freq_seg0_idx={}", center80(r.channel));
+        if let Some((w, centre)) = wide(r) {
+            l!("he_oper_chwidth={w}");
+            l!("he_oper_centr_freq_seg0_idx={centre}");
         }
     }
     for (n, s) in r.networks.iter().enumerate().filter(|(_, s)| s.enabled) {
@@ -259,6 +278,20 @@ mod tests {
         assert!(!s.contains("wlan0_2") && !s.contains("ssid=Off"));
         assert!(unit(&c).contains("ExecStart=/usr/sbin/hostapd /etc/vsfw/generated/hostapd-wlan0.conf\n"));
         assert_eq!((ht40("5g", 48), ht40("2g", 11), center80(157)), ("[HT40-]", "[HT40-]", 155));
+        let mut c = c;
+        c.wifi.radios[0].width = 160;
+        c.wifi.radios[0].channel = 100;
+        c.wifi.radios[0].wifi6 = true;
+        assert!(validate_wifi(&c).is_empty(), "{:?}", validate_wifi(&c));
+        let s = hostapd(&c, &c.wifi.radios[0]);
+        assert!(s.contains("vht_capab=[VHT160]\nvht_oper_chwidth=2\nvht_oper_centr_freq_seg0_idx=114\n") && s.contains("he_oper_chwidth=2\nhe_oper_centr_freq_seg0_idx=114\n"), "{s}");
+        for (ch, ok) in [(0, false), (36, true), (64, true), (132, false), (149, false)] {
+            c.wifi.radios[0].channel = ch;
+            assert_eq!(validate_wifi(&c).is_empty(), ok, "channel {ch}: {:?}", validate_wifi(&c));
+        }
+        c.wifi.radios[0].band = "2g".into();
+        c.wifi.radios[0].channel = 6;
+        assert!(!validate_wifi(&c).is_empty());
     }
 
     #[test]

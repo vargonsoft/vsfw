@@ -18,13 +18,27 @@ pub struct Card {
     pub bands: Vec<&'static str>,
     pub ap: bool,
     pub wifi6: bool,
+    /// Detects radar as an access point: needed for 5 GHz channels 52 to 144 and 160 MHz.
+    pub radar: bool,
     pub driver: String,
 }
 
-/// `iw phy X info`: bands, access point mode, WiFi 6.
-pub fn parse_phy_info(text: &str) -> (Vec<&'static str>, bool, bool) {
+impl Card {
+    /// Why the card cannot serve this radio, if it cannot.
+    pub fn refuses(&self, r: &Radio) -> Option<String> {
+        let dfs = r.band == "5g" && (matches!(r.channel, 52..=144) || r.width == 160);
+        (r.enabled && !r.is_client() && self.ap && !self.radar && dfs).then(|| {
+            format!("{} cannot detect radar, which 5 GHz channels 52 to 144 and 160 MHz require. Choose channel 36 to 48 or 149 to 165, with at most 80 MHz.", self.device)
+        })
+    }
+}
+
+/// `iw phy X info`: bands, access point mode, WiFi 6, radar detection (listed in the
+/// interface combinations of cards that have it).
+pub fn parse_phy_info(text: &str) -> (Vec<&'static str>, bool, bool, bool) {
     let mut bands = vec![];
     let (mut in_modes, mut ap, mut he) = (false, false, false);
+    let radar = text.contains("radar detect widths");
     for line in text.lines() {
         let t = line.trim();
         match t {
@@ -50,7 +64,7 @@ pub fn parse_phy_info(text: &str) -> (Vec<&'static str>, bool, bool) {
             }
         }
     }
-    (bands, ap, he)
+    (bands, ap, he, radar)
 }
 
 /// The WiFi cards: devices with a `wireless` directory that are not a network's extra device.
@@ -62,14 +76,24 @@ pub fn cards(c: &Config) -> Vec<Card> {
         if !e.path().join("wireless").exists() || extra(&dev) {
             continue;
         }
-        let phy = std::fs::read_to_string(e.path().join("phy80211/name")).unwrap_or_default().trim().to_string();
-        let driver = std::fs::read_link(e.path().join("device/driver")).ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string())).unwrap_or_default();
-        let info = std::process::Command::new("iw").args(["phy", &phy, "info"]).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
-        let (bands, ap, wifi6) = parse_phy_info(&info);
-        v.push(Card { device: dev, phy, bands, ap, wifi6, driver });
+        v.push(card(&dev, &e.path()));
     }
     v.sort_by(|a, b| a.device.cmp(&b.device));
     v
+}
+
+fn card(dev: &str, path: &std::path::Path) -> Card {
+    let phy = std::fs::read_to_string(path.join("phy80211/name")).unwrap_or_default().trim().to_string();
+    let driver = std::fs::read_link(path.join("device/driver")).ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string())).unwrap_or_default();
+    let info = std::process::Command::new("iw").args(["phy", &phy, "info"]).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+    let (bands, ap, wifi6, radar) = parse_phy_info(&info);
+    Card { device: dev.to_string(), phy, bands, ap, wifi6, radar, driver }
+}
+
+/// The card behind a device, when the system has it and iw describes it.
+fn card_of(dev: &str) -> Option<Card> {
+    let p = std::path::Path::new("/sys/class/net").join(dev);
+    p.join("wireless").exists().then(|| card(dev, &p)).filter(|k| !k.bands.is_empty())
 }
 
 /// A client card's connection, from `iw dev X link` (needs no root).
@@ -237,8 +261,15 @@ pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
         @if !supplicant && c.wifi.radios.iter().any(|r| r.is_client()) {
             div.alert.alert-warning { "The WiFi client software is not installed. " a href="/system/packages" { "System > Packages: WiFi client" } }
         }
-        @if c.wifi.radios.iter().any(|r| r.enabled && !r.is_client()) {
-            p.muted { "Access point service: " strong { (if state.is_empty() { "unknown" } else { &state }) } }
+        @if c.wifi.radios.iter().any(|r| r.enabled && !r.is_client()) && hostapd {
+            @if state == "active" || ctx.dirty {
+                p.muted { "Access point service: " strong { (if state.is_empty() { "unknown" } else { &state }) } }
+            } @else {
+                div.alert.alert-danger { "The access point service is not running (" (state) "): the access points are off. Its messages: " a href="/status/logs/wifi" { "Status > System Logs > WiFi" } "." }
+            }
+        }
+        @for (k, r) in found.iter().filter_map(|k| c.wifi.radios.iter().find(|r| r.device == k.device).map(|r| (k, r))) {
+            @if let Some(m) = k.refuses(r) { div.alert.alert-danger { (m) } }
         }
         form method="post" {
             (panel("Settings", html! {
@@ -260,6 +291,7 @@ pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
                             (if k.driver.is_empty() { "driver unknown" } else { &k.driver }) ", "
                             (if k.bands.is_empty() { "bands unknown (iw is not installed?)".to_string() } else { k.bands.join(" and ") })
                             @if k.wifi6 { ", WiFi 6" }
+                            @if k.ap && !k.radar && k.bands.contains(&"5 GHz") { ", no radar detection (5 GHz channels 36 to 48 and 149 to 165, at most 80 MHz)" }
                             @if !k.ap && !k.bands.is_empty() { ". " span.text-danger { "This card cannot be an access point." } }
                         }
                         None => span.text-warn { "Not on this system" },
@@ -426,7 +458,7 @@ fn radio_form(dev: &str, r: &Radio, first: Option<&Ssid>, errs: &[String]) -> Ma
                 (check_field("Enable", "enabled", r.enabled, "Serve the networks of this card", ""))
                 (select_field("Band", "band", &r.band, &[("2g", "2.4 GHz: longer range, slower"), ("5g", "5 GHz: faster, shorter range")], ""))
                 (select_field("Channel", "channel", &r.channel.to_string(), &as_opts(&ch), "The channel must belong to the band. 5 GHz channels 52 to 144 wait a minute for radar before starting."))
-                (select_field("Channel width", "width", &r.width.to_string(), &[("20", "20 MHz"), ("40", "40 MHz"), ("80", "80 MHz (5 GHz)")], "Wider is faster where few other networks are around. 20 MHz is the usual choice on 2.4 GHz."))
+                (select_field("Channel width", "width", &r.width.to_string(), &[("20", "20 MHz"), ("40", "40 MHz"), ("80", "80 MHz (5 GHz)"), ("160", "160 MHz (5 GHz, channels 36 to 64 or 100 to 128)")], "Wider is faster where few other networks are around. 20 MHz is the usual choice on 2.4 GHz. 160 MHz always includes radar channels (52 to 64, or 100 to 128): the access point listens for radar for a minute before it starts (ten minutes on channels 120 to 128 in some countries), and changes channel when it detects radar. Not every card supports 160 MHz."))
                 (check_field("WiFi 6", "wifi6", r.wifi6, "Enable 802.11ax (cards with WiFi 6 only)", ""))
                 (text_field("Description", "description", &r.description, ""))
             }))
@@ -474,6 +506,8 @@ pub async fn radio_save(State(st): State<S>, Extension(s): Extension<Sess>, Path
         return not_found();
     }
     let mut new_first = None;
+    let d = dev.clone();
+    let hw = tokio::task::spawn_blocking(move || card_of(&d)).await.unwrap_or_default();
     let res = st
         .mutate(|c| {
             let existing = c.wifi.radios.iter().position(|r| r.device == dev);
@@ -493,6 +527,7 @@ pub async fn radio_save(State(st): State<S>, Extension(s): Extension<Sess>, Path
                 r.networks = vec![s];
             }
             let mut e: Vec<String> = validate_radio(&r).into_iter().map(|m| format!("{}{}", m[..1].to_uppercase(), &m[1..])).collect();
+            e.extend(hw.as_ref().and_then(|k| k.refuses(&r)));
             if r.enabled && c.wifi.country.is_empty() {
                 e.push("Choose the country (Interfaces > Wireless, Settings) first.".into());
             }
@@ -757,8 +792,16 @@ mod tests {
     #[test]
     fn phy_info() {
         let t = "Wiphy phy0\n\tBand 1:\n\t\tCapabilities: 0x1ff\n\tBand 2:\n\t\tHE Iftypes: managed\n\tSupported interface modes:\n\t\t * IBSS\n\t\t * managed\n\t\t * AP\n\t\t * monitor\n\tBand 4:\n";
-        assert_eq!(parse_phy_info(t), (vec!["2.4 GHz", "5 GHz", "6 GHz"], true, true));
-        assert_eq!(parse_phy_info("\tSupported interface modes:\n\t\t * managed\n\tBand 1:\n"), (vec!["2.4 GHz"], false, false));
+        assert_eq!(parse_phy_info(t), (vec!["2.4 GHz", "5 GHz", "6 GHz"], true, true, false));
+        assert_eq!(parse_phy_info("\tSupported interface modes:\n\t\t * managed\n\tBand 1:\n"), (vec!["2.4 GHz"], false, false, false));
+        let with = "\tvalid interface combinations:\n\t\t * #{ AP, mesh point } <= 8,\n\t\t   total <= 8, #channels <= 1, radar detect widths: { 20 MHz (no HT), 20 MHz, 40 MHz, 80 MHz }\n";
+        assert!(parse_phy_info(with).3);
+        // A MediaTek MT7925 (mt7925e): an access point without radar detection.
+        let k = Card { device: "wlp1s0".into(), bands: vec!["2.4 GHz", "5 GHz"], ap: true, ..Default::default() };
+        let r = |ch: u16, w: u16| Radio { device: "wlp1s0".into(), enabled: true, band: "5g".into(), channel: ch, width: w, ..Default::default() };
+        assert!(k.refuses(&r(36, 80)).is_none() && k.refuses(&r(149, 80)).is_none());
+        assert!(k.refuses(&r(52, 20)).is_some() && k.refuses(&r(36, 160)).is_some() && k.refuses(&r(100, 80)).is_some());
+        assert!(Card { radar: true, ..k }.refuses(&r(36, 160)).is_none());
     }
 
     #[test]
