@@ -20,6 +20,20 @@ if [ "$1" = configure ]; then
     if [ -f "$f" ] && grep -q 'kernel/net/mac80211' "$f"; then
         sed -i -e '\#kernel/drivers/net/wireless/#d' -e '\#kernel/net/wireless/#d' -e '\#kernel/net/mac80211/#d' "$f"
     fi
+    # Images before 2026.12.16.144 showed kernel errors on the console menu's screen
+    # (harmless ones, such as PCI hotplug slots a virtual machine does not offer):
+    # loglevel=3 keeps only critical messages there; all are still in the journal. For
+    # the next start, in vsfw's own boot settings only.
+    if [ -f /etc/kernel/cmdline ] && grep -q ' quiet console=tty0 console=ttyS0,115200' /etc/kernel/cmdline; then
+        sed -i 's/ quiet console=tty0 / quiet loglevel=3 console=tty0 /' /etc/kernel/cmdline
+        for e in /boot/efi/loader/entries/*.conf; do
+            [ -f "$e" ] && sed -i '/^options .* quiet console=tty0 console=ttyS0,115200/s/ quiet console=tty0 / quiet loglevel=3 console=tty0 /' "$e" || true
+        done
+    fi
+    if [ -f /etc/default/grub ] && grep -q '^GRUB_DISTRIBUTOR=vsfw' /etc/default/grub && grep -q '^GRUB_CMDLINE_LINUX_DEFAULT="quiet"$' /etc/default/grub; then
+        sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT="quiet"$/GRUB_CMDLINE_LINUX_DEFAULT="quiet loglevel=3"/' /etc/default/grub
+        update-grub >/dev/null 2>&1 || true
+    fi
     systemctl enable vsfw.service vsfw-swap.service >/dev/null 2>&1 || true
     # Not in a chroot or image build, where systemd is not running.
     if [ -d /run/systemd/system ]; then
