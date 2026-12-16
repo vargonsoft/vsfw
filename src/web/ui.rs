@@ -67,6 +67,21 @@ fn menu(ctx: &Ctx) -> Vec<(&'static str, Vec<(String, String)>)> {
     ]
 }
 
+/// The web interface's themes (static/style.css): id, name, and a note for the Account
+/// page's list.
+pub const THEMES: [(&str, &str, &str); 10] = [
+    ("auto", "Automatic", "light or dark, as the device is set"),
+    ("light", "Light", ""),
+    ("paper", "Paper", "warm light"),
+    ("sage", "Sage", "light green"),
+    ("rose", "Rose", "light red, red login screen"),
+    ("dark", "Dark", ""),
+    ("midnight", "Midnight", "dark blue"),
+    ("lagoon", "Lagoon", "dark teal"),
+    ("ember", "Ember", "dark crimson"),
+    ("contrast", "High contrast", ""),
+];
+
 pub fn page(ctx: &Ctx, crumbs: &[&str], body: Markup) -> Markup {
     let title = crumbs.join(" / ");
     html! {
@@ -106,8 +121,15 @@ pub fn page(ctx: &Ctx, crumbs: &[&str], body: Markup) -> Markup {
                     }
                     div.topbar-right {
                         span.host { (ctx.hostname) "." (ctx.domain) }
-                        // Light or dark (app.js shows it and gives it its symbol).
-                        button.theme-toggle type="button" hidden { "☾" }
+                        // The theme menu (app.js shows it and marks the current theme).
+                        div.theme-menu hidden {
+                            button.theme-toggle type="button" title="Theme" aria-label="Theme" aria-haspopup="menu" aria-expanded="false" { "◐" }
+                            ul.theme-list role="menu" {
+                                @for (id, name, _) in THEMES {
+                                    li { button type="button" role="menuitemradio" aria-checked="false" data-set-theme=(id) { (name) } }
+                                }
+                            }
+                        }
                         a.user-link href="/system/account" title="Account: password and two-factor login" { (ctx.user) }
                         form method="post" action="/logout" {
                             button.link-btn type="submit" title={ "Log out " (ctx.user) } { "Log out" }

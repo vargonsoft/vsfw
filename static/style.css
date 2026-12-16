@@ -597,9 +597,16 @@ table.counters { border-collapse: collapse; font-size: .85rem; }
 table.counters td { padding: 0 .9rem 0 0; border: 0; }
 details > summary { cursor: pointer; font-size: .85rem; color: var(--primary); margin-top: .35rem; }
 
-/* The theme button in the top bar (shown by app.js). */
+/* The theme menu in the top bar (shown by app.js). */
+.theme-menu { position: relative; }
 .theme-toggle { background: none; border: 0; color: var(--topbar-text); font-size: 1.05rem; padding: .2rem .4rem; cursor: pointer; border-radius: 6px; }
-.theme-toggle:hover { background: var(--topbar-hover); }
+.theme-toggle:hover, .theme-menu.open .theme-toggle { background: var(--topbar-hover); }
+.theme-list { display: none; position: absolute; right: 0; top: calc(100% + 6px); z-index: 60; min-width: 11rem; margin: 0; padding: .3rem 0; list-style: none; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 8px 24px rgba(0, 0, 0, .25); }
+.theme-menu.open .theme-list { display: block; }
+.theme-list button { display: block; width: 100%; text-align: left; background: none; border: 0; padding: .45rem 1rem .45rem 2rem; color: var(--text); font: inherit; cursor: pointer; position: relative; }
+.theme-list button:hover, .theme-list button:focus-visible { background: var(--row-hover); }
+.theme-list button[aria-checked="true"] { font-weight: 600; }
+.theme-list button[aria-checked="true"]::before { content: "✓"; position: absolute; left: .8rem; color: var(--primary); }
 
 /* Client Usage: a client's further addresses, opened on a click. */
 details.addr-more > summary { margin-top: 0; font-size: inherit; }

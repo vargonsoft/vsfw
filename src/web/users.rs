@@ -355,18 +355,11 @@ pub async fn account(State(st): State<S>, Extension(s): Extension<Sess>) -> Resp
                 label for="theme" { "Theme" }
                 div.field {
                     select #theme name="theme" {
-                        option value="auto" { "Automatic (light or dark, as the device is set)" }
-                        option value="light" { "Light" }
-                        option value="dark" { "Dark" }
-                        option value="midnight" { "Midnight (dark blue)" }
-                        option value="paper" { "Paper (warm light)" }
-                        option value="sage" { "Sage (light green)" }
-                        option value="rose" { "Rose (light red, red login screen)" }
-                        option value="lagoon" { "Lagoon (dark teal)" }
-                        option value="ember" { "Ember (dark crimson)" }
-                        option value="contrast" { "High contrast" }
+                        @for (id, name, note) in super::ui::THEMES {
+                            option value=(id) { (name) @if !note.is_empty() { " (" (note) ")" } }
+                        }
                     }
-                    (help("Applies at once, in this browser only. The button in the top bar switches between Light and Dark."))
+                    (help("Applies at once, in this browser only. The ◐ menu in the top bar chooses it too."))
                 }
             }
         }))

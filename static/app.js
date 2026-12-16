@@ -607,30 +607,25 @@ const initSort = (root) => root.querySelectorAll("table.table").forEach((t) => {
   if (saved && head.cells[saved.col] && head.cells[saved.col].querySelector("button.sort")) sortTable(t, saved.col, saved.dir);
 });
 initSort(document);
-// Themes: the Account page's choice (live), and the top bar's button, which switches
-// between Light and Dark (from a dark theme to Light, from a light one to Dark).
-const THEMES_DARK = ["dark", "midnight", "contrast", "lagoon", "ember"];
+// Themes: the Account page's list and the top bar's menu (◐), both applied at once.
 const setTheme = (t) => {
   try { if (t === "auto") localStorage.removeItem("vsfw-theme"); else localStorage.setItem("vsfw-theme", t); } catch (e) { /* not kept */ }
   if (t === "auto") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
   const sel = document.getElementById("theme");
   if (sel) sel.value = t;
+  document.querySelectorAll("[data-set-theme]").forEach((b) => b.setAttribute("aria-checked", b.dataset.setTheme === t));
 };
 const currentTheme = () => document.documentElement.dataset.theme || "auto";
-const isDark = () => {
-  const t = currentTheme();
-  return t === "auto" ? window.matchMedia("(prefers-color-scheme: dark)").matches : THEMES_DARK.includes(t);
-};
 const themeSel = document.getElementById("theme");
-if (themeSel) {
-  themeSel.value = currentTheme();
-  themeSel.addEventListener("change", () => setTheme(themeSel.value));
+if (themeSel) themeSel.addEventListener("change", () => setTheme(themeSel.value));
+const themeMenu = document.querySelector(".theme-menu");
+if (themeMenu) {
+  themeMenu.hidden = false;
+  const btn = themeMenu.querySelector(".theme-toggle");
+  const open = (o) => { themeMenu.classList.toggle("open", o); btn.setAttribute("aria-expanded", o); };
+  btn.addEventListener("click", (e) => { e.stopPropagation(); open(!themeMenu.classList.contains("open")); });
+  themeMenu.querySelectorAll("[data-set-theme]").forEach((b) => b.addEventListener("click", () => { setTheme(b.dataset.setTheme); open(false); btn.focus(); }));
+  document.addEventListener("click", (e) => { if (!themeMenu.contains(e.target)) open(false); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && themeMenu.classList.contains("open")) { open(false); btn.focus(); } });
 }
-const themeBtn = document.querySelector(".theme-toggle");
-if (themeBtn) {
-  themeBtn.hidden = false;
-  const label = () => { const d = isDark(); themeBtn.textContent = d ? "☀" : "☾"; themeBtn.title = d ? "Light theme" : "Dark theme"; themeBtn.setAttribute("aria-label", themeBtn.title); };
-  label();
-  themeBtn.addEventListener("click", () => { setTheme(isDark() ? "light" : "dark"); label(); });
-  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", label);
-}
+setTheme(currentTheme());
