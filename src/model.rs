@@ -1257,6 +1257,9 @@ pub struct Interface {
     pub pd_length: u8,
     /// DHCPv6: ask only for a delegated prefix, no address on this interface.
     pub ipv6_prefix_only: bool,
+    /// DHCPv6: ask for each tracking network's /64 separately (Prefix ID 1 and up, by
+    /// vsfw-pd), for ISPs that delegate /64s only, one per request (AT&T Fiber).
+    pub pd_per_network: bool,
     /// track: the WAN interface whose delegated prefix to use, and which /64 of it.
     pub track_interface: String,
     pub track_prefix_id: u32,
@@ -1289,6 +1292,7 @@ impl Default for Interface {
             ipv6: "none".into(),
             pd_length: 64,
             ipv6_prefix_only: false,
+            pd_per_network: false,
             track_interface: String::new(),
             track_prefix_id: 0,
             block_private: false,
@@ -2712,6 +2716,9 @@ pub fn validate_interface(c: &Config, i: &Interface) -> Vec<String> {
         "dhcp6" if i.is_wan() => {
             if i.pd_length > 64 {
                 e.push(format!("{name}: delegated prefix length must be 0-64."));
+            }
+            if i.pd_per_network && i.pd_length == 0 {
+                e.push(format!("{name}: one /64 per network needs prefix delegation (a delegated prefix length above 0)."));
             }
         }
         "dhcp6" => e.push(format!("{name}: only WAN interfaces can use DHCPv6; LAN interfaces track a WAN.")),

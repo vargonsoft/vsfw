@@ -27,6 +27,7 @@ mod packages;
 mod pfsense;
 mod schedules;
 mod sqm;
+mod pd;
 mod power;
 mod swap;
 mod sysinfo;
@@ -201,6 +202,9 @@ enum Cmd {
     /// Power: entries (the boot loader's entries, JSON), reboot, poweroff, reboot-entry ID,
     /// reboot-firmware. Needs root.
     Power { action: String, id: Option<String> },
+    /// One delegated /64 per network (vsfw-pd.service): run, or release (give every
+    /// prefix back). Needs root.
+    Pd { action: String },
     /// Compressed swap in memory (zram): start, stop (vsfw-swap.service). Needs root.
     Swap { action: String },
     /// Tailscale: install, start-install, configure (vsfw-tailscale service), login [--key-stdin], logout, status, install-log. Needs root.
@@ -346,6 +350,11 @@ fn main() -> Result<()> {
             _ => anyhow::bail!("unknown action '{action}' (check, check-release, install, install-vsfw, start, start-vsfw, log or reboot)"),
         },
         Cmd::Power { action, id } => power::run(&action, id.as_deref()),
+        Cmd::Pd { action } => match action.as_str() {
+            "run" => pd::run(),
+            "release" => pd::release(),
+            _ => anyhow::bail!("unknown action '{action}' (run or release)"),
+        },
         Cmd::Swap { action } => match action.as_str() {
             "start" => swap::start(),
             "stop" => swap::stop(),

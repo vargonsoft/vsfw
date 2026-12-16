@@ -657,6 +657,8 @@ fn iface_form(c: &Config, i: &Interface, ifs: &[sysinfo::IfInfo], errs: &[String
                     (text_field("IPv6 gateway", "gateway6", &i.gateway6, "Upstream IPv6 gateway. Used only with a static IPv6 address."))
                     (number_field("Delegated prefix length", "pd_length", i.pd_length, "Delegated prefix length requested from the ISP. Example: 56. 0 disables prefix delegation."))
                     (check_field("Prefix only", "ipv6_prefix_only", i.ipv6_prefix_only, "Request a delegated prefix only (no interface address)", ""))
+                    (check_field("One /64 per network", "pd_per_network", i.pd_per_network, "Request a separate /64 for each network that tracks this interface",
+                        "For ISPs whose router delegates /64s only, one per request (AT&T Fiber). The network with Prefix ID 0 gets the /64 delegated as usual; each network with Prefix ID 1 and up gets one more /64 of its own."))
                 } @else {
                     @if trackable.is_empty() {
                         div.form-row { span.label { "Track interface" } div.field { span.muted { "No WAN interface is configured for DHCPv6." } } }
@@ -723,6 +725,7 @@ fn iface_from_form(f: &F, old: &Interface) -> Result<Interface, Vec<String>> {
         i.dhcp_reject_from = flist(f, "dhcp_reject_from");
         i.pd_length = fnum(f, "pd_length").unwrap_or(999).min(255) as u8;
         i.ipv6_prefix_only = fon(f, "ipv6_prefix_only");
+        i.pd_per_network = fon(f, "pd_per_network");
     } else {
         i.track_interface = fget(f, "track_interface");
         i.track_prefix_id = fnum(f, "track_prefix_id").unwrap_or(0);

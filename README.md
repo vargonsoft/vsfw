@@ -56,7 +56,8 @@ vsfw imports a pfSense `config.xml` and reports anything it cannot carry over.
   when needed); access points list their connected clients.
 - WAN addresses: DHCP or static.
 - IPv6: DHCPv6 prefix delegation, with LAN SLAAC, DHCPv6 and router
-  advertisements.
+  advertisements; one /64 per network for ISPs that delegate /64s one at a
+  time ([AT&T Fiber](docs/ATTFiberIPv6.md)).
 - Static routes, and a choice of default WAN.
 - Gateway monitoring: latency and loss, judged against thresholds.
 

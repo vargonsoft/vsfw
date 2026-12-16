@@ -265,7 +265,7 @@ pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
             @if state == "active" || ctx.dirty {
                 p.muted { "Access point service: " strong { (if state.is_empty() { "unknown" } else { &state }) } }
             } @else {
-                div.alert.alert-danger { "The access point service is not running (" (state) "): the access points are off. Its messages: " a href="/status/logs/wifi" { "Status > System Logs > WiFi" } "." }
+                div.alert.alert-danger { "The access point service is not running (" (state) "): the access points are off. Its messages: " a href="/status/logs/wifi" { "Status > Logs > WiFi" } "." }
             }
         }
         @for (k, r) in found.iter().filter_map(|k| c.wifi.radios.iter().find(|r| r.device == k.device).map(|r| (k, r))) {

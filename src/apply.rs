@@ -32,6 +32,7 @@ pub const UNITS: &[(&str, &str)] = &[
     ("vsfw-dot", crate::VSFW_BIN),
     ("vsfw-unbound", "/usr/sbin/unbound"),
     ("vsfw-gwmon", crate::VSFW_BIN),
+    ("vsfw-pd", crate::VSFW_BIN),
     ("vsfw-usage", crate::VSFW_BIN),
     ("vsfw-chrony", "/usr/sbin/chronyd"),
     ("vsfw-dnsmasq", "/usr/sbin/dnsmasq"),
@@ -641,6 +642,10 @@ fn units(log: &mut Log) {
     }
     // With its unit file gone, systemd forgets the unit's ExecStop at daemon-reload,
     // so the traffic shaper is removed here.
+    // One /64 per network turned off: the prefixes go back to the ISP's router.
+    if !exists(crate::pd::UNIT) && exists("/var/lib/vsfw/pd.json") {
+        log.quiet(crate::VSFW_BIN, &["pd", "release"]);
+    }
     if !exists("/etc/systemd/system/vsfw-sqm.service") {
         log.quiet(crate::VSFW_BIN, &["sqm", "--stop"]);
     }

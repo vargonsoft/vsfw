@@ -110,7 +110,8 @@ fn network(c: &Config, i: &Interface) -> String {
     macro_rules! l { ($($t:tt)*) => {{ let _ = writeln!(o, $($t)*); }} }
     let dhcp4 = i.ipv4 == "dhcp";
     let dhcp6 = i.ipv6 == "dhcp6";
-    let track = i.ipv6 == "track" && c.has_ipv6_prefix(i);
+    // A network with its own /64 from vsfw-pd gets its address from there, not networkd.
+    let track = i.ipv6 == "track" && c.has_ipv6_prefix(i) && !crate::pd::served_here(c, i);
     let static6 = is_cidr6(&i.ipv6);
     let metric = wan_metric(c, &i.id, &c.default_wan4);
     let metric6 = wan_metric(c, &i.id, &c.default_wan6);
@@ -319,6 +320,26 @@ mod tests {
         assert!(guest.contains("Address=10.40.0.1/24"));
         assert!(guest.contains("SubnetId=1"));
         assert!(!f.iter().any(|x| x.path.contains("opt2")), "disabled interface");
+    }
+
+    #[test]
+    fn one_64_per_network() {
+        // The guest network (Prefix ID 1) gets its /64 from vsfw-pd; the LAN (Prefix ID 0)
+        // from networkd, as before.
+        let mut c = sample();
+        c.iface_mut("wan").unwrap().pd_per_network = true;
+        let f = files(&c);
+        assert!(file(&f, "20-vsfw-lan.network").contains("SubnetId=0"));
+        let guest = file(&f, "20-vsfw-opt1.network");
+        assert!(!guest.contains("DHCPPrefixDelegation") && !guest.contains("SubnetId"), "{guest}");
+        let p = crate::pd::policy(&c).unwrap();
+        assert_eq!((p.wan.as_str(), p.networks.len()), ("ens18", 1));
+        assert_eq!((p.networks[0].prefix_id, p.networks[0].device.as_str()), (1, "ens19.10"));
+        // Off: nothing for vsfw-pd, networkd serves both.
+        assert!(crate::pd::policy(&sample()).is_none());
+        // Needs prefix delegation.
+        c.iface_mut("wan").unwrap().pd_length = 0;
+        assert!(validate(&c).join("\n").contains("one /64 per network needs prefix delegation"));
     }
 
     #[test]

@@ -137,6 +137,22 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
             secret: false,
         });
     }
+    if let Some(p) = crate::pd::policy(c) {
+        files.push(GenFile {
+            path: crate::pd::POLICY.into(),
+            mode: 0o644,
+            content: serde_json::to_string_pretty(&p).unwrap_or_default() + "\n",
+            purpose: "Networks that get a delegated /64 of their own (vsfw-pd)".into(),
+            secret: false,
+        });
+        files.push(GenFile {
+            path: crate::pd::UNIT.into(),
+            mode: 0o644,
+            content: misc::unit("one delegated /64 per network (vsfw-pd)", &format!("{} pd run", crate::VSFW_BIN)),
+            purpose: "Service that requests a /64 for each network above".into(),
+            secret: false,
+        });
+    }
     let gw = crate::gwmon::policy(c);
     if !gw.targets.is_empty() {
         files.push(GenFile {

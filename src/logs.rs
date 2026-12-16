@@ -20,7 +20,7 @@ pub const SOURCES: &[Source] = &[
     Source { id: "dhcp", title: "DHCP & DNS", about: "DHCP leases and DNS forwarder messages (dnsmasq).", args: &["-u", "vsfw-dnsmasq"] },
     Source { id: "ddns", title: "Dynamic DNS", about: "Dynamic DNS updates.", args: &["-u", "vsfw-ddns", "-u", "vsfw-ddclient"] },
     Source { id: "upnp", title: "UPnP", about: "UPnP and NAT-PMP port mappings (miniupnpd).", args: &["-u", "vsfw-miniupnpd"] },
-    Source { id: "network", title: "Network", about: "Interface, address and route changes (systemd-networkd), gateway status changes and upstream DNS server changes.", args: &["-u", "systemd-networkd", "-u", "vsfw-gwmon", "-u", "vsfw-dnswatch"] },
+    Source { id: "network", title: "Network", about: "Interface, address and route changes (systemd-networkd), delegated prefixes requested per network (vsfw-pd), gateway status changes and upstream DNS server changes.", args: &["-u", "systemd-networkd", "-u", "vsfw-pd", "-u", "vsfw-gwmon", "-u", "vsfw-dnswatch"] },
     Source { id: "services", title: "Services", about: "Starts, stops, restarts and failures of the vsfw services and the web interface.", args: &["-u", "vsfw*", "-u", "nftables", "-u", "systemd-networkd"] },
     Source { id: "wifi", title: "WiFi", about: "WiFi access points (hostapd) and WiFi clients (wpa_supplicant): starts, failures, devices joining and leaving.", args: &["-u", "vsfw-hostapd", "-u", "vsfw-wpa-supplicant"] },
     Source { id: "updates", title: "Updates", about: "Package updates: checks, automatic and manual installs, and optional packages.", args: &["-u", "vsfw-updates", "-u", "vsfw-upgrade-now", "-u", "vsfw-packages"] },
