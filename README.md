@@ -403,7 +403,17 @@ repository in `target/apt`. Publish that directory with any web server, and
 firewalls can then install and upgrade vsfw with apt. The `.sources` stanza
 is in the script's header.
 
-Before publishing a release, test the update path: a firewall on an older
+To build, test and publish a GitHub release of the current commit in one go:
+
+```sh
+sh packaging/publish-release.sh --host <user>@<build host> --notes release-notes.md [--dry-run]
+```
+
+It builds on a Debian 13 machine over ssh, runs the image and installer tests
+there, copies the files here, tags the commit, publishes the release with `gh`,
+and checks the published files. `--dry-run` stops before the tag.
+
+Before publishing a release, also test the update path: a firewall on an older
 build must find the latest published release and install it.
 
 ```sh
