@@ -115,4 +115,6 @@ if ok:
     step("booting the installed disk")
     r = subprocess.run([sys.executable, "-I", os.path.join(here, "..", "image", "smoke-test.py"),
                         *(["--bios"] if bios else []), disk])
+    os.remove(disk)   # a few hundred MB, often on a tmpfs /tmp
     sys.exit(r.returncode)
+os.remove(disk)
