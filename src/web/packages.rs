@@ -14,6 +14,7 @@ struct Info {
     wifi: bool,
     running: bool,
     log: String,
+    needs: Vec<crate::firmware::Need>,
 }
 
 fn info(log: String) -> Info {
@@ -23,7 +24,9 @@ fn info(log: String) -> Info {
         .filter(|p| installed.contains_key(p.name))
         .filter_map(|p| p.service.map(|u| (p.name, crate::packages::service_state(u))))
         .collect();
-    Info { installed, services, virt: crate::packages::virt(), wifi: crate::packages::has_wifi(), running: crate::packages::running(), log }
+    let needs = crate::firmware::scan();
+    let wifi = !needs.is_empty() || crate::packages::has_wifi();
+    Info { installed, services, virt: crate::packages::virt(), wifi, running: crate::packages::running(), log, needs }
 }
 
 fn action_btn(path: &str, name: &str, label: &str, class: &str, confirm: String, disabled: bool) -> Markup {
@@ -56,12 +59,20 @@ fn form(i: &Info) -> Markup {
                 tbody {
                     @for p in crate::packages::CATALOG {
                         @let ver = i.installed.get(p.name);
+                        @let users: Vec<&crate::firmware::Need> = i.needs.iter().filter(|n| n.package == p.name).collect();
+                        @if p.firmware == crate::packages::Firmware::No || ver.is_some() || !users.is_empty() {
                         tr {
                             td.nowrap {
                                 strong { (p.title) } br; span.mono.muted { (p.name) }
-                                @if ver.is_none() && (p.virt.contains(&i.virt.as_str()) || (i.wifi && p.virt.contains(&"wifi"))) { br; span.badge.badge-info { "suggested here" } }
+                                @if ver.is_none() && (p.virt.contains(&i.virt.as_str()) || (i.wifi && p.virt.contains(&"wifi")) || users.iter().any(|n| n.missing)) { br; span.badge.badge-info { "suggested here" } }
                             }
-                            td { (p.what) br; span.muted { (p.provides) } }
+                            td {
+                                (p.what) br; span.muted { (p.provides) }
+                                @for n in &users {
+                                    br; span.small { "For " (n.bus.to_uppercase()) " " span.mono { (n.id) } " (" span.mono { (n.ids) } ", driver " span.mono { (n.module) } ")" }
+                                    @if n.missing { " " span.badge.badge-warn { "firmware missing" } }
+                                }
+                            }
                             td.nowrap {
                                 @match ver {
                                     Some(v) => {
@@ -81,6 +92,7 @@ fn form(i: &Info) -> Markup {
                                     (action_btn("install", p.name, "Install", "btn-primary", format!("Install {} from Debian's repositories?", p.name), i.running))
                                 }
                             }
+                        }
                         }
                     }
                 }

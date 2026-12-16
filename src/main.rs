@@ -16,6 +16,7 @@ mod updates;
 mod dnsq;
 mod console;
 mod countries;
+mod firmware;
 mod dnswatch;
 mod gwmon;
 mod history;

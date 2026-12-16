@@ -103,6 +103,70 @@ fn link(dev: &str) -> Link {
     parse_link(&o.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default())
 }
 
+/// A client connected to one of the access point's networks, from `iw dev X station dump`.
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct Station {
+    pub device: String,
+    pub mac: String,
+    pub signal: String,
+    pub bitrate: String,
+    /// Seconds.
+    pub connected: u64,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+}
+
+pub fn parse_stations(dev: &str, text: &str) -> Vec<Station> {
+    let mut out: Vec<Station> = vec![];
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("Station ") {
+            out.push(Station { device: dev.to_string(), mac: rest.split_whitespace().next().unwrap_or("").to_ascii_lowercase(), ..Default::default() });
+            continue;
+        }
+        let (Some(st), Some((k, v))) = (out.last_mut(), line.trim().split_once(':')) else { continue };
+        let v = v.trim();
+        let num = || v.split_whitespace().next().and_then(|x| x.parse().ok()).unwrap_or(0);
+        match k {
+            "signal" => st.signal = v.split_whitespace().take(1).chain(["dBm"]).collect::<Vec<_>>().join(" "),
+            "tx bitrate" => st.bitrate = v.split_whitespace().take(2).collect::<Vec<_>>().join(" "),
+            "connected time" => st.connected = num(),
+            "rx bytes" => st.rx_bytes = num(),
+            "tx bytes" => st.tx_bytes = num(),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn stations(c: &Config) -> Vec<Station> {
+    let mut out = vec![];
+    for r in c.wifi.radios.iter().filter(|r| r.enabled && !r.is_client()) {
+        for n in r.networks.iter().filter(|n| n.enabled) {
+            if let Ok(o) = std::process::Command::new("iw").args(["dev", &n.device, "station", "dump"]).output() {
+                out.extend(parse_stations(&n.device, &String::from_utf8_lossy(&o.stdout)));
+            }
+        }
+    }
+    out
+}
+
+fn duration(s: u64) -> String {
+    match s {
+        0..60 => format!("{s} s"),
+        60..3600 => format!("{} min", s / 60),
+        3600..86400 => format!("{} h {} min", s / 3600, s % 3600 / 60),
+        _ => format!("{} d {} h", s / 86400, s % 86400 / 3600),
+    }
+}
+
+fn bytes(b: u64) -> String {
+    match b {
+        0..1_000_000 => format!("{:.1} kB", b as f64 / 1e3),
+        1_000_000..1_000_000_000 => format!("{:.1} MB", b as f64 / 1e6),
+        _ => format!("{:.2} GB", b as f64 / 1e9),
+    }
+}
+
 /// What uses a network's device: an interface or a bridge.
 fn used_by(c: &Config, dev: &str) -> Markup {
     if let Some(i) = c.interfaces.iter().find(|i| i.device == dev) {
@@ -134,9 +198,10 @@ pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
     let ctx = st.ctx(&s).await;
     let c = st.config().await;
     let c2 = c.clone();
-    let (found, hostapd, state, links) = tokio::task::spawn_blocking(move || {
+    let (found, hostapd, state, links, needs, stas, leases) = tokio::task::spawn_blocking(move || {
         let links: Vec<(String, Link)> = c2.wifi.radios.iter().filter(|r| r.is_client()).map(|r| (r.device.clone(), link(&r.device))).collect();
-        (cards(&c2), std::path::Path::new("/usr/sbin/hostapd").exists(), crate::packages::service_state("vsfw-hostapd.service"), links)
+        let leases = crate::web::leases::parse_leases(&std::fs::read_to_string(crate::web::leases::LEASE_FILE).unwrap_or_default());
+        (cards(&c2), std::path::Path::new("/usr/sbin/hostapd").exists(), crate::packages::service_state("vsfw-hostapd.service"), links, crate::firmware::scan(), stations(&c2), leases)
     })
     .await
     .unwrap_or_default();
@@ -160,6 +225,12 @@ pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
                 "The running kernel has no WiFi drivers: images before 2026.12.16 left them out. They come with the next kernel update (System > Updates), after a restart."
             }
         }
+        @for n in needs.iter().filter(|n| n.missing) {
+            div.alert.alert-warning {
+                "WiFi card " (n.bus.to_uppercase()) " " span.mono { (n.id) } " (" span.mono { (n.ids) } ", driver " span.mono { (n.module) } ") has no firmware: it shows here once its firmware is installed. "
+                a href="/system/packages" { "System > Packages: " (n.package) }
+            }
+        }
         @if !hostapd && c.wifi.radios.iter().any(|r| !r.is_client()) {
             div.alert.alert-warning { "The access point software is not installed. " a href="/system/packages" { "System > Packages: WiFi access point" } }
         }
@@ -175,7 +246,7 @@ pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
             }))
             div.form-actions { button.btn.btn-primary type="submit" { "Save" } }
         }
-        @if devs.is_empty() {
+        @if devs.is_empty() && !needs.iter().any(|n| n.missing) {
             div.alert.alert-info { "No WiFi card found. A card's driver may need its firmware package; USB adapters and cards passed through to a virtual machine show here once the system sees them." }
         }
         @for dev in &devs {
@@ -235,6 +306,31 @@ pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
                                     td.actions {
                                         a.icon-btn href=(href) title="Edit" aria-label="Edit" { (PreEscaped(ICON_EDIT)) }
                                         @if n > 0 { (post_btn(&format!("{BASE}/{dev}/net/{n}/delete"), ICON_DELETE, "Delete", "danger", Some(&format!("Delete network {}?", net.ssid)))) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    @let mine: Vec<&Station> = stas.iter().filter(|x| r.networks.iter().any(|n| n.device == x.device)).collect();
+                    @if r.enabled {
+                        p.panel-note { strong { "Connected clients: " (mine.len()) } }
+                        @if !mine.is_empty() {
+                            table.table {
+                                thead { tr { th { "Network" } th { "Client" } th { "Signal" } th { "Speed" } th { "Connected for" } th { "Received / sent" } } }
+                                tbody {
+                                    @for x in &mine {
+                                        @let l = leases.iter().find(|l| !l.v6 && l.id == x.mac);
+                                        tr {
+                                            td { (r.networks.iter().find(|n| n.device == x.device).map(|n| n.ssid.as_str()).unwrap_or("")) }
+                                            td {
+                                                @if let Some(l) = l { @if !l.hostname.is_empty() { (l.hostname) br; } span.mono.small { (l.ip) } br; }
+                                                span.mono.small.muted { (x.mac) }
+                                            }
+                                            td { (x.signal) }
+                                            td { (x.bitrate) }
+                                            td { (duration(x.connected)) }
+                                            td.nowrap { (bytes(x.rx_bytes)) " / " (bytes(x.tx_bytes)) }
+                                        }
                                     }
                                 }
                             }
@@ -663,6 +759,16 @@ mod tests {
         let t = "Wiphy phy0\n\tBand 1:\n\t\tCapabilities: 0x1ff\n\tBand 2:\n\t\tHE Iftypes: managed\n\tSupported interface modes:\n\t\t * IBSS\n\t\t * managed\n\t\t * AP\n\t\t * monitor\n\tBand 4:\n";
         assert_eq!(parse_phy_info(t), (vec!["2.4 GHz", "5 GHz", "6 GHz"], true, true));
         assert_eq!(parse_phy_info("\tSupported interface modes:\n\t\t * managed\n\tBand 1:\n"), (vec!["2.4 GHz"], false, false));
+    }
+
+    #[test]
+    fn station_dump() {
+        let t = "Station 02:00:00:00:01:00 (on wlan0_1)\n\tinactive time:\t120 ms\n\trx bytes:\t5321\n\trx packets:\t40\n\ttx bytes:\t2345678\n\tsignal:  \t-30 [-30, -30] dBm\n\ttx bitrate:\t54.0 MBit/s\n\tconnected time:\t3725 seconds\nStation 02:00:00:00:02:00 (on wlan0_1)\n\tsignal:  \t-61 dBm\n";
+        let s = parse_stations("wlan0_1", t);
+        assert_eq!(s.len(), 2);
+        assert_eq!(s[0], Station { device: "wlan0_1".into(), mac: "02:00:00:00:01:00".into(), signal: "-30 dBm".into(), bitrate: "54.0 MBit/s".into(), connected: 3725, rx_bytes: 5321, tx_bytes: 2345678 });
+        assert_eq!(s[1].signal, "-61 dBm");
+        assert_eq!((duration(3725), bytes(2345678)), ("1 h 2 min".to_string(), "2.3 MB".to_string()));
     }
 
     #[test]

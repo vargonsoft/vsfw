@@ -51,6 +51,9 @@ vsfw imports a pfSense `config.xml` and reports anything it cannot carry over.
   LAN through a bridge.
 - WiFi as a WAN (wpa_supplicant, an optional package): a WiFi card joins
   another network (WPA2 or WPA3) and works as any other WAN.
+- WiFi firmware: cards whose driver lacks its firmware are detected and the
+  Debian firmware package is offered (adding the non-free-firmware component
+  when needed); access points list their connected clients.
 - WAN addresses: DHCP or static.
 - IPv6: DHCPv6 prefix delegation, with LAN SLAAC, DHCPv6 and router
   advertisements.

@@ -23,6 +23,18 @@ pub struct Optional {
     /// Installed along with it (and left installed when it is removed: other packages of
     /// the list may use them too).
     pub with: &'static [&'static str],
+    /// Firmware for WiFi cards: listed only where a card needs it (crate::firmware) or
+    /// when it is installed.
+    pub firmware: Firmware,
+}
+
+#[derive(PartialEq, Clone, Copy)]
+pub enum Firmware {
+    No,
+    /// In Debian's main component.
+    Main,
+    /// In non-free-firmware, which the firewall's apt sources gain when it is installed.
+    NonFree,
 }
 
 pub const CATALOG: &[Optional] = &[
@@ -34,6 +46,7 @@ pub const CATALOG: &[Optional] = &[
         service: None,
         virt: &["wifi"],
         with: &["iw", "wireless-regdb"],
+        firmware: Firmware::No,
     },
     Optional {
         name: "wpasupplicant",
@@ -43,6 +56,7 @@ pub const CATALOG: &[Optional] = &[
         service: None,
         virt: &["wifi"],
         with: &["iw", "wireless-regdb"],
+        firmware: Firmware::No,
     },
     Optional {
         name: "qemu-guest-agent",
@@ -52,6 +66,7 @@ pub const CATALOG: &[Optional] = &[
         service: Some("qemu-guest-agent.service"),
         virt: &["kvm", "qemu"],
         with: &[],
+        firmware: Firmware::No,
     },
     Optional {
         name: "open-vm-tools",
@@ -61,6 +76,7 @@ pub const CATALOG: &[Optional] = &[
         service: Some("open-vm-tools.service"),
         virt: &["vmware"],
         with: &[],
+        firmware: Firmware::No,
     },
     Optional {
         name: "hyperv-daemons",
@@ -70,6 +86,7 @@ pub const CATALOG: &[Optional] = &[
         service: Some("hv-kvp-daemon.service"),
         virt: &["microsoft"],
         with: &[],
+        firmware: Firmware::No,
     },
     Optional {
         name: "mtr-tiny",
@@ -79,6 +96,7 @@ pub const CATALOG: &[Optional] = &[
         service: None,
         virt: &[],
         with: &[],
+        firmware: Firmware::No,
     },
     Optional {
         name: "iperf3",
@@ -88,6 +106,7 @@ pub const CATALOG: &[Optional] = &[
         service: None,
         virt: &[],
         with: &[],
+        firmware: Firmware::No,
     },
     Optional {
         name: "ethtool",
@@ -97,6 +116,107 @@ pub const CATALOG: &[Optional] = &[
         service: None,
         virt: &[],
         with: &[],
+        firmware: Firmware::No,
+    },
+    Optional {
+        name: "firmware-iwlwifi",
+        title: "Intel WiFi firmware",
+        what: "Firmware for Intel WiFi cards (iwlwifi driver), about 16 MB.",
+        provides: "The WiFi card's driver starts with it. Debian's non-free-firmware component: its source is added to the firewall's apt sources when installing.",
+        service: None,
+        virt: &[],
+        with: &[],
+        firmware: Firmware::NonFree,
+    },
+    Optional {
+        name: "firmware-realtek",
+        title: "Realtek firmware",
+        what: "Firmware for Realtek WiFi cards and USB adapters (rtw88, rtw89, rtlwifi, rtl8xxxu drivers), about 3 MB.",
+        provides: "The WiFi card's driver starts with it. Debian's non-free-firmware component: its source is added to the firewall's apt sources when installing.",
+        service: None,
+        virt: &[],
+        with: &[],
+        firmware: Firmware::NonFree,
+    },
+    Optional {
+        name: "firmware-mediatek",
+        title: "MediaTek and Ralink firmware",
+        what: "Firmware for MediaTek and Ralink WiFi cards and USB adapters (mt76, mt7601u, rt2800 drivers), about 19 MB.",
+        provides: "The WiFi card's driver starts with it. Debian's non-free-firmware component: its source is added to the firewall's apt sources when installing.",
+        service: None,
+        virt: &[],
+        with: &[],
+        firmware: Firmware::NonFree,
+    },
+    Optional {
+        name: "firmware-atheros",
+        title: "Qualcomm Atheros firmware",
+        what: "Firmware for Qualcomm Atheros WiFi cards (ath10k, ath11k, ath12k, ath6kl drivers), about 29 MB.",
+        provides: "The WiFi card's driver starts with it. Debian's non-free-firmware component: its source is added to the firewall's apt sources when installing.",
+        service: None,
+        virt: &[],
+        with: &[],
+        firmware: Firmware::NonFree,
+    },
+    Optional {
+        name: "firmware-brcm80211",
+        title: "Broadcom firmware",
+        what: "Firmware for Broadcom and Cypress WiFi cards (brcmfmac driver), about 5 MB.",
+        provides: "The WiFi card's driver starts with it. Debian's non-free-firmware component: its source is added to the firewall's apt sources when installing.",
+        service: None,
+        virt: &[],
+        with: &[],
+        firmware: Firmware::NonFree,
+    },
+    Optional {
+        name: "firmware-libertas",
+        title: "Marvell firmware",
+        what: "Firmware for Marvell WiFi cards (mwifiex, libertas drivers), about 4 MB.",
+        provides: "The WiFi card's driver starts with it. Debian's non-free-firmware component: its source is added to the firewall's apt sources when installing.",
+        service: None,
+        virt: &[],
+        with: &[],
+        firmware: Firmware::NonFree,
+    },
+    Optional {
+        name: "firmware-ti-connectivity",
+        title: "Texas Instruments firmware",
+        what: "Firmware for Texas Instruments WiFi chips (wlcore driver), about 1 MB.",
+        provides: "The WiFi card's driver starts with it. Debian's non-free-firmware component: its source is added to the firewall's apt sources when installing.",
+        service: None,
+        virt: &[],
+        with: &[],
+        firmware: Firmware::NonFree,
+    },
+    Optional {
+        name: "firmware-misc-nonfree",
+        title: "Other firmware",
+        what: "Firmware for other WiFi cards, about 4 MB.",
+        provides: "The WiFi card's driver starts with it. Debian's non-free-firmware component: its source is added to the firewall's apt sources when installing.",
+        service: None,
+        virt: &[],
+        with: &[],
+        firmware: Firmware::NonFree,
+    },
+    Optional {
+        name: "firmware-ath9k-htc",
+        title: "Atheros USB firmware (free)",
+        what: "Free firmware for Atheros AR9271 and AR7010 USB adapters (ath9k_htc driver).",
+        provides: "The WiFi card's driver starts with it.",
+        service: None,
+        virt: &[],
+        with: &[],
+        firmware: Firmware::Main,
+    },
+    Optional {
+        name: "firmware-carl9170",
+        title: "Atheros AR9170 firmware (free)",
+        what: "Free firmware for Atheros AR9170 USB adapters (carl9170 driver).",
+        provides: "The WiFi card's driver starts with it.",
+        service: None,
+        virt: &[],
+        with: &[],
+        firmware: Firmware::Main,
     },
 ];
 
@@ -123,9 +243,9 @@ pub fn parse_installed(text: &str) -> std::collections::HashMap<String, String> 
         .collect()
 }
 
-/// Whether the machine has a WiFi card.
+/// Whether the machine has a WiFi card (one without its firmware too).
 pub fn has_wifi() -> bool {
-    std::fs::read_dir("/sys/class/net").into_iter().flatten().flatten().any(|e| e.path().join("wireless").exists())
+    std::fs::read_dir("/sys/class/net").into_iter().flatten().flatten().any(|e| e.path().join("wireless").exists()) || !crate::firmware::scan().is_empty()
 }
 
 /// systemd-detect-virt's answer ("none" on hardware).
@@ -151,6 +271,9 @@ pub fn change(action: &str, name: &str) -> Result<()> {
     let Some(p) = find(name) else { bail!("{name} is not one of the optional packages") };
     match action {
         "install" => {
+            if p.firmware == Firmware::NonFree {
+                non_free_sources(true)?;
+            }
             apt(&["update", "-q"])?;
             let mut args = vec!["install", "-y", "-q", "--no-install-recommends", p.name];
             args.extend(p.with);
@@ -158,6 +281,9 @@ pub fn change(action: &str, name: &str) -> Result<()> {
             let _ = Command::new("apt-get").arg("clean").status();
             r?;
             println!("{} is installed.", p.name);
+            if p.firmware != Firmware::No {
+                crate::firmware::reprobe(p.name);
+            }
             if let Some(u) = p.service {
                 // Some (the QEMU agent) start only when their device appears, at boot: start
                 // them now. Where the device is missing (no agent channel), this fails.
@@ -173,9 +299,64 @@ pub fn change(action: &str, name: &str) -> Result<()> {
         "remove" => {
             apt(&["remove", "-y", "-q", "--autoremove", p.name])?;
             println!("{} is removed.", p.name);
+            if p.firmware == Firmware::NonFree {
+                let left = installed();
+                if !CATALOG.iter().any(|q| q.firmware == Firmware::NonFree && left.contains_key(q.name)) {
+                    non_free_sources(false)?;
+                }
+            }
         }
         _ => bail!("unknown action '{action}' (install or remove)"),
     }
+    Ok(())
+}
+
+pub const NON_FREE_SOURCES: &str = "/etc/apt/sources.list.d/vsfw-non-free-firmware.sources";
+
+/// Whether apt's sources (other than ours) already have the non-free-firmware component.
+fn sources_have_non_free() -> bool {
+    let mut files = vec![std::path::PathBuf::from("/etc/apt/sources.list")];
+    files.extend(std::fs::read_dir("/etc/apt/sources.list.d").into_iter().flatten().flatten().map(|e| e.path()));
+    files.iter().filter(|f| f.as_path() != std::path::Path::new(NON_FREE_SOURCES)).any(|f| {
+        std::fs::read_to_string(f).unwrap_or_default().lines().any(|l| !l.trim_start().starts_with('#') && l.contains("non-free-firmware"))
+    })
+}
+
+/// Debian's non-free-firmware component for this release, in a sources file of its own.
+pub fn non_free_text(codename: &str) -> String {
+    format!(
+        "# Added by vsfw (System > Packages) for WiFi firmware; removed with the last firmware package.
+Types: deb
+URIs: http://deb.debian.org/debian
+Suites: {codename} {codename}-updates
+Components: non-free-firmware
+
+Types: deb
+URIs: http://security.debian.org/debian-security
+Suites: {codename}-security
+Components: non-free-firmware
+"
+    )
+}
+
+fn non_free_sources(on: bool) -> Result<()> {
+    if !on {
+        if std::path::Path::new(NON_FREE_SOURCES).exists() {
+            std::fs::remove_file(NON_FREE_SOURCES)?;
+            println!("Removed {NON_FREE_SOURCES}.");
+        }
+        return Ok(());
+    }
+    if sources_have_non_free() {
+        return Ok(());
+    }
+    let os = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+    let codename = os.lines().find_map(|l| l.strip_prefix("VERSION_CODENAME=")).map(|v| v.trim_matches('"').to_string()).unwrap_or_default();
+    if codename.is_empty() {
+        bail!("no VERSION_CODENAME in /etc/os-release");
+    }
+    std::fs::write(NON_FREE_SOURCES, non_free_text(&codename))?;
+    println!("Added Debian's non-free-firmware component: {NON_FREE_SOURCES}.");
     Ok(())
 }
 
