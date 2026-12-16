@@ -172,6 +172,9 @@ enum Cmd {
         #[arg(short, long, default_value = "/etc/vsfw/config.toml")]
         config: PathBuf,
     },
+    /// Firewall > Traffic Shaper: `counters` prints the priority rules' and limits'
+    /// counters as JSON. Needs root.
+    Qos { action: String },
     /// Set up CAKE queueing on the WAN links (the vsfw-sqm service), or remove it. Needs root.
     Sqm {
         #[arg(long, default_value = sqm::POLICY)]
@@ -344,6 +347,10 @@ fn main() -> Result<()> {
         Cmd::Throughput { action, device, secs, config } => match action.as_str() {
             "server" => diag::throughput_server(&config, &device, secs),
             _ => anyhow::bail!("unknown action '{action}' (server)"),
+        },
+        Cmd::Qos { action } => match action.as_str() {
+            "counters" => sqm::counters(),
+            _ => anyhow::bail!("unknown action '{action}' (counters)"),
         },
         Cmd::Sqm { policy, stop } => {
             if stop { sqm::stop() } else { sqm::start(&policy) }

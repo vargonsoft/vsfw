@@ -738,9 +738,102 @@ pub fn generate(c: &Config) -> String {
         l!("\t\t# outbound NAT disabled");
     }
     l!("\t}}");
+    qos(&mut o, c, &wan_devs);
     l!("}}");
     usage_table(&mut o, &wan_devs);
     o
+}
+
+/// The connection mark that carries a QoS priority to the download side: the DSCP value
+/// in the top 6 bits and a "valid" bit (tc's ctinfo action restores it on the WAN's
+/// incoming packets). The low 24 bits are left alone (NAT reflection's mark).
+pub fn qos_ct_mark(dscp: u8) -> u32 {
+    (u32::from(dscp) << 26) | 0x0100_0000
+}
+
+/// Firewall > Traffic Shaper: priorities (DSCP and connection marks on traffic leaving
+/// through a WAN, first match wins) and bandwidth limits (policing in forward). Rule
+/// comments start "priority N:" / "limit Nd:" (download) / "limit Nu:" (upload), N the
+/// entry's position in its list, for the counters on the status page.
+fn qos(o: &mut String, c: &Config, wan_devs: &[String]) {
+    macro_rules! l { ($($t:tt)*) => {{ let _ = writeln!(o, $($t)*); }} }
+    if wan_devs.is_empty() {
+        return;
+    }
+    let w = dev_set(wan_devs);
+    let any = |s: &str| if s.is_empty() { "any".to_string() } else { s.to_string() };
+    let rules: Vec<(usize, &QosRule)> = c.qos.rules.iter().enumerate().filter(|(_, r)| r.enabled).map(|(n, r)| (n + 1, r)).collect();
+    if !rules.is_empty() {
+        l!("");
+        l!("\t# Firewall > Traffic Shaper > Priorities");
+        l!("\tchain qos_mark {{");
+        l!("\t\ttype filter hook postrouting priority mangle; policy accept;");
+        l!("\t\toifname {w} jump qos_rules");
+        l!("\t}}");
+        l!("\tchain qos_rules {{");
+        for (n, r) in &rules {
+            let Some(&(_, _, dscp)) = QOS_PRIORITIES.iter().find(|p| p.0 == r.priority) else { continue };
+            for fam in [Fam::V4, Fam::V6] {
+                let (Ok(local), Ok(remote)) = (addr_match(&any(&r.local), Dir::Src, fam, c), addr_match(&any(&r.remote), Dir::Dst, fam, c)) else { continue };
+                let mut m: Vec<String> = vec![fam.nfproto().into()];
+                m.extend(proto_match(&r.protocol, fam).map(String::from));
+                m.extend(local);
+                m.extend(remote);
+                let set = format!("{} dscp set {dscp} ct mark set ct mark and 0x00ffffff or {:#010x} counter return comment \"priority {n}: {}\"", fam.ip(), qos_ct_mark(dscp), q(&r.description));
+                // The port: the remote service's (connections from the LAN), or a forwarded service's on the LAN host.
+                let ports: Vec<Option<String>> = if r.port.is_empty() { vec![None] } else { vec![port_match(&r.port, "dport", c), port_match(&r.port, "sport", c)] };
+                for p in ports {
+                    let mut m = m.clone();
+                    m.extend(p);
+                    l!("\t\t{} {set}", m.join(" "));
+                }
+            }
+        }
+        // Everything else: Normal, whatever the LAN device marked.
+        l!("\t\tmeta nfproto ipv4 ip dscp set 0 ct mark set ct mark and 0x00ffffff or {:#010x}", qos_ct_mark(0));
+        l!("\t\tmeta nfproto ipv6 ip6 dscp set 0 ct mark set ct mark and 0x00ffffff or {:#010x}", qos_ct_mark(0));
+        l!("\t}}");
+    }
+    let limits: Vec<(usize, &BandwidthLimit)> = c.qos.limits.iter().enumerate().filter(|(_, l)| l.enabled).map(|(n, l)| (n + 1, l)).collect();
+    if limits.is_empty() {
+        return;
+    }
+    l!("");
+    l!("\t# Firewall > Traffic Shaper > Limits");
+    let rate = |kbit: u32| u64::from(kbit) * 125;
+    // A burst of 0.2 s at the rate (at least 32 kB), so TCP reaches the limit.
+    let burst = |kbit: u32| (rate(kbit) / 5).max(32_000);
+    let mut lines = vec![];
+    for (n, lim) in &limits {
+        for (d, kbit, io, dir, key) in [("d", lim.download_kbit, "iifname", Dir::Dst, "daddr"), ("u", lim.upload_kbit, "oifname", Dir::Src, "saddr")] {
+            if kbit == 0 {
+                continue;
+            }
+            let obj = format!("qlim{n}_{d}");
+            if !lim.per_host {
+                l!("\tlimit {obj} {{ rate over {} bytes/second burst {} bytes }}", rate(kbit), burst(kbit));
+            }
+            for fam in [Fam::V4, Fam::V6] {
+                let Ok(m) = addr_match(&any(&lim.target), dir, fam, c) else { continue };
+                let m = m.map(|m| format!(" {m}")).unwrap_or_default();
+                let what = if lim.per_host {
+                    let set = format!("{obj}{}", fam.suffix());
+                    let ty = if fam == Fam::V4 { "ipv4_addr" } else { "ipv6_addr" };
+                    l!("\tset {set} {{ type {ty}; size 65535; flags dynamic,timeout; timeout 1m; }}");
+                    format!("update @{set} {{ {} {key} limit rate over {} bytes/second burst {} bytes }}", fam.ip(), rate(kbit), burst(kbit))
+                } else {
+                    format!("limit name \"{obj}\"")
+                };
+                lines.push(format!("{io} {w} {}{m} {what} counter drop comment \"limit {n}{d}: {}\"", fam.nfproto(), q(&lim.description)));
+            }
+        }
+    }
+    l!("\tchain qos_limit {{");
+    l!("\t\ttype filter hook forward priority -5; policy accept;");
+    for line in lines {
+        l!("\t\t{line}");
+    }
+    l!("\t}}");
 }
 
 /// Status > Client Usage: bytes per client address to and from the internet (src/usage.rs).
@@ -873,6 +966,34 @@ mod tests {
         c.logging.protect = false;
         let s = generate(&c);
         assert!(!s.contains("vsfw deny") && !s.contains("vsfw private"));
+    }
+
+    #[test]
+    fn qos_priorities_and_limits() {
+        let mut c = sample();
+        assert!(!generate(&c).contains("qos_"), "nothing without entries");
+        c.qos.rules.push(QosRule { enabled: true, priority: "highest".into(), protocol: "udp".into(), port: "3478-3481".into(), description: "Calls".into(), ..Default::default() });
+        c.qos.rules.push(QosRule { enabled: false, priority: "low".into(), description: "Off".into(), ..Default::default() });
+        c.qos.rules.push(QosRule { enabled: true, priority: "low".into(), local: "10.20.30.50".into(), description: "Backup server".into(), ..Default::default() });
+        c.qos.limits.push(BandwidthLimit { enabled: true, target: "lan-net".into(), per_host: true, download_kbit: 20000, upload_kbit: 0, description: "Each".into() });
+        c.qos.limits.push(BandwidthLimit { enabled: true, target: "10.20.30.60".into(), per_host: false, download_kbit: 0, upload_kbit: 1000, description: "Shared".into() });
+        let s = generate(&c);
+        let wan = c.wans().next().unwrap().device.clone();
+        assert!(s.contains(&format!("chain qos_mark {{\n\t\ttype filter hook postrouting priority mangle; policy accept;\n\t\toifname {{ \"{wan}\" }} jump qos_rules")) || s.contains(&format!("oifname \"{wan}\" jump qos_rules")), "{s}");
+        // Both families, the port either way round; the third entry keeps its number.
+        assert!(s.contains("meta nfproto ipv4 meta l4proto udp th dport 3478-3481 ip dscp set 46 ct mark set ct mark and 0x00ffffff or 0xb9000000 counter return comment \"priority 1: Calls\""), "{s}");
+        assert!(s.contains("meta nfproto ipv6 meta l4proto udp th sport 3478-3481 ip6 dscp set 46"));
+        assert!(s.contains("meta nfproto ipv4 ip saddr 10.20.30.50 ip dscp set 8 ct mark set ct mark and 0x00ffffff or 0x21000000 counter return comment \"priority 3: Backup server\""));
+        assert!(!s.contains("priority 2:"));
+        assert!(!s.contains("meta nfproto ipv6 ip6 saddr 10.20.30.50"), "an IPv4 host has no IPv6 line");
+        assert!(s.contains("meta nfproto ipv4 ip dscp set 0 ct mark set ct mark and 0x00ffffff or 0x01000000\n"));
+        // Limits: per host with a dynamic set, shared with a named limit; 20 Mbit/s = 2.5 MB/s.
+        assert!(s.contains("set qlim1_d4 { type ipv4_addr; size 65535; flags dynamic,timeout; timeout 1m; }"), "{}", &s[s.find("Limits").unwrap_or(0)..]);
+        assert!(s.contains("update @qlim1_d4 { ip daddr limit rate over 2500000 bytes/second burst 500000 bytes } counter drop comment \"limit 1d: Each\""), "{s}");
+        assert!(s.contains("limit qlim2_u { rate over 125000 bytes/second burst 32000 bytes }"));
+        assert!(s.contains("meta nfproto ipv4 ip saddr 10.20.30.60 limit name \"qlim2_u\" counter drop comment \"limit 2u: Shared\""));
+        assert!(s.contains("type filter hook forward priority -5; policy accept;"));
+        assert_eq!(qos_ct_mark(34), 0x8900_0000);
     }
 
     #[test]

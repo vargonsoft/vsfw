@@ -81,13 +81,13 @@ const labelTables = (root) => root.querySelectorAll("table.table").forEach((t) =
 });
 labelTables(document);
 
-// Dashboard: every 5 seconds while the page is visible, fetch it again and replace the
+// Dashboard (and .live-panels pages): every 5 seconds while the page is visible, fetch it again and replace the
 // panels whose content changed. Traffic charts update themselves; a panel holding the
 // keyboard focus is left alone. Stops when the session has ended.
 (() => {
-  if (!document.querySelector(".dash")) return;
+  if (!document.querySelector(".dash, .live-panels")) return;
   const key = (p) => (p.querySelector(".panel-heading h2") || {}).textContent;
-  const live = (root) => [...root.querySelectorAll(".dash .panel")].filter((p) => !p.querySelector(".traffic-chart"));
+  const live = (root) => [...root.querySelectorAll(".dash .panel, .live-panels .panel")].filter((p) => !p.querySelector(".traffic-chart"));
   const note = document.createElement("span");
   note.className = "muted live-note";
   note.textContent = "Updated every 5 s";

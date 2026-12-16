@@ -6,6 +6,7 @@ mod services;
 mod cert;
 mod updates;
 mod packages;
+mod qos;
 mod tailscale;
 mod tools;
 mod notify;
@@ -841,6 +842,13 @@ fn router(st: S) -> Router {
         .route("/system/dns/delete", post(pages::dns_delete))
         .route("/system/dns/isp", post(pages::dns_isp))
         .route("/firewall/shaper", get(shaper::view).post(shaper::save))
+        .route("/firewall/shaper/priorities", get(qos::priorities))
+        .route("/firewall/shaper/priorities/edit/{idx}", get(qos::prio_edit).post(qos::prio_save))
+        .route("/firewall/shaper/priorities/{idx}/{op}", post(qos::prio_op))
+        .route("/firewall/shaper/limits", get(qos::limits))
+        .route("/firewall/shaper/limits/edit/{idx}", get(qos::limit_edit).post(qos::limit_save))
+        .route("/firewall/shaper/limits/{idx}/{op}", post(qos::limit_op))
+        .route("/firewall/shaper/status", get(qos::status))
         .route("/firewall/aliases", get(firewall::aliases))
         .route("/firewall/aliases/edit/{idx}", get(firewall::alias_edit).post(firewall::alias_save))
         .route("/firewall/aliases/{idx}/delete", post(firewall::alias_delete))

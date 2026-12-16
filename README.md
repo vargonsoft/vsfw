@@ -34,7 +34,13 @@ vsfw imports a pfSense `config.xml` and reports anything it cannot carry over.
 - Port forwards, with NAT reflection.
 - 1:1 NAT.
 - Outbound NAT: automatic, hybrid or manual.
-- CAKE traffic shaping (SQM).
+- Traffic shaping and QoS:
+  - CAKE smart queue management per WAN (no bufferbloat, fair between hosts);
+  - priority rules (Highest, High, Normal, Low) by host, network, alias,
+    protocol and port, in both directions;
+  - bandwidth limits for a host, network, alias or a whole LAN: each host
+    on its own or shared;
+  - a status page: rate, queueing delay and drops per priority.
 - Connection states: view and reset.
 
 **Interfaces and routing**

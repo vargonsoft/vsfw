@@ -7,7 +7,7 @@ use axum::Extension;
 use maud::{Markup, html};
 
 /// "95", "2.5" (Mbit/s) → kbit/s; "" → 0.
-fn parse_mbit(s: &str) -> Option<u32> {
+pub(super) fn parse_mbit(s: &str) -> Option<u32> {
     let s = s.trim();
     if s.is_empty() {
         return Some(0);
@@ -16,7 +16,7 @@ fn parse_mbit(s: &str) -> Option<u32> {
     Some((v * 1000.0).round() as u32)
 }
 
-fn mbit(kbit: u32) -> String {
+pub(super) fn mbit(kbit: u32) -> String {
     match kbit {
         0 => String::new(),
         k if k % 1000 == 0 => (k / 1000).to_string(),
@@ -36,6 +36,7 @@ fn form(c: &Config, errs: &[String]) -> Markup {
     let links: Vec<(&str, &str)> = crate::sqm::LINKS.to_vec();
     let status = crate::sqm::status();
     html! {
+        (super::qos::shaper_tabs("/firewall/shaper"))
         (errors(errs))
         p.muted {
             "Smart queue management keeps latency low while the line is busy (bufferbloat): the firewall sends and receives slightly below the line's speed, so the queue builds here, where CAKE shares it fairly between hosts, instead of in the modem. "

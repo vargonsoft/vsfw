@@ -368,7 +368,7 @@ pub fn generate(c: &Config) -> Result<Vec<GenFile>, Vec<String>> {
         files.push(GenFile {
             path: crate::sqm::POLICY.into(),
             mode: 0o644,
-            content: serde_json::to_string_pretty(&crate::sqm::Policy { links }).unwrap_or_default() + "\n",
+            content: serde_json::to_string_pretty(&crate::sqm::Policy { links, priorities: c.qos.rules.iter().any(|r| r.enabled) }).unwrap_or_default() + "\n",
             purpose: "Traffic shaper (CAKE) speeds per WAN".into(),
             secret: false,
         });

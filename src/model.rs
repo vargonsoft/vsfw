@@ -49,6 +49,8 @@ pub struct Config {
     pub ntp: Ntp,
     /// Smart queue management (CAKE) per WAN.
     pub sqm: Vec<Sqm>,
+    /// Firewall > Traffic Shaper: priorities and bandwidth limits.
+    pub qos: Qos,
     pub updates: Updates,
     pub notifications: Notifications,
     pub geoip: Geoip,
@@ -355,6 +357,94 @@ pub fn validate_updates(u: &Updates) -> Vec<String> {
     e
 }
 
+/// QoS priority classes: the key, the label, and the DSCP value that puts traffic in
+/// CAKE's matching diffserv4 tin (Voice, Video, Best Effort, Bulk).
+pub const QOS_PRIORITIES: &[(&str, &str, u8)] = &[
+    ("highest", "Highest: calls, games, DNS", 46),
+    ("high", "High: video calls, streaming", 34),
+    ("normal", "Normal", 0),
+    ("low", "Low: backups, downloads, updates", 8),
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct Qos {
+    /// First match wins.
+    pub rules: Vec<QosRule>,
+    pub limits: Vec<BandwidthLimit>,
+}
+
+/// A priority for connections through a WAN, matched on the upload side: the LAN
+/// host (before outbound NAT) and the remote end.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct QosRule {
+    pub enabled: bool,
+    /// A QOS_PRIORITIES key.
+    pub priority: String,
+    /// Address spec of the LAN side ("any" or empty: any).
+    pub local: String,
+    /// Address spec of the internet side.
+    pub remote: String,
+    /// any | tcp | udp | tcp/udp
+    pub protocol: String,
+    /// Port, range or port alias: the remote port of connections from the LAN, or the
+    /// local port of a forwarded service.
+    pub port: String,
+    pub description: String,
+}
+
+/// A speed cap on internet traffic of hosts: each host on its own, or all together.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct BandwidthLimit {
+    pub enabled: bool,
+    /// Address spec: host, network, interface subnet or alias.
+    pub target: String,
+    /// Each host gets the speeds (true), or the hosts share them (false).
+    pub per_host: bool,
+    /// kbit/s; 0 = not limited.
+    pub download_kbit: u32,
+    pub upload_kbit: u32,
+    pub description: String,
+}
+
+fn spec_or_any(s: &str) -> &str {
+    if s.is_empty() { "any" } else { s }
+}
+
+pub fn validate_qos_rule(c: &Config, r: &QosRule) -> Vec<String> {
+    let mut e = vec![];
+    if !QOS_PRIORITIES.iter().any(|p| p.0 == r.priority) {
+        e.push(format!("Unknown priority '{}'.", r.priority));
+    }
+    for (what, a) in [("Local hosts", &r.local), ("Remote hosts", &r.remote)] {
+        e.extend(check_addr(c, spec_or_any(a)).map(|m| format!("{what}: {m}")));
+    }
+    if !["any", "tcp", "udp", "tcp/udp"].contains(&r.protocol.as_str()) {
+        e.push(format!("Unknown protocol '{}'.", r.protocol));
+    }
+    if !r.port.is_empty() && r.protocol == "any" {
+        e.push("A port needs TCP or UDP.".into());
+    }
+    e.extend(check_port(c, &r.port).map(|m| format!("Port: {m}")));
+    e
+}
+
+pub fn validate_bandwidth_limit(c: &Config, l: &BandwidthLimit) -> Vec<String> {
+    let mut e = vec![];
+    e.extend(check_addr(c, spec_or_any(&l.target)).map(|m| format!("Hosts: {m}")));
+    if l.download_kbit == 0 && l.upload_kbit == 0 {
+        e.push("Enter the download or upload limit.".into());
+    }
+    for (what, v) in [("download", l.download_kbit), ("upload", l.upload_kbit)] {
+        if v != 0 && !(64..=10_000_000).contains(&v) {
+            e.push(format!("The {what} limit must be between 0.064 and 10000 Mbit/s."));
+        }
+    }
+    e
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(default)]
 pub struct Sqm {
@@ -563,6 +653,7 @@ impl Default for Config {
             default_wan4: String::new(),
             default_wan6: String::new(),
             sqm: vec![],
+            qos: Qos::default(),
             updates: Updates::default(),
             notifications: Notifications::default(),
             geoip: Geoip::default(),
@@ -2844,6 +2935,12 @@ pub fn validate(c: &Config) -> Vec<String> {
     e.extend(validate_certificate(c));
     for q in &c.sqm {
         e.extend(validate_sqm(c, q));
+    }
+    for (n, r) in c.qos.rules.iter().enumerate().filter(|(_, r)| r.enabled) {
+        e.extend(validate_qos_rule(c, r).into_iter().map(|m| format!("Priority rule {}: {m}", n + 1)));
+    }
+    for (n, l) in c.qos.limits.iter().enumerate().filter(|(_, l)| l.enabled) {
+        e.extend(validate_bandwidth_limit(c, l).into_iter().map(|m| format!("Bandwidth limit {}: {m}", n + 1)));
     }
     for o in &c.dns.domain_overrides {
         e.extend(validate_domain_override(o).into_iter().map(|m| format!("DNS domain override {}: {m}", o.domain)));
