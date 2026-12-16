@@ -24,12 +24,14 @@ const MIN_SAMPLES: usize = 5;
 /// steadily: the link is often not passing traffic yet, or passes some and drops some
 /// while the upstream router settles. Beyond this, losses count: a gateway that never
 /// answers steadily is judged on everything.
-const WARMUP: usize = 15;
+const WARMUP: usize = 30;
 /// Replies in a row that end the warm-up.
 const STEADY: usize = 5;
 
-/// Whether a sample counts: until STEADY replies in a row, losses do not (up to WARMUP
-/// of them); replies always do.
+/// Whether a sample counts: until STEADY prompt replies in a row (under `slow_ms`),
+/// losses and slow replies do not (up to WARMUP of them): after a cold start the first
+/// replies can take seconds while the link and the upstream router settle. Prompt
+/// replies always count.
 #[derive(Default)]
 pub struct Warmup {
     done: bool,
@@ -38,11 +40,11 @@ pub struct Warmup {
 }
 
 impl Warmup {
-    pub fn counts(&mut self, sample: Option<f64>) -> bool {
+    pub fn counts(&mut self, sample: Option<f64>, slow_ms: f64) -> bool {
         if self.done {
             return true;
         }
-        if sample.is_some() {
+        if sample.is_some_and(|ms| ms < slow_ms) {
             self.run += 1;
             self.done = self.run >= STEADY;
             return true;
@@ -236,7 +238,7 @@ fn watch_target(t: Target, th: crate::model::GatewayMonitor, state: Arc<Mutex<Ve
         for line in BufReader::new(out).lines() {
             let Ok(line) = line else { break };
             let Some(sample) = parse_ping(&line) else { continue };
-            if !warmup.counts(sample) {
+            if !warmup.counts(sample, th.latency_high as f64) {
                 continue;
             }
             if samples.len() == WINDOW {
@@ -346,16 +348,26 @@ mod tests {
         // count once STEADY replies came in a row.
         let mut w = Warmup::default();
         let s = Some(5.0);
-        let got: Vec<bool> = [None, None, None, s, s, s, s, s, None].into_iter().map(|x| w.counts(x)).collect();
+        let got: Vec<bool> = [None, None, None, s, s, s, s, s, None].into_iter().map(|x| w.counts(x, 200.0)).collect();
         assert_eq!(got, [false, false, false, true, true, true, true, true, true]);
         // As seen on a router after a restart: one reply, then losses while the upstream
         // settles, then steady replies. None of those losses count.
         let mut w = Warmup::default();
-        let got: Vec<bool> = [s, None, None, None, s, None, s, s, s, s, s, None].into_iter().map(|x| w.counts(x)).collect();
+        let got: Vec<bool> = [s, None, None, None, s, None, s, s, s, s, s, None].into_iter().map(|x| w.counts(x, 200.0)).collect();
         assert_eq!(got, [true, false, false, false, true, false, true, true, true, true, true, true]);
+        // As seen after a cold start: replies seconds late at first, a loss, then prompt
+        // replies. The slow ones do not count either.
+        let mut w = Warmup::default();
+        let slow = Some(2746.0);
+        let got: Vec<bool> = [slow, Some(1900.0), None, slow, s, s, s, s, s, Some(900.0)].into_iter().map(|x| w.counts(x, 200.0)).collect();
+        assert_eq!(got, [false, false, false, false, true, true, true, true, true, true]);
         // A gateway that never answers: after WARMUP lost pings, they count.
         let mut w = Warmup::default();
-        let n = (0..WARMUP + 5).filter(|_| w.counts(None)).count();
+        let n = (0..WARMUP + 5).filter(|_| w.counts(None, 200.0)).count();
+        assert_eq!(n, 5);
+        // A gateway that is always slow: after WARMUP slow replies, they count.
+        let mut w = Warmup::default();
+        let n = (0..WARMUP + 5).filter(|_| w.counts(Some(900.0), 200.0)).count();
         assert_eq!(n, 5);
     }
 
