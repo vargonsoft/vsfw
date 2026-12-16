@@ -184,7 +184,7 @@ fn local(c: &Config, mac: &[u8]) -> Markup {
         .map(|n| (n["dst"].as_str().unwrap_or("").to_string(), n["dev"].as_str().unwrap_or("").to_string(), n["state"].as_array().and_then(|s| s.first()).and_then(|s| s.as_str()).unwrap_or("").to_lowercase()))
         .collect();
     let wifi: Vec<super::wireless::Station> = super::wireless::all_stations(c).into_iter().filter(|s| s.mac.eq_ignore_ascii_case(&m)).collect();
-    let usage = crate::usage::Usage::load(std::path::Path::new(crate::usage::USAGE_FILE));
+    let usage = crate::usage::Usage::load(&crate::usage::usage_file());
     let used = usage.devices.get(&m);
     let day = usage.totals(86400, now).into_iter().find(|r| r.0 == &m).map(|r| (r.2, r.3));
     let nothing = own.is_empty() && maps.is_empty() && leases.is_empty() && neigh.is_empty() && wifi.is_empty() && used.is_none();

@@ -15,6 +15,11 @@ use std::path::Path;
 use std::process::Command;
 
 pub const USAGE_FILE: &str = "/var/lib/vsfw/usage.json";
+
+/// The file the web interface reads: USAGE_FILE, or VSFW_USAGE_FILE (development).
+pub fn usage_file() -> std::path::PathBuf {
+    std::env::var_os("VSFW_USAGE_FILE").map(Into::into).unwrap_or_else(|| USAGE_FILE.into())
+}
 pub const TABLE: &str = "vsfw_usage";
 /// (set, upload): bytes from the client (upload) or to it (download).
 pub const SETS: &[(&str, bool)] = &[("tx4", true), ("tx6", true), ("rx4", false), ("rx6", false)];
@@ -96,6 +101,40 @@ impl Usage {
                 d.hours.pop_front();
             }
         }
+    }
+
+    /// Download and upload rates (bits per second) over the last `secs` seconds, for one
+    /// device or (None) all together: (step, [(bucket start, down, up)]). By the minute
+    /// for the last hour, else by the hour. Every bucket of the range is there, zero
+    /// when nothing was counted. The current bucket is averaged over its time so far.
+    pub fn series(&self, key: Option<&str>, secs: u64, now: u64) -> (u64, Vec<(u64, f64, f64)>) {
+        let step = if secs <= 3600 { 60 } else { 3600 };
+        let last = now - now % step;
+        let first = last.saturating_sub(secs) + step;
+        let n = ((last - first) / step + 1) as usize;
+        let mut sums = vec![(0u64, 0u64); n];
+        for (k, d) in &self.devices {
+            if key.is_some_and(|w| w != k) {
+                continue;
+            }
+            for b in if step == 60 { &d.minutes } else { &d.hours } {
+                if b.0 >= first && b.0 <= last {
+                    let i = ((b.0 - first) / step) as usize;
+                    sums[i].0 += b.1;
+                    sums[i].1 += b.2;
+                }
+            }
+        }
+        let pts = sums
+            .iter()
+            .enumerate()
+            .map(|(i, (dn, up))| {
+                let t = first + i as u64 * step;
+                let span = if t == last { now.saturating_sub(t).clamp(60, step) } else { step } as f64;
+                (t, *dn as f64 * 8.0 / span, *up as f64 * 8.0 / span)
+            })
+            .collect();
+        (step, pts)
     }
 
     /// Bytes (down, up) of each device in the last `secs` seconds, most first.
@@ -201,6 +240,30 @@ pub fn collect_once(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn series_fills_and_sums() {
+        let mut u = Usage::default();
+        let now = 1_800_000_000 - 1_800_000_000 % 3600 + 1800; // half past an hour
+        for (k, dn) in [("aa", 3600u64), ("bb", 7200)] {
+            let mut d = Device::default();
+            d.hours.push_back(Bucket(now - 1800 - 3 * 3600, dn, 0));
+            d.hours.push_back(Bucket(now - 1800, dn, 450));
+            d.minutes.push_back(Bucket(now - 60, 60, 0));
+            u.devices.insert(k.into(), d);
+        }
+        let (step, pts) = u.series(None, 86400, now);
+        assert_eq!((step, pts.len()), (3600, 24));
+        // Three hours ago: 10800 bytes in an hour = 24 bit/s; the rest of the past empty.
+        assert_eq!(pts[20], (now - 1800 - 3 * 3600, 24.0, 0.0));
+        assert_eq!(pts[19].1 + pts[21].1 + pts[22].1, 0.0);
+        // The current hour, half over: 10800 bytes and 900 bytes in 1800 s.
+        assert_eq!(pts[23], (now - 1800, 48.0, 4.0));
+        let (_, one) = u.series(Some("aa"), 86400, now);
+        assert_eq!(one[23].1, 16.0);
+        let (step, pts) = u.series(None, 3600, now);
+        assert_eq!((step, pts.len(), pts[58].1), (60, 60, 16.0));
+    }
 
     #[test]
     fn parses_reset_output() {

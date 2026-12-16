@@ -224,7 +224,7 @@ document.addEventListener("change", (e) => {
   };
   const timeLabel = (t, range, span) => {
     const d = new Date(t * 1000);
-    if (range === "month") return d.toLocaleDateString([], { month: "short", day: "numeric" });
+    if (range === "month" || range === "week") return d.toLocaleDateString([], { month: "short", day: "numeric" });
     return d.toLocaleTimeString([], span < 600 ? { hour: "2-digit", minute: "2-digit", second: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
   };
 
@@ -268,10 +268,11 @@ document.addEventListener("change", (e) => {
       const t = t0 + ((t1 - t0) * i) / ticks;
       el("text", { x: x(t), y: H - 4, "text-anchor": i === 0 ? "start" : i === ticks ? "end" : "middle", class: "axis" }, svg).textContent = label(t);
     }
-    // Break the lines where samples are missing (the web interface was not running).
+    // Break the lines where samples are missing (the web interface was not running);
+    // data with "zero" set has every bucket, so a line never breaks.
     const segs = [[]];
     pts.forEach((p, i) => {
-      if (i > 0 && p[0] - pts[i - 1][0] > data.step * 2.5) segs.push([]);
+      if (!data.zero && i > 0 && p[0] - pts[i - 1][0] > data.step * 2.5) segs.push([]);
       segs[segs.length - 1].push(p);
     });
     for (const [k, cls] of [[1, "in"], [2, "out"]]) {
@@ -304,9 +305,10 @@ document.addEventListener("change", (e) => {
       const d = new Date(best[0] * 1000);
       tip.innerHTML = "";
       const head = document.createElement("div");
-      head.textContent = range === "month" ? d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : d.toLocaleTimeString();
+      head.textContent = range === "month" || range === "week" ? d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : d.toLocaleTimeString();
       tip.appendChild(head);
-      for (const [cls, name, v] of [["key-in", "In", best[1]], ["key-out", "Out", best[2]]]) {
+      const [nIn, nOut] = (box.dataset.names || "In,Out").split(",");
+      for (const [cls, name, v] of [["key-in", nIn, best[1]], ["key-out", nOut, best[2]]]) {
         const row = document.createElement("div");
         const k = document.createElement("span");
         k.className = "key " + cls;
@@ -339,7 +341,8 @@ document.addEventListener("change", (e) => {
 
   async function load(box) {
     try {
-      const r = await fetch(`/status/traffic/data?dev=${encodeURIComponent(box.dataset.dev)}&range=${box.dataset.range}`);
+      // data-src: another source of the same data (Client Usage).
+      const r = await fetch(box.dataset.src || `/status/traffic/data?dev=${encodeURIComponent(box.dataset.dev)}&range=${box.dataset.range}`);
       if (sessionEnded(r)) return;
       if (!r.ok) return;
       const data = await r.json();
@@ -355,7 +358,8 @@ document.addEventListener("change", (e) => {
 
   const boxes = [...document.querySelectorAll(".traffic-chart")];
   boxes.forEach(load);
-  const live = boxes.filter((b) => b.dataset.range !== "month");
+  // Client Usage (data-src) changes once a minute: drawn when the page opens.
+  const live = boxes.filter((b) => b.dataset.range !== "month" && !b.dataset.src);
   // The dashboard's "live" charts gain a point each second, the hour charts every 5 s.
   const every = live.some((b) => b.dataset.range === "live") ? 1000 : live.some((b) => b.dataset.range === "hour") ? 5000 : 60000;
   let inflight = false;

@@ -4,7 +4,7 @@
 use super::ui::*;
 use super::*;
 use crate::model::*;
-use crate::usage::{RANGES, USAGE_FILE, Usage};
+use crate::usage::{RANGES, Usage};
 use axum::Extension;
 use axum::extract::Query;
 use maud::{Markup, html};
@@ -51,17 +51,22 @@ fn names(c: &Config) -> HashMap<String, String> {
     m
 }
 
-fn body(c: &Config, range: &str) -> Markup {
+fn body(c: &Config, range: &str, device: &str) -> Markup {
     let (id, label, secs) = RANGES.iter().find(|r| r.0 == range).copied().unwrap_or(RANGES[1]);
-    let u = Usage::load(std::path::Path::new(USAGE_FILE));
+    let u = Usage::load(&crate::usage::usage_file());
     let now = crate::apply::now();
     let rows = u.totals(secs, now);
     let names = names(c);
     let (all_dn, all_up) = rows.iter().fold((0, 0), |(a, b), r| (a + r.2, b + r.3));
     let top = rows.first().map(|r| r.2 + r.3).unwrap_or(0).max(1);
-    let tabs_list: Vec<(&str, String)> = RANGES.iter().map(|r| (r.1, format!("{HERE}?range={}", r.0))).collect();
+    // One device's graph (its key: a MAC address, or "ip " and an address).
+    let dev = u.devices.get(device).map(|d| (device, d));
+    let dq = |k: &str| format!("&device={}", super::leases::enc(k));
+    let dsuffix = dev.map(|(k, _)| dq(k)).unwrap_or_default();
+    let tabs_list: Vec<(&str, String)> = RANGES.iter().map(|r| (r.1, format!("{HERE}?range={}{dsuffix}", r.0))).collect();
     let tab_refs: Vec<(&str, &str)> = tabs_list.iter().map(|(l, h)| (*l, h.as_str())).collect();
-    let active = format!("{HERE}?range={id}");
+    let active = format!("{HERE}?range={id}{dsuffix}");
+    let dev_name = |k: &str, d: &crate::usage::Device| names.get(&d.mac).cloned().unwrap_or_else(|| k.trim_start_matches("ip ").to_string());
     let running = u.updated > 0 && now.saturating_sub(u.updated) < 300;
     html! {
         (tabs(&tab_refs, &active))
@@ -77,6 +82,21 @@ fn body(c: &Config, range: &str) -> Markup {
                 @else { "The counts are not current: service vsfw-usage last saved them " (super::backup::when(u.updated)) ". See Status > Services." }
             }
         }
+        @let (chart_title, chart_label) = match dev {
+            Some((k, d)) => (format!("{}: {label}", dev_name(k, d)), dev_name(k, d)),
+            None => (format!("All clients: {label}"), "all clients".to_string()),
+        };
+        div.panel {
+            div.panel-heading {
+                (chart_title)
+                @if dev.is_some() { a.small href={ (HERE) "?range=" (id) } { "All clients" } }
+            }
+            div.panel-body {
+                div.traffic-chart data-src={ (HERE) "/data?range=" (id) (dsuffix) } data-range=(id) data-names="Download,Upload" aria-label={ "Internet traffic of " (chart_label) } {}
+                p.help { "Average rate " @if secs <= 3600 { "each minute" } @else { "each hour" } ": download (to the client) and upload. "
+                    @if dev.is_none() { "Select a device in the table for its own graph." } }
+            }
+        }
         (panel_flush(&format!("{label}: {} down, {} up", bytes(all_dn), bytes(all_up)), html! {
             table.table {
                 thead { tr { th { "Device" } th { "Addresses" } th { "Download" } th { "Upload" } th { "Total" } th.w-bar { "Share" } } }
@@ -84,7 +104,7 @@ fn body(c: &Config, range: &str) -> Markup {
                     @if rows.is_empty() { (empty_row(6, "No traffic counted in this period.")) }
                     @for (key, d, dn, up) in &rows {
                         @let name = names.get(&d.mac).cloned().unwrap_or_default();
-                        tr {
+                        tr data-href={ (HERE) "?range=" (id) (dq(key)) } tabindex="0" title="Graph of this device" class=[dev.is_some_and(|(k, _)| k == key.as_str()).then_some("selected")] {
                             td data-sort=(if name.is_empty() { key.to_string() } else { name.to_lowercase() }) {
                                 @if !name.is_empty() { (name) br; }
                                 @if !d.mac.is_empty() { span.mono.small.muted { (super::maclookup::link(&d.mac)) } } @else if name.is_empty() { span.muted { "VPN or other routed client" } }
@@ -121,8 +141,23 @@ pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>, Query(q): 
     let ctx = st.ctx(&s).await;
     let c = st.config().await;
     let range = q.get("range").cloned().unwrap_or_else(|| "day".into());
-    let b = tokio::task::spawn_blocking(move || body(&c, &range)).await.unwrap_or_default();
+    let device = q.get("device").cloned().unwrap_or_default();
+    let b = tokio::task::spawn_blocking(move || body(&c, &range, &device)).await.unwrap_or_default();
     html(page(&ctx, &["Status", "Client Usage"], b))
+}
+
+/// The graph's data: {step, points: [[time, download, upload]]} in bits per second.
+pub async fn data(Query(q): Query<F>) -> Response {
+    let secs = RANGES.iter().find(|r| Some(r.0) == q.get("range").map(String::as_str)).map(|r| r.2).unwrap_or(RANGES[1].2);
+    let device = q.get("device").cloned();
+    let body = tokio::task::spawn_blocking(move || {
+        let u = Usage::load(&crate::usage::usage_file());
+        let (step, pts) = u.series(device.as_deref(), secs, crate::apply::now());
+        serde_json::json!({ "step": step, "zero": true, "points": pts.iter().map(|p| [p.0 as f64, p.1.round(), p.2.round()]).collect::<Vec<_>>() }).to_string()
+    })
+    .await
+    .unwrap_or_default();
+    ([(axum::http::header::CONTENT_TYPE, "application/json"), (axum::http::header::CACHE_CONTROL, "no-store")], body).into_response()
 }
 
 #[cfg(test)]

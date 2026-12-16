@@ -615,3 +615,7 @@ details.addr-more[open] > summary { color: var(--muted); }
 /* A MAC address linked to Diagnostics > MAC Lookup: its own color, a dotted underline. */
 a.mac-link { color: inherit; text-decoration: underline dotted; text-underline-offset: 2px; }
 a.mac-link:hover { color: var(--primary); }
+
+/* Client Usage: the device whose graph is shown. */
+.table tr.selected > td { background: var(--row-hover); }
+.table tr.selected > td:first-child { box-shadow: inset 3px 0 0 var(--primary); }
