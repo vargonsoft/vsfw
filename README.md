@@ -2,8 +2,7 @@
 
 # vsfw
 
-A firewall and router for Debian 13 with a web interface in the style of
-pfSense.
+A firewall and router for Debian 13, managed from a web interface.
 
 vsfw keeps the whole configuration in one file, `/etc/vsfw/config.toml`, and
 generates the system files that implement it:
@@ -89,7 +88,7 @@ vsfw imports a pfSense `config.xml` and reports anything it cannot carry over.
 
 ## Screenshots
 
-From a test install of the 2026.12.15.108 release, with the synthetic pfSense
+From a test install of the 2026.12.15.108 release, with the synthetic sample
 configuration from `tests/fixtures` imported.
 
 | | |

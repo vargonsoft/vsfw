@@ -3,7 +3,7 @@
 <pfsense>
 	<version>24.6</version>
 	<system>
-		<hostname>pfSense</hostname>
+		<hostname>firewall</hostname>
 		<domain>example.test</domain>
 		<timezone>America/New_York</timezone>
 		<dnsserver>9.9.9.9</dnsserver>

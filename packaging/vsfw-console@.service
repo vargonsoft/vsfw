@@ -1,4 +1,4 @@
-# The vsfw console menu on a terminal in place of the login prompt (like pfSense):
+# The vsfw console menu on a terminal in place of the login prompt:
 #   sudo systemctl enable --now vsfw-console@tty1       (screen and keyboard)
 #   sudo systemctl enable --now vsfw-console@ttyS0      (serial port)
 # Not enabled by the package: the menu asks for no password and includes a root

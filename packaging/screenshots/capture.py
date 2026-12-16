@@ -153,7 +153,6 @@ try:
     pw = secrets.token_urlsafe(12)
     vm.send("stty echo; base64 -d /tmp/s.b64 | gunzip > /tmp/s.xml"
             " && vsfw import /tmp/s.xml --map vtnet1=enp0s2 --map vtnet0=enp0s3 -o /etc/vsfw/config.toml"
-            " && sed -i '/^\\[system\\]/,/^\\[/ s/^hostname = .*/hostname = \"firewall\"/' /etc/vsfw/config.toml"
             # The VM's WAN is QEMU's private 10.0.2.0/24: blocking private sources there would
             # drop the gateway's replies. The sample's monitor address (192.0.2.53) answers
             # nothing; the gateway itself is monitored instead.

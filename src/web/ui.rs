@@ -1,4 +1,4 @@
-//! Page layout and form helpers: the pfSense-style chrome around every page.
+//! Page layout and form helpers: the chrome around every page.
 
 use crate::model::{Addr, Config, Interface, User, parse_addr};
 use maud::{DOCTYPE, Markup, PreEscaped, html};

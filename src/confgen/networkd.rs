@@ -165,7 +165,7 @@ fn network(c: &Config, i: &Interface) -> String {
     }
     if dhcp4 {
         l!("[DHCPv4]");
-        l!("# Identify by MAC address, as pfSense's DHCP client does, so the upstream server keeps the lease.");
+        l!("# Identify by MAC address, so the upstream server keeps the lease.");
         l!("ClientIdentifier=mac");
         l!("UseDNS=yes");
         l!("UseNTP=no");
@@ -206,7 +206,7 @@ fn network(c: &Config, i: &Interface) -> String {
     if track {
         let up = c.iface(&i.track_interface).map(|w| w.device.clone()).unwrap_or_default();
         l!("[DHCPPrefixDelegation]");
-        l!("# Take a /64 from {}'s delegated prefix (pfSense: Track Interface).", i.track_interface);
+        l!("# Take a /64 from {}'s delegated prefix (Track Interface).", i.track_interface);
         l!("UplinkInterface={up}");
         l!("SubnetId={}", i.track_prefix_id);
         l!("Announce=no");

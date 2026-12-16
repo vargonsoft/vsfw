@@ -34,7 +34,7 @@ use model::Config;
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
-#[command(name = "vsfw", version = env!("VSFW_VERSION"), about = "pfSense-style firewall manager for Debian")]
+#[command(name = "vsfw", version = env!("VSFW_VERSION"), about = "Firewall and router manager for Debian")]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,

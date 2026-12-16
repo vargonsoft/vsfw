@@ -9,7 +9,7 @@ pub fn sysctl(_c: &Config) -> String {
         "# {HEADER}
 net.ipv4.ip_forward = 1
 net.ipv6.conf.all.forwarding = 1
-# Ignore ICMP redirects and source-routed packets, as pfSense does.
+# Ignore ICMP redirects and source-routed packets.
 net.ipv4.conf.all.accept_redirects = 0
 net.ipv4.conf.all.send_redirects = 0
 net.ipv4.conf.all.accept_source_route = 0

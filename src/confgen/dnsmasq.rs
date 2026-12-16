@@ -1,5 +1,5 @@
 //! dnsmasq: DNS forwarder, DHCPv4, DHCPv6 and router advertisements in one
-//! daemon (pfSense needed dnsmasq + ISC dhcpd + radvd for the same job).
+//! daemon.
 
 use super::{GEN_DIR, HEADER};
 use crate::model::*;
@@ -219,7 +219,7 @@ pub fn generate(c: &Config) -> String {
             if !s.dns_servers.is_empty() {
                 l!("dhcp-option=tag:{tag},option:dns-server,{}", s.dns_servers.join(","));
             }
-            // pfSense registered static mappings in DNS even while the device was offline.
+            // Static mappings are in DNS even while the device is offline.
             if dns.enabled && dns.register_dhcp && is_hostname(&s.hostname) && !s.ip.is_empty() && !domain.is_empty() {
                 // A DHCPv6 static mapping with the same name: the short name in a host-record
                 // makes dnsmasq try to give that IPv6-only entry this IPv4 address and log
@@ -370,7 +370,7 @@ mod tests {
         c.dns.secondaries = vec!["10.20.30.51".into(), "10.20.30.52".into()];
         let s = generate(&c);
         assert!(s.contains(
-            "auth-server=pfSense.example.test\n\
+            "auth-server=firewall.example.test\n\
              auth-zone=example.test,10.20.30.0/24,10.40.0.0/24,ens19/6,ens19.10/6\n\
              auth-soa=0,hostmaster.example.test,60,30,604800\n\
              auth-peer=10.20.30.51,10.20.30.52\n"

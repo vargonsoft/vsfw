@@ -444,7 +444,7 @@ impl Default for StaticRoute {
     }
 }
 
-/// Thresholds for gateway monitoring (pfSense: System > Routing > Gateways > Advanced).
+/// Thresholds for gateway monitoring.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct GatewayMonitor {
@@ -980,7 +980,7 @@ impl Interface {
     }
 }
 
-/// A named list of addresses or ports, usable in rules (pfSense aliases).
+/// A named list of addresses or ports, usable in rules.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Alias {
@@ -2299,7 +2299,7 @@ pub fn is_iface_id(s: &str) -> bool {
         && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
-/// Alias names, as pfSense allows: letters, digits and _, not starting with a digit.
+/// Alias names: letters, digits and _, not starting with a digit.
 pub fn is_alias_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 31

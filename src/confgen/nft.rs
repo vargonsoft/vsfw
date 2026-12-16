@@ -1,4 +1,4 @@
-//! nftables ruleset, modelled on pfSense's behaviour:
+//! nftables ruleset:
 //! - default deny inbound on every interface; rules are per interface, first match wins
 //! - an interface's rules apply both to traffic to the firewall and through it
 //! - "block private networks" / "block bogons" are checked first where enabled
@@ -161,7 +161,7 @@ struct Parts {
     sched: Option<(String, Vec<String>)>,
 }
 
-/// One pfSense-style rule becomes one nft rule per address family. `prefix` is an
+/// One firewall rule becomes one nft rule per address family. `prefix` is an
 /// extra match (floating rules: the interfaces), `sfx` keeps names apart.
 fn rule_parts(r: &Rule, idx: usize, c: &Config, prefix: &str, sfx: &str) -> Parts {
     let label = if r.description.is_empty() { format!("rule {}", idx + 1) } else { r.description.clone() };

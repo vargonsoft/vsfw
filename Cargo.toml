@@ -5,7 +5,7 @@ version = "0.0.0"
 authors = ["Ash Gandhi"]
 license = "GPL-3.0-only"
 edition = "2024"
-description = "pfSense-style web UI and config manager for a Debian firewall"
+description = "Web interface and configuration manager for a Debian firewall and router"
 
 [dependencies]
 anyhow = "1.0.105"
