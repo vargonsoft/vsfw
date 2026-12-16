@@ -625,3 +625,8 @@ svg.spark .spark-up { fill: none; stroke: var(--series-out); stroke-width: 1.5; 
 .table tr.usage-row[aria-expanded="true"] > td { background: var(--row-hover); border-bottom-color: transparent; }
 .table tr.usage-row[aria-expanded="true"] > td:first-child { box-shadow: inset 3px 0 0 var(--primary); }
 .table tr.row-detail > td { background: var(--row-hover); padding-top: .25rem; }
+
+/* Firewall log: only the addresses break anywhere (tables' default), so they wrap
+   before the short columns (interfaces, protocol, rule) do. */
+.log-table td { overflow-wrap: normal; }
+.log-table td.addr { overflow-wrap: anywhere; }

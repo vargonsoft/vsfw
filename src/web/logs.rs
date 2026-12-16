@@ -97,10 +97,11 @@ fn firewall_table(c: &Config, text: &str, action: &str) -> Markup {
                         tr {
                             td.mono.nowrap { (short_time(&e.time)) }
                             td { @if *pass { span.badge.badge-ok { "Pass" } } @else { span.badge.badge-bad { "Block" } } }
-                            td { (iface_name(c, &e.in_dev)) }
-                            td { @if !e.out_dev.is_empty() { (iface_name(c, &e.out_dev)) } }
-                            td.mono { (endpoint(&e.src, &e.sport)) }
-                            td.mono {
+                            // Interface names stay on one line; long (IPv6) addresses wrap instead.
+                            td.nowrap { (iface_name(c, &e.in_dev)) }
+                            td.nowrap { @if !e.out_dev.is_empty() { (iface_name(c, &e.out_dev)) } }
+                            td.mono.addr { (endpoint(&e.src, &e.sport)) }
+                            td.mono.addr {
                                 (endpoint(&e.dst, &e.dport))
                                 @if let Some(s) = service_name(&e.dport) { " " span.muted { (s.split(" (").next().unwrap_or(s)) } }
                             }
