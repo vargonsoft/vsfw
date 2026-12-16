@@ -20,21 +20,35 @@ pub const STATUS: &str = "/run/vsfw/gateways.json";
 const WINDOW: usize = 60;
 /// Samples needed before a status other than "pending" is given.
 const MIN_SAMPLES: usize = 5;
-/// Lost pings ignored after ping starts (a boot, a new gateway) until the first reply:
-/// the link is often not passing traffic yet. Beyond this, losses count: a gateway that
-/// never answers is down.
+/// Lost pings ignored after ping starts (a boot, a new gateway) until the link answers
+/// steadily: the link is often not passing traffic yet, or passes some and drops some
+/// while the upstream router settles. Beyond this, losses count: a gateway that never
+/// answers steadily is judged on everything.
 const WARMUP: usize = 15;
+/// Replies in a row that end the warm-up.
+const STEADY: usize = 5;
 
-/// Whether a sample counts: leading losses do not, up to WARMUP of them.
+/// Whether a sample counts: until STEADY replies in a row, losses do not (up to WARMUP
+/// of them); replies always do.
 #[derive(Default)]
 pub struct Warmup {
     done: bool,
     skipped: usize,
+    run: usize,
 }
 
 impl Warmup {
     pub fn counts(&mut self, sample: Option<f64>) -> bool {
-        if self.done || sample.is_some() || self.skipped >= WARMUP {
+        if self.done {
+            return true;
+        }
+        if sample.is_some() {
+            self.run += 1;
+            self.done = self.run >= STEADY;
+            return true;
+        }
+        self.run = 0;
+        if self.skipped >= WARMUP {
             self.done = true;
             return true;
         }
@@ -328,11 +342,17 @@ mod tests {
 
     #[test]
     fn warmup_skips_leading_losses() {
-        // A boot: three pings lost before the link passes traffic, then replies; later
-        // losses count.
+        // A boot: three pings lost before the link passes traffic, then replies; losses
+        // count once STEADY replies came in a row.
         let mut w = Warmup::default();
-        let got: Vec<bool> = [None, None, None, Some(5.0), None, Some(5.0)].into_iter().map(|x| w.counts(x)).collect();
-        assert_eq!(got, [false, false, false, true, true, true]);
+        let s = Some(5.0);
+        let got: Vec<bool> = [None, None, None, s, s, s, s, s, None].into_iter().map(|x| w.counts(x)).collect();
+        assert_eq!(got, [false, false, false, true, true, true, true, true, true]);
+        // As seen on a router after a restart: one reply, then losses while the upstream
+        // settles, then steady replies. None of those losses count.
+        let mut w = Warmup::default();
+        let got: Vec<bool> = [s, None, None, None, s, None, s, s, s, s, s, None].into_iter().map(|x| w.counts(x)).collect();
+        assert_eq!(got, [true, false, false, false, true, false, true, true, true, true, true, true]);
         // A gateway that never answers: after WARMUP lost pings, they count.
         let mut w = Warmup::default();
         let n = (0..WARMUP + 5).filter(|_| w.counts(None)).count();
