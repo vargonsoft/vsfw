@@ -213,8 +213,10 @@ pub fn check_release() -> Result<ReleaseState> {
         Ok(r) => {
             if newer(&r.version, env!("VSFW_VERSION")) {
                 println!("vsfw {} is available (running {}).", r.version, env!("VSFW_VERSION"));
+            } else if r.version == env!("VSFW_VERSION") {
+                println!("vsfw {} is the latest release.", r.version);
             } else {
-                println!("vsfw {} is the latest release.", env!("VSFW_VERSION"));
+                println!("No newer vsfw release: the latest is {} (running {}).", r.version, env!("VSFW_VERSION"));
             }
             Ok(state)
         }

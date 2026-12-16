@@ -161,7 +161,9 @@ enum Cmd {
         #[arg(long)]
         stop: bool,
     },
-    /// Debian updates: check, install [--security] [--reboot], start (in the background), reboot. Needs root.
+    /// Updates: Debian packages, and vsfw from its GitHub releases. Actions: check (package lists and the
+    /// latest release), install [--security] [--reboot] (a newer release too, unless --security), start
+    /// (install in the background), log, reboot. Needs root.
     Updates {
         action: String,
         #[arg(long)]
