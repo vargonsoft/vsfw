@@ -798,6 +798,7 @@ fn router(st: S) -> Router {
         .route("/system/updates/log", get(updates::log))
         .route("/system/updates/log/close", post(updates::close_log))
         .route("/system/updates/install", post(updates::install))
+        .route("/system/updates/install-vsfw", post(updates::install_vsfw))
         .route("/system/updates/reboot", post(updates::reboot))
         .route("/system/power", get(power::view))
         .route("/system/power/{op}", post(power::act))
@@ -987,6 +988,8 @@ pub async fn serve(cfg_path: PathBuf, state_dir: PathBuf, listen: Option<String>
         tls: std::sync::OnceLock::new(),
         acme_lock: tokio::sync::Mutex::new(()),
     });
+    // New vsfw releases: checked every hour (and when the dashboard or Updates opens).
+    updates::release_check_loop(st.clone());
     // Pick up config edits made outside the web interface within a couple of seconds.
     {
         let st = st.clone();

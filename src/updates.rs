@@ -196,11 +196,15 @@ fn get(agent: &ureq::Agent, url: &str, limit: u64) -> Result<Vec<u8>> {
 
 /// How old the last release check may get before the dashboard or System > Updates
 /// starts another one.
-pub const RELEASE_CHECK_EVERY: u64 = 6 * 3600;
+/// The automatic release check (the web interface, in the background).
+pub const RELEASE_CHECK_EVERY: u64 = 3600;
+/// Opening the dashboard or System > Updates checks right then, unless the last check
+/// is more recent than this.
+pub const RELEASE_CHECK_COOLDOWN: u64 = 60;
 
 impl ReleaseState {
-    pub fn due(&self, now: u64) -> bool {
-        now.saturating_sub(self.checked) >= RELEASE_CHECK_EVERY
+    pub fn due(&self, now: u64, every: u64) -> bool {
+        now.saturating_sub(self.checked) >= every
     }
 }
 
@@ -347,11 +351,33 @@ pub fn install(security_only: bool, reboot: bool, apply_dir: &std::path::Path) -
     Ok(())
 }
 
-/// "Install now" from the web interface: in a transient unit, so that a vsfw upgrade
-/// (which restarts the web interface) does not stop it.
-pub fn start_now() -> Result<()> {
+/// Install the newest vsfw release only, without Debian's updates: the package lists
+/// are refreshed (a release may need a new dependency) and an interrupted install is
+/// finished first. Skipped while an applied change waits for confirmation.
+pub fn install_vsfw(apply_dir: &std::path::Path) -> Result<()> {
+    if crate::apply::pending(apply_dir).is_some() {
+        println!("A configuration change waits for confirmation; vsfw is not updated now.");
+        return Ok(());
+    }
+    let state = check_release()?;
+    let Some(r) = state.update() else {
+        println!("vsfw {} is up to date.", env!("VSFW_VERSION"));
+        return Ok(());
+    };
+    apt(&["update"])?;
+    repair()?;
+    install_release(r)?;
+    apt(&["clean"])?;
+    Ok(())
+}
+
+/// "Install now" from the web interface (`what`: "install" for all updates,
+/// "install-vsfw" for vsfw only): in a transient unit, so that a vsfw upgrade (which
+/// restarts the web interface) does not stop it.
+pub fn start_now(what: &str) -> Result<()> {
+    let desc = if what == "install-vsfw" { "--description=vsfw: update vsfw now" } else { "--description=vsfw: install updates now" };
     let st = Command::new("systemd-run")
-        .args([&format!("--unit={NOW_UNIT}"), "--description=vsfw: install updates now", "--collect", crate::VSFW_BIN, "updates", "install"])
+        .args([&format!("--unit={NOW_UNIT}"), desc, "--collect", crate::VSFW_BIN, "updates", what])
         .status()?;
     if !st.success() {
         bail!("could not start the update (is one already running?)");
@@ -447,8 +473,9 @@ mod tests {
     #[test]
     fn release_check_due() {
         let r = ReleaseState { checked: 1_000_000, ..Default::default() };
-        assert!(!r.due(1_000_000 + RELEASE_CHECK_EVERY - 1) && r.due(1_000_000 + RELEASE_CHECK_EVERY));
-        assert!(ReleaseState::default().due(1_797_000_000), "never checked");
+        assert!(!r.due(1_000_000 + RELEASE_CHECK_EVERY - 1, RELEASE_CHECK_EVERY) && r.due(1_000_000 + RELEASE_CHECK_EVERY, RELEASE_CHECK_EVERY));
+        assert!(!r.due(1_000_000 + 59, RELEASE_CHECK_COOLDOWN) && r.due(1_000_000 + RELEASE_CHECK_COOLDOWN, RELEASE_CHECK_COOLDOWN));
+        assert!(ReleaseState::default().due(1_797_000_000, RELEASE_CHECK_EVERY), "never checked");
     }
 
     #[test]

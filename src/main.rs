@@ -330,7 +330,10 @@ fn main() -> Result<()> {
             // The release only (no package lists): started by the web pages when due.
             "check-release" => updates::check_release().map(|_| ()),
             "install" => updates::install(security, reboot, &apply_dir),
-            "start" => updates::start_now(),
+            // The newest vsfw release only, without Debian's updates.
+            "install-vsfw" => updates::install_vsfw(&apply_dir),
+            "start" => updates::start_now("install"),
+            "start-vsfw" => updates::start_now("install-vsfw"),
             // The latest "Install now" run, for the web interface (the journal needs root).
             "log" => {
                 print!("{}", updates::last_run_log(400));
@@ -340,7 +343,7 @@ fn main() -> Result<()> {
                 std::process::Command::new("systemctl").arg("reboot").status()?;
                 Ok(())
             }
-            _ => anyhow::bail!("unknown action '{action}' (check, check-release, install, start, log or reboot)"),
+            _ => anyhow::bail!("unknown action '{action}' (check, check-release, install, install-vsfw, start, start-vsfw, log or reboot)"),
         },
         Cmd::Power { action, id } => power::run(&action, id.as_deref()),
         Cmd::Swap { action } => match action.as_str() {

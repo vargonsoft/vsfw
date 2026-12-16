@@ -60,11 +60,15 @@ fn form(c: &Config, i: &Info, errs: &[String]) -> Markup {
             p.panel-note {
                 "Releases come from " a href="https://github.com/vargonsoft/vsfw/releases" target="_blank" rel="noopener" { "github.com/vargonsoft/vsfw" } ". "
                 @if r.checked > 0 { "Last checked " time data-ts=(r.checked) { (r.checked) } ". " }
-                "Checked again when this page or the dashboard is opened and the last check is more than six hours old. "
-                "Installing all updates includes a newer release: its package is checked against the release's SHA256SUMS, then installed with apt, and the vsfw services restart. "
+                "Checked every hour, and when this page or the dashboard is opened (at most once a minute). "
+                "A new release is installed on its own with Update vsfw, or with all updates. Its package is checked against the release's SHA256SUMS, then installed with apt, and the vsfw services restart. "
                 "Changes in how a new release generates the system files take effect at the next apply."
             }
             @if !r.error.is_empty() { div.alert.alert-danger { "The last check failed: " (r.error) } }
+            @if let Some(l) = r.update().filter(|_| !i.running) {
+                p { (post_text_btn("/system/updates/install-vsfw", &format!("Update vsfw to {}", l.version), "Install the new vsfw release only, without Debian's updates", "btn-primary btn-sm",
+                    Some(&format!("Update vsfw to {} now? Only vsfw is updated; the vsfw services restart.", l.version)))) }
+            }
         }))
         (panel_flush("Pending Debian Updates", html! {
             p.panel-note {
@@ -133,25 +137,43 @@ async fn show(st: &S, s: &Sess, errs: &[String]) -> Response {
 }
 
 pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
-    refresh_release(&st, &crate::updates::read_release_state());
+    check_release_now(&st).await;
     show(&st, &s, &[]).await
 }
 
-/// Start a release check in the background when the last one is older than
-/// RELEASE_CHECK_EVERY; at most one every ten minutes (GitHub out of reach, a failure).
-/// Its answer shows at the next page load.
-pub fn refresh_release(st: &S, r: &crate::updates::ReleaseState) {
+/// Check for a new release now, for a page about to show the answer (the dashboard,
+/// System > Updates), unless the last check is more recent than RELEASE_CHECK_COOLDOWN
+/// or one has started that recently. Waits a few seconds at most (GitHub slow or out of
+/// reach: a failed check is recorded too, so the next pages do not wait).
+pub async fn check_release_now(st: &S) {
+    if start_release_check(crate::updates::RELEASE_CHECK_COOLDOWN) {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(8), st.privileged(&["updates", "check-release"])).await;
+    }
+}
+
+/// The automatic check: every RELEASE_CHECK_EVERY, in the background (web interface start).
+pub fn release_check_loop(st: S) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(300));
+        loop {
+            tick.tick().await;
+            if start_release_check(crate::updates::RELEASE_CHECK_EVERY) {
+                let _ = st.privileged(&["updates", "check-release"]).await;
+            }
+        }
+    });
+}
+
+/// Whether a check is due (the last one at least `every` seconds old) and not started
+/// within the cooldown; if so, marks one as started.
+fn start_release_check(every: u64) -> bool {
     use std::sync::atomic::{AtomicU64, Ordering};
     static STARTED: AtomicU64 = AtomicU64::new(0);
     let now = crate::apply::now();
     let last = STARTED.load(Ordering::Relaxed);
-    if !r.due(now) || now.saturating_sub(last) < 600 || STARTED.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
-        return;
-    }
-    let st = st.clone();
-    tokio::spawn(async move {
-        let _ = st.privileged(&["updates", "check-release"]).await;
-    });
+    crate::updates::read_release_state().due(now, every)
+        && now.saturating_sub(last) >= crate::updates::RELEASE_CHECK_COOLDOWN
+        && STARTED.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok()
 }
 
 pub async fn save(State(st): State<S>, Extension(s): Extension<Sess>, Form(f): Form<F>) -> Response {
@@ -192,6 +214,13 @@ pub async fn check(State(st): State<S>, Extension(s): Extension<Sess>) -> Respon
     match st.privileged(&["updates", "check"]).await {
         Ok(_) => back(&st, &s, "/system/updates", "success", "Package lists downloaded; releases checked."),
         Err(e) => back(&st, &s, "/system/updates", "danger", format!("Checking failed: {}", e.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(""))),
+    }
+}
+
+pub async fn install_vsfw(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
+    match st.privileged(&["updates", "start-vsfw"]).await {
+        Ok(_) => back(&st, &s, "/system/updates", "success", "Updating vsfw in the background."),
+        Err(e) => back(&st, &s, "/system/updates", "danger", e.trim().to_string()),
     }
 }
 

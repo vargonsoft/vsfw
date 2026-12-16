@@ -68,8 +68,8 @@ pub async fn dashboard(State(st): State<S>, Extension(s): Extension<Sess>) -> Re
         tokio::task::spawn_blocking(move || devs.into_iter().map(|d| { let p = sysinfo::delegated(&d); (d, p) }).collect()).await.unwrap_or_default()
     };
 
+    super::updates::check_release_now(&st).await;
     let rel = crate::updates::read_release_state();
-    super::updates::refresh_release(&st, &rel);
     let body = html! {
         div.dash {
             div.dash-col {
