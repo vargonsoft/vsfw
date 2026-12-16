@@ -411,7 +411,8 @@ impl Con<'_> {
     fn menu(&self) -> Result<()> {
         // A clean screen with the logo, where the start-up screen had it: no boot
         // messages above the menu.
-        print!("\x1b[H\x1b[2J");
+        // The cursor too (the start-up screen hides it).
+        print!("\x1b[H\x1b[2J\x1b[?25h");
         print_banner();
         loop {
             self.status();
@@ -469,17 +470,90 @@ impl Con<'_> {
     }
 }
 
-pub const BANNER: &str = "\
-██╗   ██╗███████╗╔══════╗╔══╗    ╔══╗
-██║   ██║██╔════╝║╔═════╝║  ║    ║  ║
-██║   ██║███████╗║╚════╗ ║  ║ ╔╗ ║  ║
-╚██╗ ██╔╝╚════██║║╔════╝ ║  ║╔╝╚╗║  ║
- ╚████╔╝ ███████║║║      ╚╗ ╚╝  ╚╝ ╔╝
-  ╚═══╝  ╚══════╝╚╝       ╚══╝  ╚══╝ ";
+/// The logo: the shield (17 columns) and the lettering, 6 rows. Each shield row has a
+/// color map of the same length: B blue, O orange, W white, G green, space none.
+const SHIELD: [(&str, &str); 6] = [
+    ("▄███████████████▄", "BBBBBBBBBBBBBBBBB"),
+    ("██▌▄▄▄▄▄▄▄▄▄▄▄▐██", "BBOWWWWWWWWWWWOBB"),
+    ("██▌█▀       ▀█▐██", "BBOWG       OWOBB"),
+    ("▀█▌█ ┴┴┴┴┴┴┴ █▐█▀", "BBOW BBBBBBB WOBB"),
+    (" ▀█▄▀▀▀▀▀▀▀▀▀▄█▀ ", " BBOWWWWWWWWWOBB "),
+    ("    ▀▀█████▀▀    ", "    BBBBBBBBB    "),
+];
+/// "vsfw" as the web interface shows it: heavy lowercase, "vs" (the first 18 columns)
+/// orange and "fw" white. Half blocks: two pixels per row.
+const LETTERS: [&str; 6] = [
+    "                      ▄███              ",
+    "▄▄▄   ▄▄▄  ▄▄▄▄▄▄  ▄▄▄███▄ ▄▄▄   ▄   ▄▄▄",
+    "███   ███ ███  ▀▀▀ ▀▀███▀▀ ███  ███  ███",
+    " ██▄ ▄██   ▀████▄▄   ███    ██▄█████▄██ ",
+    "  ██▄██   ▄▄▄  ███   ███     ███▀ ▀███  ",
+    "   ███    ▀██▄▄██▀   ███     ▀█▀   ▀█▀  ",
+];
+const VS_COLUMNS: usize = 18;
+
+/// The logo's colors (the web interface's accent orange, the shield's blue, the
+/// port's green light).
+const ORANGE: (u8, u8, u8) = (0xe2, 0x53, 0x3c);
+const BLUE: (u8, u8, u8) = (0x53, 0x86, 0xe4);
+const GREEN: (u8, u8, u8) = (0x22, 0xc5, 0x5e);
+
+/// Is standard output a Linux virtual terminal (the screen), not a serial port or a
+/// terminal emulator?
+fn on_vt() -> bool {
+    std::fs::read_link("/proc/self/fd/1").is_ok_and(|p| p.to_string_lossy().strip_prefix("/dev/tty").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
+}
+
+/// The escape sequence for a color letter of the maps above. The screen has 16 colors:
+/// its brown, bright blue and bright green are set to the logo's colors (Linux's
+/// palette sequence) and used in bold, which is the bright half there. Elsewhere,
+/// 24-bit color, which terminal emulators show as is.
+fn color(c: char, vt: bool) -> String {
+    let rgb = |(r, g, b): (u8, u8, u8)| format!("\x1b[38;2;{r};{g};{b}m");
+    match (c, vt) {
+        ('O', true) => "\x1b[0;33m".into(),
+        ('B', true) => "\x1b[1;34m".into(),
+        ('G', true) => "\x1b[1;32m".into(),
+        ('W', true) => "\x1b[1;37m".into(),
+        ('O', false) => rgb(ORANGE),
+        ('B', false) => rgb(BLUE),
+        ('G', false) => rgb(GREEN),
+        ('W', false) => "\x1b[1;97m".into(),
+        _ => "\x1b[0m".into(),
+    }
+}
+
+/// The logo, in color, as rows of text with escape sequences.
+pub fn banner(vt: bool) -> Vec<String> {
+    SHIELD
+        .iter()
+        .zip(LETTERS)
+        .map(|((art, map), letters)| {
+            let mut out = String::new();
+            let mut cur = ' ';
+            let cells = art.chars().zip(map.chars()).chain("  ".chars().map(|c| (c, ' '))).chain(letters.chars().enumerate().map(|(i, c)| (c, if i < VS_COLUMNS { 'O' } else { 'W' })));
+            for (ch, c) in cells {
+                let c = if ch == ' ' { cur } else { c };
+                if c != cur {
+                    out += &color(c, vt);
+                    cur = c;
+                }
+                out.push(ch);
+            }
+            out + "\x1b[0m"
+        })
+        .collect()
+}
 
 fn print_banner() {
+    let vt = on_vt();
+    if vt {
+        let hex = |(r, g, b): (u8, u8, u8)| format!("{r:02x}{g:02x}{b:02x}");
+        // Palette entries: 3 brown, C bright blue, A bright green.
+        print!("\x1b]P3{}\x1b]PC{}\x1b]PA{}", hex(ORANGE), hex(BLUE), hex(GREEN));
+    }
     println!();
-    for l in BANNER.lines() {
+    for l in banner(vt) {
         println!("  {l}");
     }
 }
@@ -498,7 +572,8 @@ fn starting_what() -> &'static str {
 pub fn splash() -> Result<()> {
     use std::io::Write;
     let mut out = std::io::stdout();
-    print!("\x1b[H\x1b[2J");
+    // No cursor blinking after the "Starting" line.
+    print!("\x1b[H\x1b[2J\x1b[?25l");
     print_banner();
     println!("\n  vsfw {}\n", env!("VSFW_VERSION"));
     let t0 = std::time::Instant::now();
@@ -508,7 +583,7 @@ pub fn splash() -> Result<()> {
         let s = t0.elapsed().as_secs();
         let state = std::process::Command::new("systemctl").arg("is-system-running").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
         if state != "starting" && state != "initializing" || s > 600 {
-            println!("\r  Started.{:40}", "");
+            println!("\r  Started.{:40}\x1b[?25h", "");
             return Ok(());
         }
         print!("\r  {} {} ({s} s){:10}", spin[i % 4], starting_what(), "");
@@ -549,4 +624,39 @@ fn download(url: &str) -> Result<Vec<u8>> {
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(120))).build().into();
     let mut r = agent.get(url).call()?;
     Ok(r.body_mut().with_config().limit(256 * 1024 * 1024).read_to_vec()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn banner_rows_line_up() {
+        for (art, map) in SHIELD {
+            assert_eq!((art.chars().count(), map.chars().count()), (17, 17), "{art}");
+        }
+        assert!(LETTERS.iter().all(|l| l.chars().count() == LETTERS[0].chars().count()));
+        // Without the escape sequences, every row is as wide: shield, 2 spaces, letters.
+        let strip = |s: &str| {
+            let mut out = String::new();
+            let mut esc = false;
+            for c in s.chars() {
+                match (esc, c) {
+                    (false, '\x1b') => esc = true,
+                    (true, 'm') => esc = false,
+                    (false, c) => out.push(c),
+                    _ => {}
+                }
+            }
+            out
+        };
+        for vt in [true, false] {
+            let rows = banner(vt);
+            assert!(rows.iter().all(|r| strip(r).chars().count() == 17 + 2 + 40), "{rows:?}");
+            assert!(rows.iter().all(|r| r.ends_with("\x1b[0m")));
+        }
+        // "vs" orange, "fw" white.
+        assert!(banner(false)[1].contains("\x1b[38;2;226;83;60m▄▄▄"));
+        assert!(banner(true)[1].contains("\x1b[0;33m▄▄▄"));
+    }
 }
