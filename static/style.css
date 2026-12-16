@@ -29,7 +29,7 @@
   --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 1px 3px rgba(16, 24, 40, .08);
   color-scheme: light dark;
 }
-:root[data-theme="light"], :root[data-theme="paper"] { color-scheme: light; }
+:root[data-theme="light"], :root[data-theme="paper"], :root[data-theme="sage"] { color-scheme: light; }
 :root[data-theme="dark"], :root[data-theme="midnight"], :root[data-theme="contrast"],
 :root[data-theme="lagoon"], :root[data-theme="ember"] {
   color-scheme: dark;
@@ -112,6 +112,26 @@
   --primary-hover: #2353a8;
   --code-bg: #24201b;
   --code-text: #e8e1d4;
+}
+
+/* Sage: light, in soft grey-green. Buttons blue-teal, apart from the green of "OK". */
+:root[data-theme="sage"] {
+  --bg: #edf1ea;
+  --surface: #fbfcf9;
+  --surface-2: #f2f6ef;
+  --text: #1f2a22;
+  --muted: #66746a;
+  --border: #d5ded1;
+  --topbar: #213028;
+  --topbar-text: #e7efe9;
+  --topbar-hover: #2f4337;
+  --heading: #2b3c31;
+  --heading-text: #edf1ea;
+  --row-hover: #e9f0e5;
+  --primary: #2f6f8a;
+  --primary-hover: #255a71;
+  --code-bg: #18211b;
+  --code-text: #dbe5dd;
 }
 
 /* High contrast: white on black, bright colors, strong borders. */
