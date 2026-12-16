@@ -153,10 +153,11 @@ document.addEventListener("change", (e) => {
   if (!input.hidden) input.focus();
 });
 
-// Table rows with data-href open their edit page (clicks on controls excepted).
+// Table rows with data-href open their page (clicks on controls and on expandable
+// details, such as Client Usage's "and N more", excepted).
 document.addEventListener("click", (e) => {
   const tr = e.target.closest("tr[data-href]");
-  if (tr && !e.target.closest("a, button, form, input")) location.href = tr.dataset.href;
+  if (tr && !e.target.closest("a, button, form, input, select, textarea, label, details")) location.href = tr.dataset.href;
 });
 document.addEventListener("keydown", (e) => {
   const tr = e.target.closest && e.target.closest("tr[data-href]");
