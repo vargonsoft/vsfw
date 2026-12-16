@@ -226,12 +226,16 @@ pub fn restart_page() -> Markup {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { "Restarting - vsfw" }
-                link rel="stylesheet" href="/static/style.css";
-                (icons())
+                // In the page itself: the firewall may be gone before a stylesheet or the
+                // logo could be fetched.
+                (self_contained_style())
             }
             body.login-body {
                 div.login-box.restart-box {
-                    (login_brand())
+                    div.login-brand {
+                        img.login-logo src=(svg_data_uri(include_str!("../../static/logo.svg"))) alt="" width="96" height="96";
+                        div { span.brand-mark { "vs" } span.brand-name { "fw" } }
+                    }
                     h2 { "Restarting" }
                     p #restart-state { "The firewall is shutting down." }
                     p.restart-timer { "Waiting " span #restart-secs { "0:00" } }
@@ -633,8 +637,10 @@ mod restart_tests {
         for id in ["restart-state", "restart-secs", "restart-note"] {
             assert!(h.contains(&format!("id=\"{id}\"")), "{id}");
         }
-        // The probe and the timer are inline: /static/app.js is gone while the firewall is down.
-        assert!(h.contains("/login?probe=") && !h.contains("app.js"));
+        // The probe, the timer, the stylesheet and the logo are inline: nothing can be fetched
+        // from /static/ while the firewall is down.
+        assert!(h.contains("/login?probe=") && h.contains("<style>") && h.contains("data:image/svg+xml,"));
+        assert!(!h.contains("src=\"/static/") && !h.contains("href=\"/static/"), "fetches a file from /static/");
     }
 }
 
@@ -645,6 +651,29 @@ fn icons() -> Markup {
         link rel="icon" type="image/png" sizes="48x48" href="/static/favicon-48.png";
         link rel="apple-touch-icon" href="/static/logo-180.png";
     }
+}
+
+/// The stylesheet inside the page, for pages shown while the firewall goes down.
+pub fn self_contained_style() -> Markup {
+    html! { style { (PreEscaped(include_str!("../../static/style.css"))) } }
+}
+
+/// An SVG as a data: URI (percent-encoded), for an image that must not be fetched.
+pub fn svg_data_uri(svg: &str) -> String {
+    let mut out = String::from("data:image/svg+xml,");
+    for c in svg.trim().chars() {
+        match c {
+            'A'..='Z' | 'a'..='z' | '0'..='9' | ' ' | '-' | '_' | '.' | '/' | ':' | '=' | ',' | ';' | '(' | ')' | '\'' | '!' | '*' | '~' | '+' => out.push(c),
+            '\n' | '\r' | '\t' => out.push(' '),
+            c => {
+                let mut b = [0u8; 4];
+                for x in c.encode_utf8(&mut b).bytes() {
+                    out.push_str(&format!("%{x:02X}"));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The logo above the wordmark, on the login, code and restart pages.

@@ -122,8 +122,12 @@ pub async fn service_op(State(st): State<S>, Extension(s): Extension<Sess>, Path
     match st.privileged(&["service", &op, &unit]).await {
         Ok(_) if unit == "vsfw" => html(maud::html! {
             (maud::DOCTYPE)
-            html { head { meta http-equiv="refresh" content="5;url=/login"; title { "Restarting" } link rel="stylesheet" href="/static/style.css"; }
-                body { main { p.lead { "The web interface is restarting. The login page opens in a few seconds." } } } }
+            html { head { meta charset="utf-8"; meta http-equiv="refresh" content="5;url=/login"; title { "Restarting - vsfw" } (super::ui::self_contained_style()) }
+                body.login-body { div.login-box.restart-box {
+                    div.login-brand { img.login-logo src=(super::ui::svg_data_uri(include_str!("../../static/logo.svg"))) alt="" width="96" height="96"; div { span.brand-mark { "vs" } span.brand-name { "fw" } } }
+                    h2 { "Restarting" }
+                    p { "The web interface is restarting. The login page opens in a few seconds." }
+                } } }
         }),
         Ok(_) => back(&st, &s, TO, "success", format!("{unit}: {op} done.")),
         Err(e) => back(&st, &s, TO, "danger", format!("{unit}: {op} failed: {}", e.trim())),
