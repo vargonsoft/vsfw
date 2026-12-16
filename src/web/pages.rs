@@ -68,6 +68,8 @@ pub async fn dashboard(State(st): State<S>, Extension(s): Extension<Sess>) -> Re
         tokio::task::spawn_blocking(move || devs.into_iter().map(|d| { let p = sysinfo::delegated(&d); (d, p) }).collect()).await.unwrap_or_default()
     };
 
+    let rel = crate::updates::read_release_state();
+    super::updates::refresh_release(&st, &rel);
     let body = html! {
         div.dash {
             div.dash-col {
@@ -77,7 +79,14 @@ pub async fn dashboard(State(st): State<S>, Extension(s): Extension<Sess>) -> Re
                         tr { th { "User" } td { (s.user) } }
                         tr { th { "System" } td { (si.os) } }
                         tr { th { "Kernel" } td { (si.kernel) } }
-                        tr { th { "Version" } td { "vsfw " (env!("VSFW_VERSION")) } }
+                        tr { th { "Version" } td {
+                            "vsfw " (env!("VSFW_VERSION"))
+                            @if let Some(r) = rel.update() {
+                                br; a href="/system/updates" { span.badge.badge-warn { "vsfw " (r.version) " is available" } }
+                            } @else if rel.latest.is_some() && rel.error.is_empty() {
+                                " " span.muted.small { "(up to date)" }
+                            }
+                        } }
                         tr { th { "CPU" } td { (si.cpu_model) br; span.muted { (si.cpus) " CPUs" } } }
                         tr { th { "CPU usage" } td {
                             @match st.cpu_percent() {

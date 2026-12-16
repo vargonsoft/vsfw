@@ -320,6 +320,8 @@ fn main() -> Result<()> {
         },
         Cmd::Updates { action, security, reboot, apply_dir } => match action.as_str() {
             "check" => updates::check(),
+            // The release only (no package lists): started by the web pages when due.
+            "check-release" => updates::check_release().map(|_| ()),
             "install" => updates::install(security, reboot, &apply_dir),
             "start" => updates::start_now(),
             // The latest "Install now" run, for the web interface (the journal needs root).
@@ -331,7 +333,7 @@ fn main() -> Result<()> {
                 std::process::Command::new("systemctl").arg("reboot").status()?;
                 Ok(())
             }
-            _ => anyhow::bail!("unknown action '{action}' (check, install, start, log or reboot)"),
+            _ => anyhow::bail!("unknown action '{action}' (check, check-release, install, start, log or reboot)"),
         },
         Cmd::Packages { action, name } => {
             let name = name.unwrap_or_default();

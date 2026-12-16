@@ -60,6 +60,7 @@ fn form(c: &Config, i: &Info, errs: &[String]) -> Markup {
             p.panel-note {
                 "Releases come from " a href="https://github.com/vargonsoft/vsfw/releases" target="_blank" rel="noopener" { "github.com/vargonsoft/vsfw" } ". "
                 @if r.checked > 0 { "Last checked " time data-ts=(r.checked) { (r.checked) } ". " }
+                "Checked again when this page or the dashboard is opened and the last check is more than six hours old. "
                 "Installing all updates includes a newer release: its package is checked against the release's SHA256SUMS, then installed with apt, and the vsfw services restart. "
                 "Changes in how a new release generates the system files take effect at the next apply."
             }
@@ -132,7 +133,25 @@ async fn show(st: &S, s: &Sess, errs: &[String]) -> Response {
 }
 
 pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
+    refresh_release(&st, &crate::updates::read_release_state());
     show(&st, &s, &[]).await
+}
+
+/// Start a release check in the background when the last one is older than
+/// RELEASE_CHECK_EVERY; at most one every ten minutes (GitHub out of reach, a failure).
+/// Its answer shows at the next page load.
+pub fn refresh_release(st: &S, r: &crate::updates::ReleaseState) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static STARTED: AtomicU64 = AtomicU64::new(0);
+    let now = crate::apply::now();
+    let last = STARTED.load(Ordering::Relaxed);
+    if !r.due(now) || now.saturating_sub(last) < 600 || STARTED.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        return;
+    }
+    let st = st.clone();
+    tokio::spawn(async move {
+        let _ = st.privileged(&["updates", "check-release"]).await;
+    });
 }
 
 pub async fn save(State(st): State<S>, Extension(s): Extension<Sess>, Form(f): Form<F>) -> Response {

@@ -194,6 +194,16 @@ fn get(agent: &ureq::Agent, url: &str, limit: u64) -> Result<Vec<u8>> {
     Ok(r.body_mut().with_config().limit(limit).read_to_vec().with_context(|| url.to_string())?)
 }
 
+/// How old the last release check may get before the dashboard or System > Updates
+/// starts another one.
+pub const RELEASE_CHECK_EVERY: u64 = 6 * 3600;
+
+impl ReleaseState {
+    pub fn due(&self, now: u64) -> bool {
+        now.saturating_sub(self.checked) >= RELEASE_CHECK_EVERY
+    }
+}
+
 pub fn read_release_state() -> ReleaseState {
     std::fs::read_to_string(RELEASE_STATE).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
@@ -396,6 +406,13 @@ mod tests {
         assert!(newer("2026.12.15.101", "0.0.0~dev"));
         assert!(!newer("2026.12.15.101", "2026.12.15.101+dirty"));
         assert!(newer("2026.12.15.102", "2026.12.15.101+dirty"));
+    }
+
+    #[test]
+    fn release_check_due() {
+        let r = ReleaseState { checked: 1_000_000, ..Default::default() };
+        assert!(!r.due(1_000_000 + RELEASE_CHECK_EVERY - 1) && r.due(1_000_000 + RELEASE_CHECK_EVERY));
+        assert!(ReleaseState::default().due(1_797_000_000), "never checked");
     }
 
     #[test]
