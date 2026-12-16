@@ -199,7 +199,7 @@ qm create 100 --name vsfw --ostype l26 --machine q35 --cpu host --cores 1 --memo
   --scsihw virtio-scsi-single --scsi0 local-lvm:0,import-from=/root/vsfw-$V-x86_64-bios.qcow2 \
   --boot order=scsi0 --net0 virtio,bridge=vmbr0 --net1 virtio,bridge=vmbr1 \
   --serial0 socket --onboot 1
-qm disk resize 100 scsi0 1G    # optional: the root partition grows to fill the disk at first boot
+qm disk resize 100 scsi0 1G    # needed: the image is 330 MB, too small for updates; the root partition grows at first boot
 qm start 100
 ```
 
@@ -278,6 +278,9 @@ Then carry on in the web interface: `https://<LAN address>/`, port 443.
 
 Root has no password; the menu includes a shell. SSH accepts keys only.
 Kernel and security updates install with apt, as on any Debian system.
+vsfw itself updates from this project's GitHub releases. System > Updates
+shows the latest release, and installing all updates includes it. The
+package is checked against the release's `SHA256SUMS` first.
 
 ### On an existing Debian 13 system
 
@@ -400,6 +403,16 @@ This builds the package, the disk images, the installer ISO, `SHA256SUMS` and a 
 repository in `target/apt`. Publish that directory with any web server, and
 firewalls can then install and upgrade vsfw with apt. The `.sources` stanza
 is in the script's header.
+
+Before publishing a release, test the update path: a firewall on an older
+build must find the latest published release and install it.
+
+```sh
+VSFW_VERSION=<older version> sh packaging/build-deb.sh
+python3 -I packaging/image/update-test.py target/release/<version>/vsfw-<version>-x86_64-bios.qcow2 target/vsfw_<older version>_amd64.deb
+```
+
+The test runs in QEMU and needs internet access (GitHub).
 
 ## Development
 

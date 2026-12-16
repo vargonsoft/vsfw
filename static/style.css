@@ -63,6 +63,7 @@ a { color: var(--primary); text-decoration: none; }
 a:hover { text-decoration: underline; }
 code, .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: .92em; }
 .muted { color: var(--muted); }
+.static-value { padding-top: .45rem; }
 .small { font-size: .85em; }
 .text-danger { color: var(--danger); }
 

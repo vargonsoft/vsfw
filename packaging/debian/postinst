@@ -19,6 +19,17 @@ if [ "$1" = configure ]; then
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload
         systemctl restart vsfw.service
+        # The other services that run the vsfw binary (gateway monitor, client usage,
+        # dynamic DNS and so on) restart too, so none keeps running the old one. Not the
+        # update run that may be installing this package, and not the console menus.
+        for u in $(systemctl list-units --type=service --state=running --plain --no-legend 'vsfw-*' | awk '{print $1}'); do
+            case "$u" in
+                vsfw-upgrade-now.service|vsfw-updates.service|vsfw-console@*) continue ;;
+            esac
+            if systemctl show -p ExecStart --value "$u" | grep -q '/usr/sbin/vsfw '; then
+                systemctl try-restart "$u" || true
+            fi
+        done
     fi
     if [ -d /run/systemd/system ] && { [ ! -f /etc/vsfw/config.toml ] || ! grep -q '^\[\[users\]\]' /etc/vsfw/config.toml; }; then
         cat <<'MSG'

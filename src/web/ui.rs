@@ -317,6 +317,16 @@ pub fn help(h: &str) -> Markup {
     html! { @if !h.is_empty() { div.help { (h) } } }
 }
 
+/// A label and a value to read, in the layout of a form field.
+pub fn static_field(label: &str, value: Markup) -> Markup {
+    html! {
+        div.form-row {
+            label { (label) }
+            div.field.static-value { (value) }
+        }
+    }
+}
+
 pub fn text_field(label: &str, name: &str, value: &str, h: &str) -> Markup {
     html! {
         div.form-row {
