@@ -20,7 +20,7 @@ if [ "$1" = configure ]; then
     if [ -f "$f" ] && grep -q 'kernel/net/mac80211' "$f"; then
         sed -i -e '\#kernel/drivers/net/wireless/#d' -e '\#kernel/net/wireless/#d' -e '\#kernel/net/mac80211/#d' "$f"
     fi
-    # Images before 2026.12.16.144 showed kernel errors on the console menu's screen
+    # Older images showed kernel errors on the console menu's screen
     # (harmless ones, such as PCI hotplug slots a virtual machine does not offer):
     # loglevel=3 keeps only critical messages there; all are still in the journal. For
     # the next start, in vsfw's own boot settings only.
