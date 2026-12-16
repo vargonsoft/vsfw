@@ -2,34 +2,61 @@
 # Publish a release of the current commit: GitHub Actions builds, tests and publishes it
 # (.github/workflows/release.yml); this script starts it and follows it.
 #
+#   sh packaging/publish-release.sh [--yes]
 #   sh packaging/publish-release.sh --notes FILE
 #   sh packaging/publish-release.sh --dry-run
 #
 # Run it in this checkout, with `gh` (GitHub CLI) signed in.
-#   --notes    the release notes, Markdown; @V@ becomes the version. They become the
-#              tag's message, which the workflow publishes.
+#   (no --notes) the notes come from the commits since the last release (tag v*): in
+#              each commit message, a line that starts with "- " is a release note;
+#              further "- " lines right after it continue the same note, and any other
+#              line ends it. For example:
+#                  - Client Usage: each device has a graph in its row.
+#                  - Selecting the row opens a larger one under it.
+#                  Tested: ... (not in the notes)
+#              becomes the note "Client Usage: each device has a graph in its row.
+#              Selecting the row opens a larger one under it." The notes are listed
+#              under "What is new", then packaging/release-notes-footer.md (downloads,
+#              requirements, tests). They are shown first; publishing waits for "y"
+#              (in a terminal) or --yes.
+#   --notes    the release notes instead, Markdown; @V@ becomes the version. They become
+#              the tag's message, which the workflow publishes.
+#   --yes      publish the generated notes without asking.
 #   --dry-run  build and test the current main on GitHub without publishing (the files
 #              are kept as the run's artifact for a week).
 #
 # Steps:
 #   1. checks: no uncommitted changes to tracked files, HEAD is GitHub's main, and the
-#      tag v<version> does not exist yet;
+#      tag v<version> does not exist yet; without --notes, the notes are made and shown;
 #   2. the annotated tag v<version> is pushed to every remote: the workflow starts;
 #   3. the workflow run is followed until it ends (about 7-9 minutes);
 #   4. SHA256SUMS and the package are downloaded from the release and checked.
 set -eu
 cd "$(dirname "$0")/.."
 
-NOTES= DRY=0
+NOTES= DRY=0 YES=0
+usage() { echo "usage: $0 [--yes] | --notes FILE | --dry-run" >&2; exit 2; }
 while [ $# -gt 0 ]; do
     case "$1" in
-        --notes) NOTES=$2; shift ;;
+        --notes) [ $# -ge 2 ] || usage; NOTES=$2; shift ;;
+        --yes) YES=1 ;;
         --dry-run) DRY=1 ;;
-        *) echo "usage: $0 --notes FILE | --dry-run" >&2; exit 2 ;;
+        *) usage ;;
     esac
     shift
 done
-[ "$DRY" = 1 ] || [ -f "$NOTES" ] || { echo "usage: $0 --notes FILE | --dry-run" >&2; exit 2; }
+[ -z "$NOTES" ] || [ -f "$NOTES" ] || { echo "publish-release: no file $NOTES" >&2; exit 2; }
+
+# The release notes from the commits since tag $1 (see the top of this file), on
+# standard output: one "- " item per note.
+notes_from_commits() {
+    git log --reverse --format='%B%n@@vsfw-commit-end@@' "$1..HEAD" | awk '
+        function flush() { if (note != "") print "- " note; note = "" }
+        /^@@vsfw-commit-end@@$/ { flush(); next }
+        /^- / { sub(/^- +/, ""); sub(/[ \t]+$/, ""); note = (note == "" ? $0 : note " " $0); next }
+        { flush() }
+        END { flush() }'
+}
 
 say() { printf '\n== %s\n' "$*"; }
 die() { printf 'publish-release: %s\n' "$*" >&2; exit 1; }
@@ -83,10 +110,29 @@ fi
 git rev-parse -q --verify "refs/tags/v$V" >/dev/null && die "tag v$V exists already"
 [ -z "$(git ls-remote "$HTTPS" "refs/tags/v$V")" ] || die "tag v$V exists on GitHub already"
 
+# Notes from the commits, unless given: shown, then publishing waits for a yes.
+GEN=
+if [ -z "$NOTES" ]; then
+    PREV=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null) || die "no earlier release tag (v*): use --notes FILE"
+    ITEMS=$(notes_from_commits "$PREV")
+    [ -n "$ITEMS" ] || die "no release notes (lines that start with \"- \") in the commits since $PREV: add some, or use --notes FILE"
+    GEN=$(mktemp)
+    { printf 'vsfw @V@\n\n## What is new\n\n%s\n\n' "$ITEMS"; cat packaging/release-notes-footer.md; } > "$GEN"
+    NOTES=$GEN
+    say "Release notes (from the commits since $PREV)"
+    sed "s/@V@/$V/g" "$GEN"
+    if [ "$YES" != 1 ]; then
+        [ -t 0 ] || { rm -f "$GEN"; die "not a terminal: run with --yes to publish these notes"; }
+        printf '\nPublish vsfw %s with these notes? [y/N] ' "$V"
+        read -r a
+        case "$a" in y|Y|yes) ;; *) rm -f "$GEN"; die "not published" ;; esac
+    fi
+fi
+
 # 2. The tag, with the notes as its message (verbatim: Markdown headings start with #).
 say "Tag v$V"
 BODY=$(mktemp)
-trap 'rm -f "$BODY"' EXIT
+trap 'rm -f "$BODY" ${GEN:+"$GEN"}' EXIT
 sed "s/@V@/$V/g" "$NOTES" > "$BODY"
 git tag -a "v$V" --cleanup=verbatim -F "$BODY"
 for r in $(git remote); do
