@@ -23,6 +23,8 @@ vsfw imports a pfSense `config.xml` and reports anything it cannot carry over.
 > router on fiber (IPv4 and IPv6) every day. Read [TODO.md](TODO.md)
 > before relying on it.
 
+![The dashboard](docs/screenshots/web-dashboard.png)
+
 ## Features
 
 **Firewall and NAT**
@@ -84,6 +86,18 @@ vsfw imports a pfSense `config.xml` and reports anything it cannot carry over.
 - Ping and traceroute, with output as it arrives.
 - DNS lookup and TCP port test.
 - Packet capture, downloaded as pcap.
+
+## Screenshots
+
+From a test install of the 2026.12.15.108 release, with the synthetic pfSense
+configuration from `tests/fixtures` imported.
+
+| | |
+|---|---|
+| ![Firewall rules](docs/screenshots/web-rules.png) | ![Interface assignments](docs/screenshots/web-interfaces.png) |
+| Firewall rules, per interface | Interface assignments, with VLANs |
+| ![Traffic graphs](docs/screenshots/web-traffic.png) | ![DHCP server](docs/screenshots/web-dhcp.png) |
+| Traffic graphs | DHCP server |
 
 ## How it works
 
@@ -153,6 +167,10 @@ matches the firmware it booted with:
 3. Type `yes` to erase that disk. The installer writes the image, reads it
    back and checks it against the image's checksum.
 4. Remove the ISO, or make the disk the first boot device, and restart.
+
+| | |
+|---|---|
+| ![Installer boot menu](docs/screenshots/installer-1-boot-menu.png) | ![Installation finished](docs/screenshots/installer-5-done.png) |
 
 The target disk needs at least 512 MB. The installer runs in 256 MB of RAM.
 
@@ -256,6 +274,8 @@ menu. From there:
 
 Then carry on in the web interface: `https://<LAN address>/`, port 443.
 
+![The console menu](docs/screenshots/console-menu.png)
+
 Root has no password; the menu includes a shell. SSH accepts keys only.
 Kernel and security updates install with apt, as on any Debian system.
 
@@ -356,6 +376,19 @@ drivers of the build machine's Debian kernel, and `packaging/iso/init`.
 `grub-mkrescue` makes the ISO bootable under BIOS and UEFI. The install test
 boots the ISO in QEMU with a blank disk, installs through the serial menu,
 then runs the image smoke test on the installed disk.
+
+### Screenshots
+
+```sh
+python3 -I packaging/screenshots/capture.py target/release/<version>/vsfw-<version>-x86_64.iso shots
+python3 -I packaging/screenshots/render.py shots shots   # needs google-chrome
+```
+
+`capture.py` installs the ISO in QEMU and saves the installer and console
+screens. It then imports `tests/fixtures/pfsense-sample.xml`, applies it and
+saves the web pages as HTML. `render.py` serves those pages with this
+checkout's `static/` files and takes the screenshots with headless Chrome.
+The README uses some of them, copied to `docs/screenshots/`.
 
 ### Releases and an apt repository
 
