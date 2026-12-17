@@ -83,7 +83,7 @@ has not run against the real service or hardware.
     goes into backups; a name given there also goes into local DNS, as a
     static mapping's does;
   - a device history (first seen, last seen, addresses over time) in
-    /var/lib/vsfw; Client Usage keeps devices for 7 days only and has no
+    /var/lib/vsfw; Client Usage keeps devices for 31 days only and has no
     first-seen time;
   - an icon set drawn for vsfw as inline SVG (computer, laptop, phone,
     tablet, TV, media player, game console, printer, camera, speaker,
