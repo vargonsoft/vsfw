@@ -79,9 +79,12 @@ has not run against the real service or hardware.
     name, then a reverse DNS lookup (local zone first). mDNS and NetBIOS
     names, as Fing shows, would need more (Avahi, or vsfw's own queries).
   New pieces:
-  - a saved per-MAC record (name, icon, notes) in the configuration, so it
-    goes into backups; a name given there also goes into local DNS, as a
-    static mapping's does;
+  - a saved per-MAC record in the configuration, so it goes into backups:
+    name, icon, device type, manufacturer, model, operating system and
+    version, notes. The manufacturer defaults to the registry's vendor
+    and the type to the icon's; the owner's values replace any guess. A
+    name given there also goes into local DNS, as a static mapping's
+    does;
   - a device history (first seen, last seen, addresses over time) in
     /var/lib/vsfw; Client Usage keeps devices for 31 days only and has no
     first-seen time;
