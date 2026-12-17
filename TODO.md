@@ -67,6 +67,28 @@ has not run against the real service or hardware.
   ones (about 30 to 1 on the owner's router), so the default 100 lines
   seldom shows any IPv6; for now, more lines or the text `86:dd` (the
   IPv6 type in the logged MAC field).
+- **Scripts on events.** Run the owner's own scripts when something happens,
+  with the details in environment variables. Feasible with what is already
+  there:
+  - DHCP lease given, renewed or released (IPv4 and IPv6): dnsmasq's
+    `dhcp-script` runs on add, old and del, with the MAC, address, host
+    name, client ID and lease time. The host name enters local DNS
+    (forward and reverse) at the same moment, so "add" with a name doubles
+    as "DNS name registered";
+  - DHCP request (DISCOVER, REQUEST, NAK) before any lease: only in
+    dnsmasq's log, so from the journal, as System > Notifications does;
+  - gateway down, degraded and back up: from the gateway monitor, as
+    System > Notifications does;
+  - WAN address or delegated IPv6 prefix changed (networkd, prefix
+    renumbering);
+  - WiFi client connected or disconnected (`hostapd_cli -a`);
+  - link up or down on an interface;
+  - Dynamic DNS update done or failed; configuration applied or rolled
+    back; update installed; backup done or failed; Tailscale connected.
+  To decide: scripts run as root, so only full administrators may set them,
+  and they must have a time limit and run one at a time per event so a
+  slow script cannot hold up dnsmasq or the journal follower (dnsmasq
+  waits for its script; vsfw's script should queue the event and return).
 - **Untested against the real thing.** ACME certificates (only failure
   paths tested; a run against Pebble or Let's Encrypt staging is still to
   do); the unbound resolver mode (unit tests only; unbound is not installed
