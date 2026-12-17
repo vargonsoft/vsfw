@@ -62,6 +62,11 @@ has not run against the real service or hardware.
 ## Useful soon
 
 - **Users extras.** WebAuthn/passkeys.
+- **Firewall log: IPv4/IPv6 choice.** Status > Logs > Firewall can filter
+  by action and text, not by IP version. IPv4 entries far outnumber IPv6
+  ones (about 30 to 1 on the owner's router), so the default 100 lines
+  seldom shows any IPv6; for now, more lines or the text `86:dd` (the
+  IPv6 type in the logged MAC field).
 - **Untested against the real thing.** ACME certificates (only failure
   paths tested; a run against Pebble or Let's Encrypt staging is still to
   do); the unbound resolver mode (unit tests only; unbound is not installed
