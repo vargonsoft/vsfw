@@ -67,6 +67,32 @@ has not run against the real service or hardware.
   ones (about 30 to 1 on the owner's router), so the default 100 lines
   seldom shows any IPv6; for now, more lines or the text `86:dd` (the
   IPv6 type in the logged MAC field).
+- **Devices page (host inventory).** One table of every device seen on the
+  local networks: icon, name, IPv4 and IPv6 addresses, MAC, vendor, last
+  seen; a row opens the detail. Feasible from what vsfw already has:
+  - addresses and MACs: DHCP leases, static mappings, ARP/NDP, WiFi
+    stations, Client Usage;
+  - the detail is Diagnostics > MAC Lookup's (vendor from the IEEE
+    registry, address facts, interfaces, lease start and expiry, static
+    mapping, WiFi signal and rates, traffic) plus the device's sparkline;
+  - names, in order: the owner's name, the static mapping, the DHCP host
+    name, then a reverse DNS lookup (local zone first). mDNS and NetBIOS
+    names, as Fing shows, would need more (Avahi, or vsfw's own queries).
+  New pieces:
+  - a saved per-MAC record (name, icon, notes) in the configuration, so it
+    goes into backups; a name given there also goes into local DNS, as a
+    static mapping's does;
+  - a device history (first seen, last seen, addresses over time) in
+    /var/lib/vsfw; Client Usage keeps devices for 7 days only and has no
+    first-seen time;
+  - an icon set drawn for vsfw as inline SVG (computer, laptop, phone,
+    tablet, TV, media player, game console, printer, camera, speaker,
+    smart plug, light, thermostat, access point, switch, NAS, server,
+    virtual machine, watch, car, appliance, unknown), chosen from a menu;
+    a default guessed from the vendor and host name;
+  - devices with random (private) MACs: a phone gets a new MAC per network
+    or per day, so it shows as a new device; mark such MACs (the
+    locally-administered bit) and say so.
 - **Scripts on events.** Run the owner's own scripts when something happens,
   with the details in environment variables. Feasible with what is already
   there:
