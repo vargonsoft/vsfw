@@ -54,6 +54,8 @@ pub struct Seen {
     pub lease: Option<LeaseSeen>,
     /// The host name it last sent with DHCP.
     pub dhcp_name: String,
+    /// The name in the lease file: the firewall's own, when it gives the device one.
+    pub lease_name: String,
     /// Reverse DNS of its newest address, and when that was looked up.
     pub ptr: String,
     pub ptr_at: u64,
@@ -152,8 +154,10 @@ impl History {
         }
     }
 
-    /// An IPv4 lease from the lease file; `secs`: the configured lease time.
-    pub fn add_lease(&mut self, mac: &str, ip: &str, host: &str, expires: u64, secs: u64, now: u64) {
+    /// An IPv4 lease from the lease file; `given`: the name this firewall gives the
+    /// device, `secs`: the configured lease time.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_lease(&mut self, mac: &str, ip: &str, host: &str, given: Option<&str>, expires: u64, secs: u64, now: u64) {
         let old = self.devices.get(mac).and_then(|d| d.lease.clone());
         let known = old.as_ref().is_some_and(|l| l.ip == ip && (l.expires == 0 || l.expires >= now.saturating_sub(120) || l.expires == expires));
         // The file holds only the end; a changed end means renewed since the last look.
@@ -167,8 +171,15 @@ impl History {
         let t = lease.renewed;
         let d = self.seen(mac, t);
         d.lease = Some(lease);
-        if !host.is_empty() {
-            d.dhcp_name = host.into();
+        if d.lease_name != host {
+            // DNS has changed too: look it up again. A name the firewall gave before stays
+            // in the lease file until the next renewal: only a name that is new there
+            // while none is given is the device's own.
+            d.ptr_at = 0;
+            d.lease_name = host.into();
+            if !host.is_empty() && given.is_none() {
+                d.dhcp_name = host.into();
+            }
         }
         if !d.addrs.iter().any(|a| a.ip == ip) {
             d.addrs.push(Addr { ip: ip.into(), first: t, last: t });
@@ -189,9 +200,13 @@ impl History {
                 self.add_neigh(n, now);
             }
         }
+        let mut given: std::collections::HashMap<String, String> = c.device_dns_names().into_iter().collect();
+        for s in c.dhcp4.iter().flat_map(|d| &d.static_maps).filter(|s| !s.hostname.is_empty()) {
+            given.insert(s.mac.to_ascii_lowercase(), s.hostname.clone());
+        }
         for l in crate::web::leases::parse_leases(&std::fs::read_to_string(crate::web::leases::LEASE_FILE).unwrap_or_default()) {
             if !l.v6 && crate::model::is_mac(&l.id) && (l.expires == 0 || l.expires > now) {
-                self.add_lease(&l.id, &l.ip, &l.hostname, l.expires, lease_secs(c, &l.id, &l.ip), now);
+                self.add_lease(&l.id, &l.ip, &l.hostname, given.get(&l.id).map(String::as_str), l.expires, lease_secs(c, &l.id, &l.ip), now);
             }
         }
         for s in crate::web::wireless::all_stations(c) {
@@ -409,23 +424,25 @@ mod tests {
         let m = "02:00:00:00:00:0a";
         let mut h = History::default();
         // Found at the first look: held for an unknown time.
-        h.add_lease(m, "192.0.2.5", "tv", NOW + 3000, 3600, NOW);
+        h.add_lease(m, "192.0.2.5", "tv", None, NOW + 3000, 3600, NOW);
         let l = h.devices[m].lease.clone().unwrap();
         assert_eq!((l.since, l.renewed), (0, NOW - 600));
         h.updated = NOW;
         // Renewed half an hour later, then unchanged.
         for t in [1800, 1860] {
-            h.add_lease(m, "192.0.2.5", "", NOW + 1790 + 3600, 3600, NOW + t);
+            h.add_lease(m, "192.0.2.5", "tv", None, NOW + 1790 + 3600, 3600, NOW + t);
             let l = h.devices[m].lease.clone().unwrap();
             assert_eq!((l.since, l.renewed), (0, NOW + 1790));
         }
         // Another address: a new lease.
-        h.add_lease(m, "192.0.2.6", "", NOW + 9000, 3600, NOW + 5410);
+        h.devices.get_mut(m).unwrap().ptr_at = NOW;
+        h.add_lease(m, "192.0.2.6", "den-tv", Some("den-tv"), NOW + 9000, 3600, NOW + 5410);
         let d = &h.devices[m];
         assert_eq!(d.lease.as_ref().unwrap().since, NOW + 5400);
-        assert_eq!((d.addrs.len(), d.dhcp_name.as_str(), d.last), (2, "tv", NOW + 5400));
+        // The name the firewall gave it is not the device's own; DNS is looked up again.
+        assert_eq!((d.addrs.len(), d.dhcp_name.as_str(), d.last, d.ptr_at), (2, "tv", NOW + 5400, 0));
         // Given again long after it ended: new too.
-        h.add_lease(m, "192.0.2.6", "", NOW + 103_600, 3600, NOW + 100_030);
+        h.add_lease(m, "192.0.2.6", "", None, NOW + 103_600, 3600, NOW + 100_030);
         assert_eq!(h.devices[m].lease.as_ref().unwrap().since, NOW + 100_000);
     }
 

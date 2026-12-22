@@ -382,7 +382,7 @@ fn form(c: &Config, d: &Device, i: &DeviceInfo, errs: &[String]) -> Markup {
     } else if let Some(h) = mapped {
         format!("Any text. The name in DNS stays {h}, from the DHCP static mapping.")
     } else {
-        "Any text. When the device gets its address from this firewall by DHCP, the name also goes into local DNS as a host name (\"Dad's TV\" as dads-tv), once the change is applied and the lease is next renewed. A name another device already has in DNS is not added again.".into()
+        "Any text. When the device gets its address from this firewall by DHCP, the name also goes into local DNS as a host name (\"Dad's TV\" as dads-tv), once the change is applied. A name another device already has in DNS is not added again.".into()
     };
     html! {
         (errors(errs))
