@@ -227,6 +227,7 @@ pub async fn import_map(State(st): State<S>, Extension(s): Extension<Sess>, Form
             config.management = cur.management.clone();
             if config.users.is_empty() {
                 config.users = cur.users.clone();
+                config.devices = cur.devices.clone();
             }
             let problems = crate::model::validate(&config);
             st.set_pending_xml(&s, None);

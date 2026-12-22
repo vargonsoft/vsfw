@@ -3,6 +3,7 @@ mod backup;
 mod apply;
 mod confgen;
 mod ddns;
+mod devices;
 mod diag;
 mod qr;
 mod renumber;
@@ -248,6 +249,9 @@ enum Cmd {
         action: String,
         #[arg(long, default_value = usage::USAGE_FILE)]
         file: PathBuf,
+        /// The configuration (the local networks, for the device history).
+        #[arg(short, long, default_value = "/etc/vsfw/config.toml")]
+        config: PathBuf,
     },
     /// Monitor the WAN gateways (the vsfw-gwmon service).
     Gwmon {
@@ -311,8 +315,8 @@ fn main() -> Result<()> {
         }
         Cmd::Rollback { dir } => apply::rollback(&dir),
         Cmd::Gwmon { policy } => gwmon::run(&policy),
-        Cmd::Usage { action, file } => match action.as_str() {
-            "watch" => usage::watch(&file),
+        Cmd::Usage { action, file, config } => match action.as_str() {
+            "watch" => usage::watch(&file, &config),
             "collect" => usage::collect_once(&file),
             a => anyhow::bail!("unknown usage action '{a}' (watch, collect)"),
         },

@@ -34,6 +34,11 @@ pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
     let dir = st.state_dir().to_path_buf();
     let adir = st.apply_dir().to_path_buf();
     let applied = tokio::task::spawn_blocking(move || applied_text(&dir, &adir)).await.ok().flatten();
+    // Device details that need no apply (icons, notes) are not pending changes.
+    let applied = applied.map(|(e, t)| {
+        let t = Config::parse(&t).and_then(|a| a.with_device_details_of(&cur).to_toml()).unwrap_or(t);
+        (e, t)
+    });
     let pending = !crate::apply::is_applied(&cur, st.apply_dir());
     let can_apply = ctx.user_rec.as_ref().is_some_and(|u| u.can_edit_any());
     let body = html! {
@@ -85,7 +90,7 @@ pub async fn discard(State(st): State<S>, Extension(s): Extension<Sess>) -> Resp
         Ok(c) => c,
         Err(e) => return back(&st, &s, HERE, "danger", format!("Not discarded: {e:#}")),
     };
-    match st.mutate(|c| { *c = next; Ok(()) }).await {
+    match st.mutate(|c| { *c = next.with_device_details_of(c); Ok(()) }).await {
         Ok(()) => back(&st, &s, "/", "success", "Changes discarded: the saved configuration is the applied one again."),
         Err(e) => back(&st, &s, HERE, "danger", e.join("\n")),
     }

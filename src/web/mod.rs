@@ -18,8 +18,9 @@ mod fullbackup;
 mod diag;
 mod traffic;
 mod users;
-mod wireless;
-mod leases;
+pub(crate) mod wireless;
+pub(crate) mod leases;
+mod devices;
 mod maclookup;
 mod usage;
 mod upnp;
@@ -826,6 +827,9 @@ fn router(st: S) -> Router {
         .route("/status/traffic", get(traffic::view))
         .route("/status/usage", get(usage::view))
         .route("/status/usage/data", get(usage::data))
+        .route("/status/devices", get(devices::list))
+        .route("/status/devices/{mac}", get(devices::view))
+        .route("/status/devices/{mac}/edit", get(devices::edit).post(devices::save))
         .route("/status/traffic/data", get(traffic::data))
         .route("/status/services/{unit}/{op}", post(diag::service_op))
         .route("/diagnostics/arp", get(diag::arp))

@@ -168,6 +168,15 @@ pub fn generate(c: &Config) -> String {
             l!("dhcp-match=set:arm64,option:client-arch,11");
         }
     }
+    // Names given on Status > Devices, for devices without a static mapping's host name.
+    let names = if dns.enabled && dns.register_dhcp { c.device_dns_names() } else { vec![] };
+    let mapped = |mac: &str| pools.iter().any(|(_, d)| d.static_maps.iter().any(|s| s.mac.eq_ignore_ascii_case(mac)));
+    if !pools.is_empty() && names.iter().any(|(m, _)| !mapped(m)) {
+        l!("# Device names (Status > Devices)");
+        for (mac, name) in names.iter().filter(|(m, _)| !mapped(m)) {
+            l!("dhcp-host={mac},{name}");
+        }
+    }
     for (i, d4) in &pools {
         let id = &i.id;
         l!("");
@@ -199,6 +208,10 @@ pub fn generate(c: &Config) -> String {
         }
         for (n, s) in d4.static_maps.iter().enumerate() {
             let tag = format!("{id}_h{n}");
+            let mut s = s.clone();
+            if s.hostname.is_empty() {
+                s.hostname = names.iter().find(|(m, _)| m.eq_ignore_ascii_case(&s.mac)).map(|x| x.1.clone()).unwrap_or_default();
+            }
             let mut parts = vec![s.mac.clone()];
             if !s.dns_servers.is_empty() {
                 parts.push(format!("set:{tag}"));
@@ -407,6 +420,39 @@ mod tests {
         assert!(s.contains("dhcp-option=tag:lan6,option6:dns-server,[fe80::53]"));
         // The guest VLAN tracks too, with no DHCPv6 server: SLAAC.
         assert!(s.contains("dhcp-range=set:opt16,::,constructor:ens19.10,ra-only,64,"));
+    }
+
+    #[test]
+    fn device_names() {
+        let mut c = sample();
+        c.dns.register_dhcp = true;
+        let dev = |mac: &str, name: &str| DeviceInfo { mac: mac.into(), name: name.into(), ..Default::default() };
+        c.dhcp4[0].static_maps.push(StaticMap4 { mac: "02:00:00:00:00:09".into(), ip: "10.20.30.99".into(), ..Default::default() });
+        c.devices = vec![
+            dev("02:00:00:00:00:01", "Dad's TV"),
+            dev("02:00:00:00:00:02", "dads tv"),      // the name is taken
+            dev("02:00:00:00:00:03", "NAS"),          // a static mapping's name
+            dev("aa:bb:cc:00:00:01", "Big storage"),  // has the mapping's host name (nas)
+            dev("02:00:00:00:00:09", "Porch camera"), // a mapping without a host name
+            dev("02:00:00:00:00:04", "\u{5bb6}"),      // nothing usable in DNS
+        ];
+        let s = generate(&c);
+        assert!(s.contains("# Device names (Status > Devices)\ndhcp-host=02:00:00:00:00:01,dads-tv\n\n"), "{s}");
+        assert!(s.contains("dhcp-host=02:00:00:00:00:09,10.20.30.99,porch-camera\n"));
+        assert!(s.contains("host-record=porch-camera.example.test,porch-camera,10.20.30.99\n"));
+        assert!(!s.contains("big-storage"));
+        // Icons and notes change nothing on the system; a DNS name does.
+        let applied = c.clone();
+        c.devices[0].notes = "Living room".into();
+        c.devices[0].name = "Dads TV".into();
+        assert_eq!(applied.without_device_details(), c.without_device_details());
+        c.devices[0].name = "Kitchen TV".into();
+        c.devices[0].icon = "tv".into();
+        assert_ne!(applied.without_device_details(), c.without_device_details());
+        let back = applied.clone().with_device_details_of(&c);
+        assert_eq!((back.devices[0].name.as_str(), back.devices[0].icon.as_str(), back.devices[0].notes.as_str()), ("Dad's TV", "tv", "Living room"));
+        c.dns.register_dhcp = false;
+        assert!(!generate(&c).contains("kitchen-tv"));
     }
 
     #[test]

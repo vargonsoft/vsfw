@@ -210,8 +210,12 @@ fn save(u: &Usage, path: &Path) -> Result<()> {
 }
 
 /// The vsfw-usage service: collect once a minute, at the start of each minute.
-pub fn watch(path: &Path) -> Result<()> {
+/// It also keeps the device history (src/devices.rs).
+pub fn watch(path: &Path, config: &Path) -> Result<()> {
     let mut u = Usage::load(path);
+    let devices = crate::devices::beside(path);
+    let mut h = crate::devices::History::load(&devices);
+    let mut cfg = None;
     loop {
         let now = crate::apply::now();
         std::thread::sleep(std::time::Duration::from_secs(60 - now % 60));
@@ -221,6 +225,13 @@ pub fn watch(path: &Path) -> Result<()> {
         }
         if let Err(e) = save(&u, path) {
             eprintln!("Saving {} failed: {e:#}", path.display());
+        }
+        // The last configuration that loaded, during an edit.
+        cfg = crate::model::Config::load(config).ok().or(cfg);
+        if let Some(c) = &cfg {
+            if let Err(e) = crate::devices::tick(&mut h, c, &u, &devices, now) {
+                eprintln!("Saving {} failed: {e:#}", devices.display());
+            }
         }
     }
 }

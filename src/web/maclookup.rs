@@ -78,6 +78,56 @@ pub fn vendor_in(dir: &str, mac: &[u8]) -> Option<Vendor> {
     None
 }
 
+/// Vendor names of many MAC addresses, reading the registry once; kept in memory until
+/// the registry changes. Without those that are not registered.
+pub fn vendor_names(macs: &std::collections::BTreeSet<String>) -> std::collections::HashMap<String, String> {
+    type Cache = (Option<std::time::SystemTime>, std::collections::HashMap<String, String>);
+    static CACHE: std::sync::Mutex<Option<Cache>> = std::sync::Mutex::new(None);
+    let stamp = std::fs::metadata(format!("{REGISTRY}/oui.csv")).and_then(|m| m.modified()).ok();
+    let mut g = CACHE.lock().unwrap();
+    let cache = match &mut *g {
+        Some(c) if c.0 == stamp => c,
+        g => g.insert((stamp, Default::default())),
+    };
+    let new: Vec<&String> = macs.iter().filter(|m| !cache.1.contains_key(*m)).collect();
+    if !new.is_empty() {
+        let found = vendor_names_in(REGISTRY, &new);
+        for m in new {
+            cache.1.insert(m.clone(), found.get(m).cloned().unwrap_or_default());
+        }
+    }
+    macs.iter().filter_map(|m| cache.1.get(m).filter(|v| !v.is_empty()).map(|v| (m.clone(), v.clone()))).collect()
+}
+
+fn vendor_names_in(dir: &str, macs: &[&String]) -> std::collections::HashMap<String, String> {
+    // Locally administered addresses have no vendor.
+    let mut left: Vec<(&String, String)> = macs.iter().filter(|m| !crate::devices::is_private(m)).map(|m| (*m, m.replace(':', "").to_ascii_uppercase())).collect();
+    let mut out = std::collections::HashMap::new();
+    for (file, digits) in FILES {
+        if left.is_empty() {
+            break;
+        }
+        let Ok(text) = std::fs::read_to_string(format!("{dir}/{file}")) else { continue };
+        let want: std::collections::HashSet<&str> = left.iter().filter_map(|x| x.1.get(..digits)).collect();
+        // Registry,Assignment,...: only the lines looked for are taken apart.
+        let names: std::collections::HashMap<String, String> = text
+            .lines()
+            .filter(|l| l.split(',').nth(1).is_some_and(|a| want.contains(a)))
+            .map(csv)
+            .filter(|f| f.len() >= 3)
+            .map(|f| (f[1].clone(), f[2].trim().to_string()))
+            .collect();
+        left.retain(|(m, hex)| match hex.get(..digits).and_then(|p| names.get(p)) {
+            Some(n) => {
+                out.insert(m.to_string(), n.clone());
+                false
+            }
+            None => true,
+        });
+    }
+    out
+}
+
 /// A MAC address shown on another page, linked to its lookup.
 pub fn link(mac: &str) -> Markup {
     html! { a.mac-link href={ "/diagnostics/mac?mac=" (mac) } title="MAC Lookup: vendor and all the firewall knows about it" { (mac) } }
@@ -140,7 +190,7 @@ pub fn facts(mac: &[u8]) -> Vec<(String, String)> {
 }
 
 /// A DHCPv6 client DUID that holds this MAC address (DUID-LLT or DUID-LL, Ethernet).
-fn duid_has(duid: &str, mac: &[u8]) -> bool {
+pub(super) fn duid_has(duid: &str, mac: &[u8]) -> bool {
     let d: String = duid.chars().filter(|c| c.is_ascii_hexdigit()).collect::<String>().to_ascii_lowercase();
     let m: String = mac.iter().map(|x| format!("{x:02x}")).collect();
     (d.starts_with("00010001") && d.len() == 28 && d.ends_with(&m)) || (d.starts_with("00030001") && d.len() == 20 && d.ends_with(&m))
@@ -293,7 +343,10 @@ pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>, q: axum::e
                         } }
                     }))
                     @if mac.len() == 6 {
-                        (panel("What the firewall knows about it", local(&c, mac)))
+                        (panel("What the firewall knows about it", html! {
+                            (local(&c, mac))
+                            @if mac[0] & 1 == 0 { p { a href={ "/status/devices/" (fmt(mac)) } { "Device details: name, icon, history" } } }
+                        }))
                     }
                 }
                 None => {}
@@ -339,6 +392,9 @@ mod tests {
         assert_eq!((v.registry.as_str(), v.prefix.as_str(), v.name.as_str()), ("MA-S", "70:b3:d5:f2:c0/36", "Example \"Sensors\", Inc."));
         assert_eq!(vendor_in(dir, &parse_mac("70:b3:d5:00:00:01").unwrap()).unwrap().registry, "MA-L");
         assert!(vendor_in(dir, &parse_mac("00:11:22:33:44:55").unwrap()).is_none());
+        let macs: Vec<String> = ["bc:24:11:00:00:01", "70:b3:d5:f2:c1:23", "00:11:22:33:44:55", "0a:24:11:00:00:01"].map(String::from).to_vec();
+        let n = vendor_names_in(dir, &macs.iter().collect::<Vec<_>>());
+        assert_eq!((n.len(), n[&macs[0]].as_str(), n[&macs[1]].as_str()), (2, "Proxmox Server Solutions GmbH", "Example \"Sensors\", Inc."));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

@@ -62,6 +62,77 @@ pub struct Config {
     pub tailscale: Tailscale,
     /// System > Backup: full backups, automatic backups and where they are copied.
     pub backup: Backup,
+    /// Status > Devices: what the owner entered about devices, by MAC address.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<DeviceInfo>,
+}
+
+/// What the owner entered about one device (Status > Devices). Empty fields are
+/// guessed or looked up.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct DeviceInfo {
+    /// Lowercase, with colons.
+    pub mac: String,
+    /// Any text; dns_label() of it goes into local DNS.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// An id from crate::devices::ICONS.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub kind: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub manufacturer: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub os: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub os_version: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub notes: String,
+}
+
+impl DeviceInfo {
+    /// Nothing entered: not worth a record.
+    pub fn is_blank(&self) -> bool {
+        *self == DeviceInfo { mac: self.mac.clone(), ..Default::default() }
+    }
+}
+
+/// A device name as a host name: "Dad's TV" -> "dads-tv". None when nothing usable is left.
+pub fn dns_label(name: &str) -> Option<String> {
+    let mut o = String::new();
+    for ch in name.chars().filter(|c| !matches!(c, '\'' | '\u{2019}')) {
+        if ch.is_ascii_alphanumeric() {
+            o.push(ch.to_ascii_lowercase());
+        } else if !o.is_empty() && !o.ends_with('-') {
+            o.push('-');
+        }
+    }
+    o.truncate(63);
+    let o = o.trim_end_matches('-').to_string();
+    is_hostname(&o).then_some(o)
+}
+
+pub fn validate_device(d: &DeviceInfo) -> Vec<String> {
+    let mut e = vec![];
+    if !is_mac(&d.mac) {
+        e.push(format!("'{}' is not a MAC address.", d.mac));
+    }
+    for (what, v) in [("name", &d.name), ("type", &d.kind), ("manufacturer", &d.manufacturer), ("model", &d.model), ("operating system", &d.os), ("version", &d.os_version)] {
+        if v.chars().count() > 100 || v.chars().any(char::is_control) {
+            e.push(format!("The {what} must be one line of at most 100 characters."));
+        }
+    }
+    if d.notes.chars().count() > 4000 {
+        e.push("The notes must be at most 4000 characters.".into());
+    }
+    if !d.icon.is_empty() && !crate::devices::ICONS.iter().any(|i| i.0 == d.icon) {
+        e.push(format!("Unknown icon '{}'.", d.icon));
+    }
+    e
 }
 
 /// Email and webhook notifications (the vsfw-notify service).
@@ -907,6 +978,7 @@ impl Default for Config {
             geoip: Geoip::default(),
             tailscale: Tailscale::default(),
             backup: Backup::default(),
+            devices: vec![],
             ntp: Ntp::default(),
             system: System::default(),
             management: Management::default(),
@@ -999,7 +1071,7 @@ pub struct User {
 /// The parts of the web interface a limited user can be given, with what each covers.
 /// Users, backups (restoring changes users) and the pfSense import are for administrators only.
 pub const USER_SECTIONS: &[(&str, &str, &str)] = &[
-    ("status", "Status", "Services, traffic graphs, leases, routes, logs, generated files. Edit: restart services."),
+    ("status", "Status", "Services, devices, traffic graphs, leases, routes, logs, generated files. Edit: restart services, name devices."),
     ("interfaces", "Interfaces", "Interface assignments and settings."),
     ("firewall", "Firewall", "Rules, NAT, aliases, schedules and the traffic shaper."),
     ("services", "Services", "DHCP, DNS (except custom options), Dynamic DNS, UPnP and NTP."),
@@ -2250,6 +2322,52 @@ impl Config {
         Ok(())
     }
 
+    pub fn device(&self, mac: &str) -> Option<&DeviceInfo> {
+        self.devices.iter().find(|d| d.mac.eq_ignore_ascii_case(mac))
+    }
+
+    /// (MAC, host name) of the named devices whose name goes into local DNS: not those
+    /// with a host name in a DHCP static mapping (it stays), and not a name that is
+    /// already taken (the first device keeps it).
+    pub fn device_dns_names(&self) -> Vec<(String, String)> {
+        let maps = || self.dhcp4.iter().flat_map(|d| &d.static_maps).filter(|s| is_hostname(&s.hostname));
+        let mut taken: HashSet<String> = maps().map(|s| s.hostname.to_ascii_lowercase()).collect();
+        taken.insert(self.system.hostname.to_ascii_lowercase());
+        taken.extend(self.dns.host_overrides.iter().filter(|h| h.domain.is_empty() || h.domain.eq_ignore_ascii_case(&self.system.domain)).map(|h| h.host.to_ascii_lowercase()));
+        self.devices
+            .iter()
+            .filter(|d| !maps().any(|s| s.mac.eq_ignore_ascii_case(&d.mac)))
+            .filter_map(|d| Some((d.mac.to_ascii_lowercase(), dns_label(&d.name)?)))
+            .filter(|(_, n)| taken.insert(n.clone()))
+            .collect()
+    }
+
+    /// This configuration with only what the system uses of the devices (their DNS
+    /// names): an icon or a note needs no apply.
+    pub fn without_device_details(&self) -> Config {
+        let mut c = self.clone();
+        c.devices = self.device_dns_names().into_iter().map(|(mac, name)| DeviceInfo { mac, name, ..Default::default() }).collect();
+        c
+    }
+
+    /// This (applied) configuration with the device details of `cur`, except names whose
+    /// DNS name was not applied: what Discard goes back to, and what the pending
+    /// changes are compared with.
+    pub fn with_device_details_of(mut self, cur: &Config) -> Config {
+        let (old, new) = (self.device_dns_names(), cur.device_dns_names());
+        let get = |v: &[(String, String)], mac: &str| v.iter().find(|x| x.0.eq_ignore_ascii_case(mac)).map(|x| x.1.clone());
+        let mut devices = cur.devices.clone();
+        for d in &mut devices {
+            if get(&old, &d.mac) != get(&new, &d.mac) {
+                d.name = self.device(&d.mac).map(|x| x.name.clone()).unwrap_or_default();
+            }
+        }
+        devices.extend(self.devices.iter().filter(|d| cur.device(&d.mac).is_none() && get(&old, &d.mac).is_some()).cloned());
+        devices.retain(|d| !d.is_blank());
+        self.devices = devices;
+        self
+    }
+
     pub fn iface(&self, id: &str) -> Option<&Interface> {
         if id == TAILSCALE_ID && self.tailscale.enabled && !self.interfaces.iter().any(|i| i.id == id) {
             return Some(tailscale_iface());
@@ -3032,6 +3150,15 @@ pub fn config_hash(c: &Config) -> String {
 
 pub fn validate(c: &Config) -> Vec<String> {
     let mut e = vec![];
+    let mut macs = HashSet::new();
+    for d in &c.devices {
+        for m in validate_device(d) {
+            e.push(format!("Device {}: {m}", d.mac));
+        }
+        if !macs.insert(d.mac.to_ascii_lowercase()) {
+            e.push(format!("Device {} is listed twice.", d.mac));
+        }
+    }
     for u in &c.users {
         e.extend(validate_user_access(u));
     }

@@ -741,7 +741,7 @@ pub fn applied_config(dir: &Path) -> Option<crate::model::Config> {
 /// when it is recorded, otherwise by hash.
 pub fn is_applied(c: &crate::model::Config, dir: &Path) -> bool {
     match applied_config(dir) {
-        Some(a) => a == *c,
+        Some(a) => a == *c || a.without_device_details() == c.without_device_details(),
         None => crate::model::config_hash(c) == applied_hash(dir),
     }
 }

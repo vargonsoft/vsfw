@@ -674,3 +674,19 @@ setTheme(currentTheme());
     if ((e.key === "Enter" || e.key === " ") && e.target.matches && e.target.matches("tr.usage-row")) { e.preventDefault(); toggle(e.target); }
   });
 })();
+
+// A filter box over a table (Status > Devices): rows with all the typed words stay.
+document.querySelectorAll("input[data-filter-table]").forEach((input) => {
+  const table = document.getElementById(input.dataset.filterTable);
+  if (!table) return;
+  input.hidden = false;
+  const apply = () => {
+    const words = input.value.toLowerCase().split(/\s+/).filter(Boolean);
+    for (const tr of table.tBodies[0].rows) {
+      const t = tr.textContent.toLowerCase();
+      tr.hidden = !words.every((w) => t.includes(w));
+    }
+  };
+  input.addEventListener("input", apply);
+  apply();
+});

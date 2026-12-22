@@ -30,8 +30,8 @@ pub fn bytes(n: u64) -> String {
     if v < 10.0 { format!("{v:.2} {}", U[i]) } else if v < 100.0 { format!("{v:.1} {}", U[i]) } else { format!("{v:.0} {}", U[i]) }
 }
 
-/// Names for MAC addresses: static DHCP mappings (host name or description), then
-/// current leases.
+/// Names for MAC addresses: those entered on Status > Devices, static DHCP mappings
+/// (host name or description), then current leases.
 fn names(c: &Config) -> HashMap<String, String> {
     let mut m = HashMap::new();
     let leases = std::fs::read_to_string(super::leases::LEASE_FILE).unwrap_or_default();
@@ -47,6 +47,9 @@ fn names(c: &Config) -> HashMap<String, String> {
                 m.insert(s.mac.to_ascii_lowercase(), n.clone());
             }
         }
+    }
+    for d in c.devices.iter().filter(|d| !d.name.is_empty()) {
+        m.insert(d.mac.to_ascii_lowercase(), d.name.clone());
     }
     m
 }
