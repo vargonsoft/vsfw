@@ -7,25 +7,36 @@ use anyhow::{Result, anyhow, bail};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-/// Services shown on Status > Services and the dashboard: unit and what it does.
-/// vsfw-* units exist only when the configuration uses them.
+/// Services shown on Status > Services: unit and what it does. The dashboard shows
+/// some of them. vsfw-* units exist only when the configuration uses them.
 pub const SERVICES: &[(&str, &str)] = &[
     ("vsfw", "Web interface"),
     ("systemd-networkd", "Interfaces"),
     ("nftables", "Firewall"),
     ("vsfw-dnsmasq", "DNS and DHCP"),
     ("vsfw-dnswatch", "Upstream DNS tracking"),
+    ("vsfw-dot", "DNS over TLS"),
+    ("vsfw-unbound", "DNS resolver"),
     ("vsfw-gwmon", "Gateway monitoring"),
+    ("vsfw-pd", "IPv6 prefix delegation"),
+    ("vsfw-sqm", "Traffic shaper (SQM)"),
+    ("vsfw-schedules", "Firewall schedules"),
+    ("vsfw-tables", "Alias tables"),
+    ("vsfw-hostapd", "WiFi access point"),
+    ("vsfw-wpa-supplicant", "WiFi client"),
+    ("vsfw-tailscale", "Tailscale"),
     ("vsfw-chrony", "Time (NTP)"),
     ("vsfw-ddns", "Dynamic DNS"),
     ("vsfw-miniupnpd", "UPnP and NAT-PMP"),
+    ("vsfw-usage", "Client usage and devices"),
+    ("vsfw-notify", "Notifications"),
     ("vsfw-syslog", "Remote syslog"),
     ("ssh", "SSH"),
 ];
 
 /// Services that may only be restarted: stopping them would open the firewall
-/// (nftables flushes the ruleset), drop the network, or end this web interface.
-pub const RESTART_ONLY: &[&str] = &["vsfw", "systemd-networkd", "nftables", "ssh"];
+/// (nftables flushes the ruleset), drop the network or WiFi, or end this web interface.
+pub const RESTART_ONLY: &[&str] = &["vsfw", "systemd-networkd", "nftables", "vsfw-hostapd", "vsfw-wpa-supplicant", "ssh"];
 
 /// `vsfw service start|stop|restart <unit>`
 pub fn service(action: &str, unit: &str) -> Result<()> {
@@ -233,6 +244,14 @@ pub fn parse_state(l: &str) -> Option<State> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every service vsfw runs is on Status > Services, once.
+    #[test]
+    fn lists_every_service() {
+        for (unit, _) in crate::apply::UNITS {
+            assert_eq!(SERVICES.iter().filter(|(u, _)| u == unit).count(), 1, "{unit}");
+        }
+    }
 
     #[test]
     fn parses_states() {

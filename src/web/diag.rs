@@ -29,7 +29,7 @@ impl Unit {
 
 fn units() -> Vec<Unit> {
     let names: Vec<String> = SERVICES.iter().map(|(u, _)| format!("{u}.service")).collect();
-    let mut args = vec!["show", "--timestamp=unix", "-p", "Id,LoadState,ActiveState,SubState,Result,NRestarts,ActiveEnterTimestamp,InactiveEnterTimestamp,MainPID,MemoryCurrent,UnitFileState"];
+    let mut args = vec!["show", "--timestamp=unix", "-p", "Id,LoadState,ActiveState,SubState,Result,NRestarts,ActiveEnterTimestamp,InactiveEnterTimestamp,MainPID,MemoryCurrent,UnitFileState,TriggeredBy"];
     args.extend(names.iter().map(|s| s.as_str()));
     let out = std::process::Command::new("systemctl").args(&args).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     out.split("\n\n")
@@ -69,12 +69,13 @@ pub async fn services(State(st): State<S>, Extension(s): Extension<Sess>) -> Res
                                     (_, "active" | "reloading") => span.badge.badge-ok { "Running" },
                                     (_, "activating") => span.badge.badge-warn { "Starting" },
                                     (_, "failed") => span.badge.badge-bad { "Failed" },
+                                    _ if u.get("TriggeredBy").contains(".timer") => span.badge.badge-ok title="Runs briefly at set times." { "On a timer" },
                                     _ => span.badge.badge-muted { "Stopped" },
                                 }
                             }
                             td.small {
                                 @if active == "active" { (ago(u.time("ActiveEnterTimestamp"), now)) }
-                                @else if loaded && u.time("InactiveEnterTimestamp") > 0 { "stopped " (ago(u.time("InactiveEnterTimestamp"), now)) " ago" }
+                                @else if loaded && u.time("InactiveEnterTimestamp") > 0 { @if u.get("TriggeredBy").contains(".timer") { "last run " } @else { "stopped " } (ago(u.time("InactiveEnterTimestamp"), now)) " ago" }
                             }
                             td { @if loaded { (u.get("NRestarts")) } }
                             td.small { @if active == "active" { (mem(u.get("MemoryCurrent"))) } }
@@ -101,7 +102,7 @@ pub async fn services(State(st): State<S>, Extension(s): Extension<Sess>) -> Res
                 }
             } }
         }))
-        p.help { "The firewall, interfaces, SSH and the web interface can only be restarted: stopping them would open the firewall or cut off access." }
+        p.help { "The firewall, interfaces, WiFi, SSH and the web interface can only be restarted: stopping them would open the firewall or cut off access." }
     };
     html(page(&ctx, &["Status", "Services"], body))
 }

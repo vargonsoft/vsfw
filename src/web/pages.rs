@@ -9,22 +9,7 @@ use axum::extract::{Path, Query};
 use axum::Extension;
 use maud::{Markup, PreEscaped, html};
 
-/// Dashboard services: unit and what it does. vsfw-* units exist only when the
-/// configuration uses them (Apply installs or removes their unit files).
-const SERVICES: &[(&str, &str)] = &[
-    ("systemd-networkd", "Interfaces"),
-    ("nftables", "Firewall"),
-    ("vsfw-dnsmasq", "DNS and DHCP"),
-    ("vsfw-dnswatch", "Upstream DNS tracking"),
-    ("vsfw-gwmon", "Gateway monitoring"),
-    ("vsfw-chrony", "Time (NTP)"),
-    ("vsfw-ddns", "Dynamic DNS"),
-    ("vsfw-miniupnpd", "UPnP and NAT-PMP"),
-    ("vsfw-syslog", "Remote syslog"),
-    ("vsfw-sqm", "Traffic shaper (SQM)"),
-    ("ssh", "SSH"),
-];
-
+/// Units on the dashboard; their names come from crate::diag::SERVICES.
 const UNIT_NAMES: &[&str] = &["systemd-networkd", "nftables", "vsfw-dnsmasq", "vsfw-dnswatch", "vsfw-gwmon", "vsfw-chrony", "vsfw-ddns", "vsfw-miniupnpd", "vsfw-syslog", "vsfw-sqm", "ssh"];
 
 /// running | off (not used by the configuration) | not installed | stopped | failed
@@ -157,7 +142,7 @@ pub async fn dashboard(State(st): State<S>, Extension(s): Extension<Sess>, heade
                     table.table {
                         tbody {
                             @for (unit, active) in &si.services {
-                                @let what = SERVICES.iter().find(|(u, _)| u == unit).map(|(_, w)| *w).unwrap_or(unit.as_str());
+                                @let what = crate::diag::SERVICES.iter().find(|(u, _)| u == unit).map(|(_, w)| *w).unwrap_or(unit.as_str());
                                 tr {
                                     td { (what) br; span.muted.small { (unit) } }
                                     td {
