@@ -245,6 +245,8 @@ code, .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; 
 .crumbs .sep { color: var(--muted); font-weight: 400; }
 .crumbs span:last-child { color: var(--text); }
 .crumbs span:not(:last-child):not(.sep) { color: var(--muted); font-weight: 500; }
+.crumbs a { color: inherit; }
+.crumbs a:hover, .crumbs a:focus-visible { color: var(--primary); }
 .footer { text-align: center; color: var(--muted); font-size: .8rem; padding: 1rem; }
 .lead { color: var(--muted); margin-top: 0; }
 

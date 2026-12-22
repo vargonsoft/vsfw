@@ -82,6 +82,36 @@ pub const THEMES: [(&str, &str, &str); 10] = [
     ("contrast", "High contrast", ""),
 ];
 
+/// Where a part of the path above a page leads: the page it names, when there is one the
+/// user may see. None for the last part, the page itself.
+fn crumb_href(ctx: &Ctx, crumbs: &[&str], i: usize) -> Option<String> {
+    if i + 1 >= crumbs.len() {
+        return None;
+    }
+    let iface = |label: &str| ctx.ifaces.iter().find(|f| f.1 == label).map(|f| f.0.clone());
+    let href = match &crumbs[..=i] {
+        ["Interfaces"] => "/interfaces".to_string(),
+        ["Firewall", "Port Forwards"] => "/firewall/forwards".into(),
+        // The other pages in the menu.
+        [section, name] => menu(ctx).into_iter().find(|m| m.0 == *section)?.1.into_iter().find(|x| x.0 == *name)?.1,
+        ["Firewall", "NAT", "1:1"] => "/firewall/nat/onetoone".into(),
+        ["Firewall", "NAT", "Outbound"] => "/firewall/nat/outbound".into(),
+        ["Firewall", "Rules", "Floating"] => "/firewall/rules/floating".into(),
+        ["Firewall", "Rules", "Tailscale"] if iface("Tailscale").is_none() => "/firewall/rules/tailscale".into(),
+        ["Firewall", "Rules", l] => format!("/firewall/rules/{}", iface(l)?),
+        ["Firewall", "Traffic Shaper", "Limits"] => "/firewall/shaper/limits".into(),
+        ["Firewall", "Traffic Shaper", "Priorities"] => "/firewall/shaper/priorities".into(),
+        ["Services", "DHCP Server", l] => format!("/services/dhcp/{}", iface(l)?),
+        ["Services", "DHCPv6 & RA", l] => format!("/services/dhcpv6/{}", iface(l)?),
+        ["Status", "Devices", mac] => format!("/status/devices/{mac}"),
+        ["System", "Backup & History", "Destinations"] => "/system/backup/destinations".into(),
+        ["System", "Routing", "Gateways"] => "/system/routing".into(),
+        ["System", "Routing", "Static Routes"] => "/system/routing/routes".into(),
+        _ => return None,
+    };
+    ctx.user_rec.as_ref().is_some_and(|u| super::allowed(u, &href, false)).then_some(href)
+}
+
 pub fn page(ctx: &Ctx, crumbs: &[&str], body: Markup) -> Markup {
     let title = crumbs.join(" / ");
     html! {
@@ -140,7 +170,10 @@ pub fn page(ctx: &Ctx, crumbs: &[&str], body: Markup) -> Markup {
                     h1.crumbs {
                         @for (i, c) in crumbs.iter().enumerate() {
                             @if i > 0 { span.sep { "/" } }
-                            span { (c) }
+                            @match crumb_href(ctx, crumbs, i) {
+                                Some(h) => span { a href=(h) { (c) } },
+                                None => span { (c) },
+                            }
                         }
                     }
                     @if let Some(left) = ctx.pending {
@@ -741,5 +774,32 @@ fn login_brand() -> Markup {
             img.login-logo src="/static/logo.svg" alt="" width="96" height="96";
             div { span.brand-mark { "vs" } span.brand-name { "fw" } }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crumbs_link_to_their_pages() {
+        let user = |access: &[(&str, &str)]| User { name: "u".into(), role: "limited".into(), access: access.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), ..Default::default() };
+        let mut ctx = Ctx {
+            user: "u".into(),
+            hostname: String::new(),
+            domain: String::new(),
+            dirty: false,
+            pending: None,
+            flash: None,
+            ifaces: vec![("opt1".into(), "Guests".into(), false)],
+            user_rec: Some(user(&[("status", "view"), ("firewall", "view")])),
+        };
+        let mac = ["Status", "Devices", "00:00:5e:00:53:01", "Edit"];
+        let all = |ctx: &Ctx, c: &[&str]| (0..c.len()).map(|i| crumb_href(ctx, c, i).unwrap_or_default()).collect::<Vec<_>>();
+        assert_eq!(all(&ctx, &mac), ["", "/status/devices", "/status/devices/00:00:5e:00:53:01", ""]);
+        assert_eq!(all(&ctx, &["Firewall", "Rules", "Guests", "Edit Rule"]), ["", "/firewall/rules", "/firewall/rules/opt1", ""]);
+        // Not where the user has no access.
+        ctx.user_rec = Some(user(&[("firewall", "view")]));
+        assert_eq!(all(&ctx, &mac), ["", "", "", ""]);
     }
 }
