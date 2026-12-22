@@ -544,7 +544,10 @@ const sortKey = (td) => {
   if (td.dataset.sort !== undefined) return [1, Number(td.dataset.sort) || td.dataset.sort];
   const ts = td.querySelector("time[data-ts]");
   if (ts) return [1, Number(ts.dataset.ts)];
-  const t = td.textContent.replace(/\s+/g, " ").trim();
+  // Lines of a cell are separate words: an address, a <br> and another address.
+  const words = td.cloneNode(true);
+  for (const e of words.querySelectorAll("br, div, details")) e.before(" ");
+  const t = words.textContent.replace(/\s+/g, " ").trim();
   if (!t || t === "-" || t === "—") return null;
   // IPv4, with an optional /prefix or :port
   let m = t.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:[/:](\d+))?\b/);

@@ -10,6 +10,13 @@ use axum::extract::Query;
 use maud::{Markup, html};
 use std::collections::HashMap;
 
+/// IPv4 addresses before IPv6, else in the same order: tables sort by the first.
+fn v4_first<'a>(addrs: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut v: Vec<&str> = addrs.collect();
+    v.sort_by_key(|a| a.contains(':'));
+    v
+}
+
 const HERE: &str = "/status/usage";
 
 /// Bytes in binary units, as the other pages show sizes.
@@ -100,12 +107,13 @@ fn body(c: &Config, range: &str) -> Markup {
                                 @if !d.mac.is_empty() { span.mono.small.muted { (super::maclookup::link(&d.mac)) } } @else if name.is_empty() { span.muted { "VPN or other routed client" } }
                             }
                             td.mono.small {
-                                @for (i, (a, _)) in d.addrs.iter().rev().take(3).enumerate() { @if i > 0 { br; } (a) }
+                                @let addrs = v4_first(d.addrs.iter().rev().map(|a| a.0.as_str()));
+                                @for (i, a) in addrs.iter().take(3).enumerate() { @if i > 0 { br; } (a) }
                                 // The rest on a click (no script needed).
-                                @if d.addrs.len() > 3 {
+                                @if addrs.len() > 3 {
                                     details.addr-more {
-                                        summary { "and " (d.addrs.len() - 3) " more" }
-                                        @for (i, (a, _)) in d.addrs.iter().rev().skip(3).enumerate() { @if i > 0 { br; } (a) }
+                                        summary { "and " (addrs.len() - 3) " more" }
+                                        @for (i, a) in addrs.iter().skip(3).enumerate() { @if i > 0 { br; } (a) }
                                     }
                                 }
                             }
