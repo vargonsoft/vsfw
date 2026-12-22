@@ -169,7 +169,8 @@ fn list_body(c: &Config, range: &str) -> Markup {
     let tabs_list: Vec<(String, String)> = RANGES.iter().map(|r| (format!("{} ({})", r.1, all.iter().filter(|d| within(d, r.2)).count()), format!("{HERE}?range={}", r.0))).collect();
     let tab_refs: Vec<(&str, &str)> = tabs_list.iter().map(|(l, h)| (l.as_str(), h.as_str())).collect();
     let mut rows: Vec<(&Device, String)> = all.iter().filter(|d| within(d, range.2)).map(|d| (d, d.name(&c.system.domain).map(|n| n.0).unwrap_or_default())).collect();
-    rows.sort_by_key(|(d, n)| (n.is_empty(), n.to_lowercase(), d.mac.clone()));
+    // The firewall first, then by name, the unnamed last.
+    rows.sort_by_key(|(d, n)| (d.own.is_none(), n.is_empty(), n.to_lowercase(), d.mac.clone()));
     html! {
         (tabs(&tab_refs, &format!("{HERE}?range={}", range.0)))
         p.lead {
