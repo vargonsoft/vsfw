@@ -143,7 +143,47 @@ pub fn beside(usage: &Path) -> PathBuf {
     usage.with_file_name("devices.json")
 }
 
+/// Devices the owner deleted, and when. The web interface writes it; the recorder, which
+/// keeps the history in memory, applies it. Next to a usage file.
+fn deleted_file(usage: &Path) -> PathBuf {
+    usage.with_file_name("devices-deleted.json")
+}
+
+pub fn deleted(usage: &Path) -> BTreeMap<String, u64> {
+    std::fs::read_to_string(deleted_file(usage)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// Delete the history of a device. Seen again later, it is a new one.
+pub fn delete(usage: &Path, mac: &str, now: u64) -> anyhow::Result<()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut v = deleted(usage);
+    v.retain(|_, t| now.saturating_sub(*t) < KEEP);
+    v.insert(mac.to_string(), now);
+    // Replaced in one step: the recorder may be reading it.
+    let (path, tmp) = (deleted_file(usage), usage.with_file_name("devices-deleted.json.new"));
+    crate::write_file(&tmp, &serde_json::to_string(&v)?, 0o644)?;
+    Ok(std::fs::rename(&tmp, &path)?)
+}
+
 impl History {
+    /// Drop what is from before each device's deletion.
+    pub fn drop_deleted(&mut self, deleted: &BTreeMap<String, u64>) {
+        for (mac, &t) in deleted {
+            let Some(d) = self.devices.get_mut(mac) else { continue };
+            if d.last <= t {
+                self.devices.remove(mac);
+                continue;
+            }
+            d.first = d.first.max(t);
+            d.addrs.retain(|a| a.last > t || d.lease.as_ref().is_some_and(|l| l.ip == a.ip));
+            for a in &mut d.addrs {
+                a.first = a.first.max(t);
+                a.last = a.last.max(t);
+            }
+        }
+    }
+
     pub fn load(path: &Path) -> History {
         std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
     }
@@ -303,6 +343,7 @@ fn probe(h: &History, now: u64) {
 /// Once a minute, from the vsfw-usage service.
 pub fn tick(h: &mut History, c: &Config, usage: &Usage, path: &Path, now: u64) -> anyhow::Result<()> {
     h.observe(c, usage, now);
+    h.drop_deleted(&deleted(path));
     if c.dns.enabled {
         resolve(h, now);
     }
@@ -459,6 +500,37 @@ mod tests {
         h.devices.insert("00:00:5e:00:53:01".into(), Seen { first: NOW, last: NOW, ..Default::default() });
         h.prune(NOW + 100 * DAY);
         assert_eq!(h.devices.keys().collect::<Vec<_>>(), vec!["00:00:5e:00:53:01"]);
+    }
+
+    #[test]
+    fn deleting() {
+        let m = "00:00:5e:00:53:01";
+        let n = |ip: &str| Neigh { ip: ip.into(), dev: "lan0".into(), mac: m.into(), age: 0 };
+        let mut h = History::default();
+        h.add_neigh(&n("192.0.2.5"), NOW);
+        let del = BTreeMap::from([(m.to_string(), NOW + 60)]);
+        h.drop_deleted(&del);
+        assert!(h.devices.is_empty());
+        // Its lease from before does not bring it back.
+        h.add_lease(m, "192.0.2.5", "tv", None, NOW + 3600, 3600, NOW + 120);
+        h.drop_deleted(&del);
+        assert!(h.devices.is_empty());
+        // Seen again: it begins anew, and stays.
+        h.add_neigh(&n("192.0.2.5"), NOW);
+        h.add_neigh(&n("192.0.2.6"), NOW + 180);
+        for _ in 0..2 {
+            h.drop_deleted(&del);
+            let d = &h.devices[m];
+            assert_eq!((d.first, d.last, d.addrs.len(), d.addrs[0].ip.as_str()), (NOW + 60, NOW + 180, 1, "192.0.2.6"));
+        }
+        // The file, next to the usage file.
+        let dir = std::env::temp_dir().join(format!("vsfw-devdel-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let usage = dir.join("usage.json");
+        delete(&usage, "00:00:5e:00:53:02", NOW).unwrap();
+        delete(&usage, m, NOW + KEEP).unwrap();
+        assert_eq!(deleted(&usage), BTreeMap::from([(m.to_string(), NOW + KEEP)]));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

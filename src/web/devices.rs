@@ -105,6 +105,7 @@ fn inventory(c: &Config, only: Option<&str>) -> (History, Vec<Device>) {
     let usage = Usage::load(&crate::usage::usage_file());
     let mut h = History::load(&devices::beside(&crate::usage::usage_file()));
     h.observe(c, &usage, crate::apply::now());
+    h.drop_deleted(&devices::deleted(&crate::usage::usage_file()));
     let macs: BTreeSet<String> = match only {
         Some(m) => [m.to_string()].into(),
         None => {
@@ -276,6 +277,7 @@ fn detail(c: &Config, d: &Device, can_edit: bool) -> Markup {
             div.form-actions {
                 a.btn.btn-primary href={ (HERE) "/" (d.mac) "/edit" } { "Edit details" }
                 a.btn.btn-default href=(HERE) { "All devices" }
+                @if d.own.is_none() { a.btn.btn-danger href={ (HERE) "/" (d.mac) "/delete" } { "Delete device" } }
             }
         }
         (panel("Device", html! {
@@ -429,6 +431,86 @@ fn form(c: &Config, d: &Device, i: &DeviceInfo, errs: &[String]) -> Markup {
             (save_bar(&format!("{HERE}/{}", d.mac)))
         }
     }
+}
+
+fn delete_form(c: &Config, d: &Device, can_map: bool) -> Markup {
+    let name = d.name(&c.system.domain).map(|n| n.0);
+    html! {
+        form method="post" {
+            (panel("Delete device", html! {
+                p { "Delete " strong { (name.as_deref().unwrap_or("the unnamed device")) } " (" span.mono { (d.mac) } ") from the devices? Its history and all details entered for it (name, icon, notes) are deleted. This cannot be undone." }
+                @if let Some((_, _, m)) = &d.map {
+                    @if can_map {
+                        (check_field("Static mapping", "map", true, &format!("Also delete its DHCP static mapping{}", if m.ip.is_empty() { String::new() } else { format!(" ({})", m.ip) }), "Takes effect when the change is applied. Kept: the device stays in the list, since every device with a static mapping is in it."))
+                    } @else {
+                        p { "It has a DHCP static mapping, which this account may not delete: the device stays in the list." }
+                    }
+                }
+                p.help { "A device that is still on the network appears again, as a new one, as soon as it is seen. Its internet traffic stays in Client Usage for up to 31 days." }
+            }))
+            div.form-actions {
+                button.btn.btn-danger type="submit" { "Delete" }
+                a.btn.btn-default href={ (HERE) "/" (d.mac) } { "Cancel" }
+            }
+        }
+    }
+}
+
+/// May this user change the DHCP static mappings?
+fn can_map(ctx: &Ctx) -> bool {
+    ctx.user_rec.as_ref().is_some_and(|u| u.can("services", true))
+}
+
+pub async fn delete_ask(State(st): State<S>, Extension(s): Extension<Sess>, UrlPath(mac): UrlPath<String>) -> Response {
+    let Some(mac) = mac_arg(&mac) else { return not_found() };
+    let ctx = st.ctx(&s).await;
+    let c = st.config().await;
+    if devices::own(&c).contains_key(&mac) {
+        return not_found();
+    }
+    let (title, may) = (mac.clone(), can_map(&ctx));
+    let b = tokio::task::spawn_blocking(move || inventory(&c, Some(&mac)).1.first().map(|d| delete_form(&c, d, may)).unwrap_or_default()).await.unwrap_or_default();
+    html(page(&ctx, &["Status", "Devices", &title, "Delete"], b))
+}
+
+pub async fn delete(State(st): State<S>, Extension(s): Extension<Sess>, UrlPath(mac): UrlPath<String>, Form(f): Form<F>) -> Response {
+    let Some(mac) = mac_arg(&mac) else { return not_found() };
+    let ctx = st.ctx(&s).await;
+    let c = st.config().await;
+    if devices::own(&c).contains_key(&mac) {
+        return not_found();
+    }
+    let with_map = !fget(&f, "map").is_empty() && can_map(&ctx);
+    let failed = |e: String| back(&st, &s, &format!("{HERE}/{mac}"), "danger", format!("The device was not deleted: {e}"));
+    if let Err(e) = devices::delete(&crate::usage::usage_file(), &mac, crate::apply::now()) {
+        return failed(format!("{e:#}"));
+    }
+    let is_it = |m: &str| m.eq_ignore_ascii_case(&mac);
+    let mapped = |c: &Config| c.dhcp4.iter().flat_map(|d| &d.static_maps).any(|m| is_it(&m.mac));
+    let (mut apply, mut kept) = (false, mapped(&c));
+    if c.device(&mac).is_some() || (with_map && kept) {
+        let res = st
+            .mutate(|c| {
+                let (before, had) = (c.device_dns_names(), mapped(c));
+                c.devices.retain(|d| !is_it(&d.mac));
+                if with_map {
+                    c.dhcp4.iter_mut().for_each(|d| d.static_maps.retain(|m| !is_it(&m.mac)));
+                }
+                kept = mapped(c);
+                apply = had != kept || (c.dns.enabled && c.dns.register_dhcp && before != c.device_dns_names());
+                Ok(())
+            })
+            .await;
+        if let Err(e) = res {
+            return failed(e.join(" "));
+        }
+    }
+    let msg = match (kept, apply) {
+        (true, _) => "Device history and details deleted. The device stays in the list because of its DHCP static mapping.",
+        (_, true) => "Device deleted. Apply the change to remove it from DHCP and DNS.",
+        _ => "Device deleted.",
+    };
+    back(&st, &s, HERE, "success", msg)
 }
 
 async fn show_form(st: &S, s: &Sess, mac: String, entered: Option<DeviceInfo>, errs: Vec<String>) -> Response {

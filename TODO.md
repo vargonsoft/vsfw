@@ -69,7 +69,7 @@ has not run against the real service or hardware.
   IPv6 type in the logged MAC field).
 - **Devices page extras** (Status > Devices). mDNS and NetBIOS names, as Fing
   shows them, for devices that send no name with DHCP (Avahi, or vsfw's own
-  queries); a button to forget a device.
+  queries).
 - **Scripts on events.** Run the owner's own scripts when something happens,
   with the details in environment variables. Feasible with what is already
   there:

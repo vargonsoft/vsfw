@@ -830,6 +830,7 @@ fn router(st: S) -> Router {
         .route("/status/devices", get(devices::list))
         .route("/status/devices/{mac}", get(devices::view))
         .route("/status/devices/{mac}/edit", get(devices::edit).post(devices::save))
+        .route("/status/devices/{mac}/delete", get(devices::delete_ask).post(devices::delete))
         .route("/status/traffic/data", get(traffic::data))
         .route("/status/services/{unit}/{op}", post(diag::service_op))
         .route("/diagnostics/arp", get(diag::arp))

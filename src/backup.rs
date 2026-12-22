@@ -37,6 +37,7 @@ pub const PATHS: &[(&str, &str)] = &[
     ("var/lib/vsfw/traffic.json", "Traffic graph data"),
     ("var/lib/vsfw/usage.json", "Client usage data"),
     ("var/lib/vsfw/devices.json", "Device history"),
+    ("var/lib/vsfw/devices-deleted.json", "Deleted devices"),
     ("var/lib/vsfw/upnp.leases", "UPnP mappings"),
     ("var/lib/vsfw/backup-ssh", "Backup SSH key"),
     ("var/lib/misc/vsfw-dnsmasq.leases", "DHCP leases"),
