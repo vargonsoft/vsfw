@@ -103,6 +103,32 @@ pub fn parse_neigh(json: &str) -> Vec<Neigh> {
         .collect()
 }
 
+/// The firewall's own MAC addresses on the local networks, each with the interfaces
+/// that have it: VLANs share their parent's.
+pub fn own(c: &Config) -> BTreeMap<String, Vec<&crate::model::Interface>> {
+    let mut v: BTreeMap<String, Vec<_>> = BTreeMap::new();
+    for i in c.lans() {
+        let mac = std::fs::read_to_string(format!("/sys/class/net/{}/address", i.device)).unwrap_or_default().trim().to_ascii_lowercase();
+        if crate::model::is_mac(&mac) && mac != "00:00:00:00:00:00" {
+            v.entry(mac).or_default().push(i);
+        }
+    }
+    v
+}
+
+/// `ip -j addr show`: the firewall's own addresses, in the form of neighbors.
+pub fn parse_own(json: &str) -> Vec<Neigh> {
+    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    let mut out = vec![];
+    for l in v.as_array().into_iter().flatten() {
+        let (Some(dev), Some(mac)) = (l["ifname"].as_str(), l["address"].as_str().filter(|m| crate::model::is_mac(m))) else { continue };
+        for ip in l["addr_info"].as_array().into_iter().flatten().filter_map(|a| a["local"].as_str()) {
+            out.push(Neigh { ip: ip.into(), dev: dev.into(), mac: mac.to_ascii_lowercase(), age: 0 });
+        }
+    }
+    out
+}
+
 /// A random or software-made MAC address (the locally administered bit).
 pub fn is_private(mac: &str) -> bool {
     mac.get(..2).and_then(|b| u8::from_str_radix(b, 16).ok()).is_some_and(|b| b & 2 == 2)
@@ -199,6 +225,14 @@ impl History {
             for n in parse_neigh(&String::from_utf8_lossy(&out)).iter().filter(|n| lans.contains(&n.dev.as_str())) {
                 self.add_neigh(n, now);
             }
+        }
+        // The firewall is not in its own neighbor tables.
+        for mac in own(c).into_keys() {
+            self.seen(&mac, now);
+        }
+        let out = std::process::Command::new("ip").args(["-j", "addr", "show"]).output().map(|o| o.stdout).unwrap_or_default();
+        for n in parse_own(&String::from_utf8_lossy(&out)).iter().filter(|n| lans.contains(&n.dev.as_str())) {
+            self.add_neigh(n, now);
         }
         let mut given: std::collections::HashMap<String, String> = c.device_dns_names().into_iter().collect();
         for s in c.dhcp4.iter().flat_map(|d| &d.static_maps).filter(|s| !s.hostname.is_empty()) {
@@ -399,6 +433,14 @@ mod tests {
             {"dst":"ff02::1","dev":"lan0","lladdr":"33:33:00:00:00:01","state":["STALE"],"confirmed":1}]"#;
         let v = parse_neigh(j);
         assert_eq!(v.iter().map(|n| (n.ip.as_str(), n.mac.as_str(), n.age)).collect::<Vec<_>>(), vec![("192.0.2.5", "02:00:00:00:00:0a", 300), ("2001:db8::5", "02:00:00:00:00:0a", 0)]);
+    }
+
+    #[test]
+    fn reads_own_addresses() {
+        let j = r#"[{"ifname":"lan0","address":"00:00:5E:00:53:01","addr_info":[{"family":"inet","local":"192.0.2.1","prefixlen":24},{"family":"inet6","local":"fe80::1","prefixlen":64}]},
+            {"ifname":"tun0","addr_info":[{"family":"inet","local":"198.51.100.1"}]},{"ifname":"lan1","address":"00:00:5e:00:53:02","addr_info":[]}]"#;
+        let n = |ip: &str| Neigh { ip: ip.into(), dev: "lan0".into(), mac: "00:00:5e:00:53:01".into(), age: 0 };
+        assert_eq!(parse_own(j), vec![n("192.0.2.1"), n("fe80::1")]);
     }
 
     #[test]

@@ -28,6 +28,8 @@ struct Device {
     vendor: String,
     /// The host name its given name puts into local DNS.
     dns: Option<String>,
+    /// This firewall itself: its host name, and its interfaces with this MAC address.
+    own: Option<(String, String)>,
 }
 
 impl Device {
@@ -37,6 +39,7 @@ impl Device {
         let ptr = self.seen.ptr.strip_suffix(&format!(".{domain}")).unwrap_or(&self.seen.ptr);
         [
             (self.info.name.as_str(), "entered here"),
+            (self.own.as_ref().map(|o| o.0.as_str()).unwrap_or(""), "this firewall's host name"),
             (m.map(|m| m.hostname.as_str()).unwrap_or(""), "DHCP static mapping"),
             (m.map(|m| m.description.as_str()).unwrap_or(""), "DHCP static mapping's description"),
             (self.seen.dhcp_name.as_str(), "sent by the device with DHCP"),
@@ -52,6 +55,9 @@ impl Device {
     }
 
     fn guess(&self) -> &'static str {
+        if self.own.is_some() {
+            return "router";
+        }
         let m = self.map.as_ref().map(|m| &m.2);
         let vendor = if self.info.manufacturer.is_empty() { &self.vendor } else { &self.info.manufacturer };
         devices::guess(&[&self.info.kind, &self.info.name, m.map(|m| m.hostname.as_str()).unwrap_or(""), m.map(|m| m.description.as_str()).unwrap_or(""), &self.seen.dhcp_name, &self.seen.ptr], vendor)
@@ -108,6 +114,7 @@ fn inventory(c: &Config, only: Option<&str>) -> (History, Vec<Device>) {
     };
     let vendors = super::maclookup::vendor_names(&macs);
     let dns: HashMap<String, String> = if c.dns.enabled && c.dns.register_dhcp { c.device_dns_names().into_iter().collect() } else { HashMap::new() };
+    let own = devices::own(c);
     let v = macs
         .into_iter()
         .map(|mac| Device {
@@ -116,6 +123,7 @@ fn inventory(c: &Config, only: Option<&str>) -> (History, Vec<Device>) {
             map: c.dhcp4.iter().find_map(|d| d.static_maps.iter().enumerate().find(|(_, s)| s.mac.eq_ignore_ascii_case(&mac)).map(|(n, s)| (d.interface.clone(), n, s.clone()))),
             vendor: vendors.get(&mac).cloned().unwrap_or_default(),
             dns: dns.get(&mac).cloned(),
+            own: own.get(&mac).map(|v| (c.system.hostname.clone(), v.iter().map(|i| i.label()).collect::<Vec<_>>().join(", "))),
             mac,
         })
         .collect();
@@ -135,11 +143,18 @@ fn status(d: &Device, now: u64) -> Markup {
     }
 }
 
+fn own_badge() -> Markup {
+    html! { span.badge.badge-info { "This firewall" } }
+}
+
 fn private_badge() -> Markup {
     html! { span.badge.badge-info title="A random or software-made address, not the maker's. Phones and computers use a different one per network, and some change it from time to time: the same device can then be listed more than once." { "Private MAC" } }
 }
 
 fn iface_label(c: &Config, d: &Device) -> String {
+    if let Some((_, ifaces)) = &d.own {
+        return ifaces.clone();
+    }
     let dev = &d.seen.dev;
     let by_ip = || d.addrs().first().and_then(|ip| c.lans().find(|i| i.net4().is_some_and(|n| in_net4(ip, &n))));
     c.lans().find(|i| i.device == *dev && !dev.is_empty()).or_else(by_ip).map(|i| i.label()).unwrap_or_default()
@@ -157,7 +172,7 @@ fn list_body(c: &Config, range: &str) -> Markup {
     html! {
         (tabs(&tab_refs, &format!("{HERE}?range={}", range.0)))
         p.lead {
-            "The devices on the local networks, by MAC address. Select one for its details, and to give it a name, an icon and a description."
+            "The devices on the local networks, this firewall included, by MAC address. Select one for its details, and to give it a name, an icon and a description."
         }
         @if c.wans().next().is_none() || now.saturating_sub(History::load(&devices::beside(&crate::usage::usage_file())).updated) > 300 {
             div.alert.alert-warning { "The device history is not being recorded: only what is on the network now is certain. Service vsfw-usage records it once a minute (Status > Services)." }
@@ -179,6 +194,7 @@ fn list_body(c: &Config, range: &str) -> Markup {
                                     (svg(d.icon()))
                                     div {
                                         a href=(href) { @if name.is_empty() { "Unnamed" } @else { (name) } }
+                                        @if d.own.is_some() { " " (own_badge()) }
                                         @let about = [d.kind(), d.info.model.clone()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", ");
                                         @if !about.is_empty() { div.small.muted { (about) } }
                                     }
@@ -253,7 +269,7 @@ fn detail(c: &Config, d: &Device, can_edit: bool) -> Markup {
             (svg(d.icon()))
             div {
                 h2 { (name.as_ref().map(|n| n.0.as_str()).unwrap_or("Unnamed device")) }
-                div.muted { (status(d, now)) " " @if d.seen.last > 0 && !d.online(now) { "last seen " (super::backup::when(d.seen.last)) } }
+                div.muted { (status(d, now)) " " @if d.own.is_some() { (own_badge()) } @if d.seen.last > 0 && !d.online(now) { "last seen " (super::backup::when(d.seen.last)) } }
             }
         }
         @if can_edit {
@@ -272,7 +288,7 @@ fn detail(c: &Config, d: &Device, can_edit: bool) -> Markup {
                 (row("DNS name", html! {
                     @if !d.seen.ptr.is_empty() { span.mono { (d.seen.ptr) } } @else { span.muted { "none" } }
                 }))
-                @if !d.kind().is_empty() { (row("Type", html! { (d.kind()) @if i.kind.is_empty() && i.icon.is_empty() { " " span.small.muted { "(guessed)" } } })) }
+                @if !d.kind().is_empty() { (row("Type", html! { (d.kind()) @if i.kind.is_empty() && i.icon.is_empty() && d.own.is_none() { " " span.small.muted { "(guessed)" } } })) }
                 @if !d.manufacturer().is_empty() { (row("Manufacturer", html! { (d.manufacturer()) @if let Some(m) = own(&i.manufacturer) { (m) } })) }
                 @if !i.model.is_empty() { (row("Model", html! { (i.model) })) }
                 @if !i.os.is_empty() || !i.os_version.is_empty() { (row("Operating system", html! { (i.os) " " (i.os_version) })) }
@@ -289,7 +305,7 @@ fn detail(c: &Config, d: &Device, can_edit: bool) -> Markup {
                 }
             } }
         }))
-        (panel("DHCP", html! {
+        @if d.own.is_none() { (panel("DHCP", html! {
             table.table.kv { tbody {
                 @match lease {
                     Some(l) => {
@@ -319,7 +335,7 @@ fn detail(c: &Config, d: &Device, can_edit: bool) -> Markup {
                     }
                 }))
             } }
-        }))
+        })) }
         @if !d.seen.addrs.is_empty() {
             (panel_flush("Addresses", html! {
                 div.table-wrap { table.table {
@@ -371,13 +387,15 @@ fn suggest(label: &str, name: &str, value: &str, placeholder: &str, list: &[&str
 }
 
 fn form(c: &Config, d: &Device, i: &DeviceInfo, errs: &[String]) -> Markup {
-    let unnamed = Device { info: DeviceInfo::default(), mac: d.mac.clone(), seen: d.seen.clone(), map: d.map.clone(), vendor: d.vendor.clone(), dns: None };
+    let unnamed = Device { info: DeviceInfo::default(), mac: d.mac.clone(), seen: d.seen.clone(), map: d.map.clone(), vendor: d.vendor.clone(), dns: None, own: d.own.clone() };
     let known = unnamed.name(&c.system.domain).map(|n| n.0).unwrap_or_default();
     let guess = devices::icon(d.guess());
     let mut types: Vec<&str> = ICONS.iter().map(|x| x.1).filter(|x| *x != "Unknown").chain(TYPES.iter().copied()).collect();
     types.sort();
     let mapped = d.map.as_ref().map(|m| m.2.hostname.as_str()).filter(|h| !h.is_empty());
-    let dns_help = if !c.dns.enabled || !c.dns.register_dhcp {
+    let dns_help = if let Some((host, _)) = &d.own {
+        format!("Any text, shown throughout Status. The name in DNS stays {host}, the firewall's host name (System > General Setup).")
+    } else if !c.dns.enabled || !c.dns.register_dhcp {
         "Shown throughout Status. Not added to DNS: registering DHCP names is off (Services > DNS Forwarder).".to_string()
     } else if let Some(h) = mapped {
         format!("Any text. The name in DNS stays {h}, from the DHCP static mapping.")
@@ -468,7 +486,7 @@ mod tests {
 
     #[test]
     fn names_in_order() {
-        let mut d = Device { mac: "00:00:5e:00:53:01".into(), info: DeviceInfo::default(), seen: Seen::default(), map: None, vendor: "Example Corp".into(), dns: None };
+        let mut d = Device { mac: "00:00:5e:00:53:01".into(), info: DeviceInfo::default(), seen: Seen::default(), map: None, vendor: "Example Corp".into(), dns: None, own: None };
         assert_eq!(d.name("example.test"), None);
         d.seen.ptr = "den.example.test".into();
         assert_eq!(d.name("example.test").unwrap().0, "den");
@@ -476,6 +494,8 @@ mod tests {
         assert_eq!((d.name("example.test").unwrap().0.as_str(), d.icon(), d.kind().as_str()), ("android-1", "phone", "Phone"));
         d.map = Some(("lan".into(), 0, StaticMap4 { description: "Den printer".into(), ..Default::default() }));
         assert_eq!(d.name("example.test").unwrap(), ("Den printer".into(), "DHCP static mapping's description"));
+        d.own = Some(("fw".into(), "LAN, Guests".into()));
+        assert_eq!((d.name("").unwrap().0.as_str(), d.icon()), ("fw", "router"));
         d.info = DeviceInfo { name: "Big one".into(), icon: "nas".into(), kind: "Backup server".into(), manufacturer: "Acme".into(), ..Default::default() };
         assert_eq!((d.name("").unwrap().0.as_str(), d.icon(), d.kind().as_str(), d.manufacturer()), ("Big one", "nas", "Backup server", "Acme"));
         assert_eq!(mac_arg("00-00-5E-00-53-01").as_deref(), Some("00:00:5e:00:53:01"));
@@ -486,7 +506,7 @@ mod tests {
     fn addresses_listed() {
         let a = |ip: &str, last| devices::Addr { ip: ip.into(), first: 1, last };
         let seen = Seen { last: 1_000_000, addrs: vec![a("192.0.2.9", 100), a("192.0.2.5", 990_000), a("fe80::1", 999_000), a("2001:db8::1", 1_000_000)], ..Default::default() };
-        let mut d = Device { mac: String::new(), info: DeviceInfo::default(), seen, map: Some(("lan".into(), 0, StaticMap4 { ip: "192.0.2.7".into(), ..Default::default() })), vendor: String::new(), dns: None };
+        let mut d = Device { mac: String::new(), info: DeviceInfo::default(), seen, map: Some(("lan".into(), 0, StaticMap4 { ip: "192.0.2.7".into(), ..Default::default() })), vendor: String::new(), dns: None, own: None };
         assert_eq!(d.addrs(), vec!["192.0.2.5", "2001:db8::1"]);
         d.seen.addrs.clear();
         assert_eq!(d.addrs(), vec!["192.0.2.7"]);

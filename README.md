@@ -97,7 +97,7 @@ vsfw imports a pfSense `config.xml` and reports anything it cannot carry over.
 - Traffic graphs: last hour, day and 30 days.
 - Client usage: the devices that used the most internet traffic in the last
   hour, day, week or month.
-- Devices: every device on the local networks, online or not, with vendor, addresses,
+- Devices: every device on the local networks, the firewall included, online or not, with vendor, addresses,
   DHCP lease and when it was first and last seen. Each can be given a name (which
   goes into local DNS), an icon, type, manufacturer, model, operating system and notes.
 - DHCP leases, UPnP mappings, routes and logs.

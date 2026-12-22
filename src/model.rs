@@ -2334,8 +2334,11 @@ impl Config {
         let mut taken: HashSet<String> = maps().map(|s| s.hostname.to_ascii_lowercase()).collect();
         taken.insert(self.system.hostname.to_ascii_lowercase());
         taken.extend(self.dns.host_overrides.iter().filter(|h| h.domain.is_empty() || h.domain.eq_ignore_ascii_case(&self.system.domain)).map(|h| h.host.to_ascii_lowercase()));
+        // The firewall itself has its host name.
+        let own = crate::devices::own(self);
         self.devices
             .iter()
+            .filter(|d| !own.contains_key(&d.mac.to_ascii_lowercase()))
             .filter(|d| !maps().any(|s| s.mac.eq_ignore_ascii_case(&d.mac)))
             .filter_map(|d| Some((d.mac.to_ascii_lowercase(), dns_label(&d.name)?)))
             .filter(|(_, n)| taken.insert(n.clone()))
