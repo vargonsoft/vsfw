@@ -16,10 +16,10 @@ const ALGS: &[(&str, &str)] = &[("hmac-sha256", "HMAC-SHA256"), ("hmac-sha512", 
 
 fn info_rows(i: &crate::acme::CertInfo) -> Markup {
     html! {
-        div.form-row { span.label { "Subject" } div.field.mono { (i.subject) } }
-        div.form-row { span.label { "Issuer" } div.field.mono { (i.issuer) } }
-        div.form-row { span.label { "Names" } div.field.mono { (i.names.join(", ")) } }
-        div.form-row { span.label { "Expires" } div.field { (i.not_after) } }
+        div.form-row { span.label { "Subject" } div.field.static-value.mono { (i.subject) } }
+        div.form-row { span.label { "Issuer" } div.field.static-value.mono { (i.issuer) } }
+        div.form-row { span.label { "Names" } div.field.static-value.mono { (i.names.join(", ")) } }
+        div.form-row { span.label { "Expires" } div.field.static-value { (i.not_after) } }
     }
 }
 
@@ -33,7 +33,7 @@ fn form(st: &AppState, c: &Config, errs: &[String]) -> Markup {
     html! {
         (errors(errs))
         (panel("Current Certificate", html! {
-            div.form-row { span.label { "In use" } div.field {
+            div.form-row { span.label { "In use" } div.field.static-value {
                 @match active_source { "upload" => "Uploaded certificate", "acme" => "ACME certificate", _ => "Self-signed certificate (generated)" }
                 @if active_source != cert.source { span.text-danger { " (the " (cert.source) " certificate is not available yet)" } }
             } }
@@ -68,14 +68,14 @@ fn form(st: &AppState, c: &Config, errs: &[String]) -> Markup {
             (save_bar(""))
         }
         (panel("ACME Status", html! {
-            div.form-row { span.label { "Last request" } div.field {
+            div.form-row { span.label { "Last request" } div.field.static-value {
                 @if status.time == 0 { "None yet." }
                 @else {
                     time data-ts=(status.time) { (status.time) } ": "
                     @if status.ok { span.text-success { (status.message) } } @else { span.text-danger { (status.message) } }
                 }
             } }
-            div.form-row { span.label { "Renewal" } div.field { "Checked every 6 hours; renewed " (crate::acme::RENEW_DAYS) " days before expiry." } }
+            div.form-row { span.label { "Renewal" } div.field.static-value { "Checked every 6 hours; renewed " (crate::acme::RENEW_DAYS) " days before expiry." } }
             @if cert.source == "acme" {
                 form method="post" action="/system/certificate/acme" {
                     div.form-actions { button.btn.btn-primary type="submit" { "Request certificate now" } }

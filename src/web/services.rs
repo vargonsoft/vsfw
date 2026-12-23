@@ -512,7 +512,7 @@ fn dns_form(c: &Config, errs: &[String]) -> Markup {
                 (check_field("Enable", "enabled", d.enabled, "Enable the DNS forwarder on LAN interfaces", ""))
                 (select_field("Upstream", "upstream", &d.upstream, DNS_UPSTREAMS,
                     "Where names the forwarder does not know are looked up. Domain overrides always go to their own servers."))
-                div.form-row { span.label { "System DNS servers" } div.field {
+                div.form-row { span.label { "System DNS servers" } div.field.static-value {
                     @if c.system.dns_servers.is_empty() { span.text-danger { "None configured. " } }
                     @else { span.mono { (c.system.dns_servers.join(", ")) } " " }
                     a href="/system/general" { "Configured in System › General Setup" }

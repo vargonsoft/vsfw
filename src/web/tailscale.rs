@@ -26,13 +26,13 @@ fn status_panel(c: &Config, st: &Status) -> Markup {
     let running = !matches!(st.state.as_str(), "Stopped" | "NotInstalled" | "");
     html! {
         (panel("Status", html! {
-            div.form-row { span.label { "State" } div.field { span class={ "badge " (cls) } { (txt) } } }
+            div.form-row { span.label { "State" } div.field.static-value { span class={ "badge " (cls) } { (txt) } } }
             @if let Some(t) = &st.tailnet { @if !t.name.is_empty() {
-                div.form-row { span.label { "Tailnet" } div.field { (t.name) } }
+                div.form-row { span.label { "Tailnet" } div.field.static-value { (t.name) } }
             } }
             @if let Some(me) = &st.me { @if !me.ips.is_empty() {
-                div.form-row { span.label { "Addresses" } div.field.mono { (me.ips.join(", ")) } }
-                div.form-row { span.label { "Name" } div.field.mono { (me.dns_name.trim_end_matches('.')) } }
+                div.form-row { span.label { "Addresses" } div.field.static-value.mono { (me.ips.join(", ")) } }
+                div.form-row { span.label { "Name" } div.field.static-value.mono { (me.dns_name.trim_end_matches('.')) } }
             } }
             @if !st.auth_url.is_empty() {
                 div.alert.alert-info {
@@ -57,7 +57,7 @@ fn status_panel(c: &Config, st: &Status) -> Markup {
                         div.form-actions { button.btn.btn-primary type="submit" { "Sign in" } }
                     }
                 } @else {
-                    div.form-actions {
+                    div.form-actions.after-rows {
                         (post_text_btn(&format!("{BASE}/logout"), "Sign out", "Remove the firewall from the tailnet", "btn-danger", Some("Sign the firewall out of the tailnet? Tailnet devices lose access through it until it signs in again.")))
                     }
                 }

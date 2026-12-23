@@ -116,11 +116,11 @@ pub fn unit_running(unit: &str) -> bool {
     Command::new("systemctl").args(["is-active", "--quiet", unit]).status().is_ok_and(|s| s.success())
 }
 
-/// `tailscale set` arguments for a policy. The system host name when none is given.
-pub fn set_args(p: &Policy, system_hostname: &str) -> Vec<String> {
+/// The settings as options of `tailscale set` and `tailscale login`. The system host name
+/// when none is given.
+pub fn setting_args(p: &Policy, system_hostname: &str) -> Vec<String> {
     let host = if p.hostname.is_empty() { system_hostname } else { &p.hostname };
     vec![
-        "set".into(),
         "--netfilter-mode=off".into(),
         "--accept-dns=false".into(),
         "--snat-subnet-routes=false".into(),
@@ -140,28 +140,36 @@ fn wait_for_daemon() {
     }
 }
 
+fn read_settings(policy: &Path) -> Result<Vec<String>> {
+    let p: Policy = serde_json::from_str(&std::fs::read_to_string(policy).with_context(|| format!("reading {}", policy.display()))?)?;
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim().to_string();
+    Ok(setting_args(&p, &host))
+}
+
 /// vsfw-tailscale.service: apply the settings to the running tailscaled.
 pub fn configure(policy: &Path) -> Result<()> {
     if !installed() {
         bail!("Tailscale is not installed (VPN > Tailscale > Install)");
     }
-    let p: Policy = serde_json::from_str(&std::fs::read_to_string(policy).with_context(|| format!("reading {}", policy.display()))?)?;
-    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim().to_string();
+    let args = read_settings(policy)?;
     wait_for_daemon();
-    let args = set_args(&p, &host);
-    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut refs = vec!["set"];
+    refs.extend(args.iter().map(String::as_str));
     run(CLI, &refs)
 }
 
 /// Sign in. With key_stdin: an auth key read from standard input. Without: starts a
 /// sign-in by link in the background; the link appears in the status (AuthURL).
-pub fn login(key_stdin: bool) -> Result<()> {
+/// `tailscale login` starts a new profile with Tailscale's defaults, dropping what
+/// `tailscale set` did before, so the settings are given to it as well.
+pub fn login(key_stdin: bool, policy: &Path) -> Result<()> {
     if !installed() {
         bail!("Tailscale is not installed");
     }
     if !unit_running("tailscaled.service") {
         bail!("Tailscale is not running: enable it and apply the change first");
     }
+    let settings = read_settings(policy)?;
     match key_stdin {
         true => {
             let mut key = String::new();
@@ -178,7 +186,7 @@ pub fn login(key_stdin: bool) -> Result<()> {
                 let mut fh = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(tmp)?;
                 fh.write_all(key.as_bytes())?;
             }
-            let out = Command::new(CLI).args(["login", &format!("--auth-key=file:{tmp}"), "--timeout=60s"]).output();
+            let out = Command::new(CLI).args(["login", &format!("--auth-key=file:{tmp}"), "--timeout=60s"]).args(&settings).output();
             let _ = std::fs::remove_file(tmp);
             let out = out?;
             if !out.status.success() {
@@ -190,6 +198,7 @@ pub fn login(key_stdin: bool) -> Result<()> {
             let _ = Command::new("systemctl").args(["stop", LOGIN_UNIT]).status();
             let st = Command::new("systemd-run")
                 .args([&format!("--unit={LOGIN_UNIT}"), "--description=vsfw: Tailscale sign-in", "--collect", CLI, "login", "--timeout=15m"])
+                .args(&settings)
                 .status()?;
             if !st.success() {
                 bail!("could not start the sign-in");
@@ -291,15 +300,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn set_args_from_policy() {
+    fn setting_args_from_policy() {
         let p = Policy { hostname: String::new(), routes: vec!["192.168.50.0/24".into(), "10.0.0.0/8".into()], exit_node: true, accept_routes: false };
-        let a = set_args(&p, "vsfw");
+        let a = setting_args(&p, "vsfw");
         assert!(a.contains(&"--netfilter-mode=off".to_string()) && a.contains(&"--accept-dns=false".to_string()));
         assert!(a.contains(&"--hostname=vsfw".to_string()));
         assert!(a.contains(&"--advertise-routes=192.168.50.0/24,10.0.0.0/8".to_string()));
         assert!(a.contains(&"--advertise-exit-node=true".to_string()) && a.contains(&"--accept-routes=false".to_string()));
         let p = Policy { hostname: "edge".into(), ..Policy::default() };
-        let a = set_args(&p, "vsfw");
+        let a = setting_args(&p, "vsfw");
         assert!(a.contains(&"--hostname=edge".to_string()) && a.contains(&"--advertise-routes=".to_string()));
     }
 

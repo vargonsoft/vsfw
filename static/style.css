@@ -321,6 +321,7 @@ form.inline { display: inline; margin: 0; }
 /* ---------- forms ---------- */
 .form-row { display: grid; grid-template-columns: 230px 1fr; gap: 1rem; padding: .55rem 0; border-bottom: 1px solid var(--border); align-items: start; }
 .form-row:last-child { border-bottom: 0; }
+.form-row:has(> .static-value) { align-items: baseline; }
 .form-row > label, .form-row > .label { font-weight: 600; padding-top: .45rem; text-align: right; }
 .field { max-width: 640px; }
 .help { color: var(--muted); font-size: .85rem; margin-top: .3rem; }
@@ -334,6 +335,7 @@ label.check { display: inline-flex; gap: .5rem; align-items: center; font-weight
 label.check input { width: 1.05rem; height: 1.05rem; accent-color: var(--primary); }
 label.check.block { display: flex; }
 .form-actions { display: flex; gap: .5rem; margin: 0 0 1.2rem; align-items: center; flex-wrap: wrap; }
+.form-row + .form-actions.after-rows { margin-top: 1rem; }
 
 /* buttons */
 .btn {

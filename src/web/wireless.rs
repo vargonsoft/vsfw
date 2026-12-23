@@ -687,7 +687,7 @@ fn net_form(dev: &str, net: &Ssid, first: bool, errs: &[String]) -> Markup {
         (errors(errs))
         form method="post" {
             (panel(&format!("Network on {dev}"), html! {
-                div.form-row { span.label { "Device" } div.field { span.mono { (net.device) } div.help { "Assign this device to an interface, or add it to a bridge." } } }
+                div.form-row { span.label { "Device" } div.field.static-value { span.mono { (net.device) } div.help { "Assign this device to an interface, or add it to a bridge." } } }
                 (net_fields(net, first))
             }))
             (save_bar(BASE))

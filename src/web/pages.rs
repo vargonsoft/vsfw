@@ -629,7 +629,7 @@ fn iface_form(c: &Config, i: &Interface, ifs: &[sysinfo::IfInfo], errs: &[String
             (panel("General Configuration", html! {
                 (check_field("Enable", "enabled", i.enabled, "Enable this interface", ""))
                 (text_field("Description", "description", &i.description, ""))
-                div.form-row { span.label { "Identifier" } div.field { span.mono { (i.id) } div.help { "Identifier used in rules. Example: " span.mono { (i.id) "-net" } " is this interface's subnet." } } }
+                div.form-row { span.label { "Identifier" } div.field.static-value { span.mono { (i.id) } div.help { "Identifier used in rules. Example: " span.mono { (i.id) "-net" } " is this interface's subnet." } } }
                 (select_field("Type", "role", &i.role, &[("wan", "WAN (upstream connection)"), ("lan", "LAN (internal network)")],
                     "WAN interfaces receive outbound NAT, reserved-network blocking and a default route. The available address options change after the type is saved."))
                 (select_field("Network port", "device", port, &as_opts(&devs), ""))
@@ -657,7 +657,7 @@ fn iface_form(c: &Config, i: &Interface, ifs: &[sysinfo::IfInfo], errs: &[String
                         "For ISPs whose router delegates /64s only, one per request (AT&T Fiber). The network with Prefix ID 0 gets the /64 delegated as usual; each network with Prefix ID 1 and up gets one more /64 of its own."))
                 } @else {
                     @if trackable.is_empty() {
-                        div.form-row { span.label { "Track interface" } div.field { span.muted { "No WAN interface is configured for DHCPv6." } } }
+                        div.form-row { span.label { "Track interface" } div.field.static-value { span.muted { "No WAN interface is configured for DHCPv6." } } }
                     } @else {
                         (select_field("Track interface", "track_interface", &i.track_interface, &as_opts(&trackable), ""))
                     }

@@ -325,7 +325,7 @@ fn main() -> Result<()> {
             "install" => tailscale::install(),
             "start-install" => tailscale::start_install(),
             "configure" => tailscale::configure(&policy),
-            "login" => tailscale::login(key_stdin),
+            "login" => tailscale::login(key_stdin, &policy),
             "logout" => tailscale::logout(),
             "status" => {
                 print!("{}", tailscale::status_json());
