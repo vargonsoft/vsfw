@@ -15,6 +15,8 @@ pub struct Ctx {
     pub hostname: String,
     pub domain: String,
     pub dirty: bool,
+    /// Without changes to the configuration: system files an update writes differently.
+    pub outdated: Vec<String>,
     /// Seconds left to confirm an applied change, if one is waiting.
     pub pending: Option<u64>,
     pub flash: Option<Flash>,
@@ -188,11 +190,16 @@ pub fn page(ctx: &Ctx, crumbs: &[&str], body: Markup) -> Markup {
                                 form method="post" action="/apply/confirm" { button.btn.btn-success.btn-sm type="submit" { "✓ Keep changes" } }
                             }
                         }
-                    } @else if ctx.dirty {
+                    } @else if ctx.dirty || !ctx.outdated.is_empty() {
                         div.alert.alert-warning.apply-bar {
                             span {
-                                span.apply-long { "The configuration has been modified. Apply the changes to activate them." }
-                                span.apply-short { "Changes not applied." }
+                                @if ctx.dirty {
+                                    span.apply-long { "The configuration has been modified. Apply the changes to activate them." }
+                                    span.apply-short { "Changes not applied." }
+                                } @else {
+                                    span.apply-long { "This version of vsfw writes some system files differently. Apply the changes to use them." }
+                                    span.apply-short { "Update not applied." }
+                                }
                             }
                             span.apply-actions {
                                 a.btn.btn-default.btn-sm href="/apply/changes" { "Review" }
@@ -789,6 +796,7 @@ mod tests {
             hostname: String::new(),
             domain: String::new(),
             dirty: false,
+            outdated: vec![],
             pending: None,
             flash: None,
             ifaces: vec![("opt1".into(), "Guests".into(), false)],

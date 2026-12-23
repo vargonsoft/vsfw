@@ -136,6 +136,8 @@ impl Con<'_> {
             println!(" A change is waiting for confirmation; it is rolled back in {left} s.");
         } else if !crate::apply::is_applied(&c, self.apply_dir) {
             println!(" The configuration has changes that are not applied.");
+        } else if !crate::apply::outdated(&c, self.apply_dir).is_empty() {
+            println!(" This version writes some system files differently: apply to use them.");
         }
     }
 

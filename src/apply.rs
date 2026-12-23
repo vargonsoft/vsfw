@@ -746,6 +746,37 @@ pub fn is_applied(c: &crate::model::Config, dir: &Path) -> bool {
     }
 }
 
+/// Files other programs rewrite (Tailscale, a DHCP client, tzdata): a difference there
+/// says nothing about vsfw's version.
+const SHARED_FILES: &[&str] = &["/etc/resolv.conf", "/etc/hosts", "/etc/hostname", "/etc/timezone"];
+
+/// System files that differ from what this version of vsfw writes for the applied
+/// configuration `c`, as after an update. Empty when nothing was applied yet. Works without
+/// root: files that cannot be read are left out.
+pub fn outdated(c: &crate::model::Config, dir: &Path) -> Vec<String> {
+    let installed = read_list(&dir.join("installed.json"));
+    match crate::confgen::generate(c) {
+        Ok(files) if !installed.is_empty() => outdated_in(Path::new("/"), &files, &installed),
+        _ => vec![],
+    }
+}
+
+fn outdated_in(root: &Path, files: &[crate::confgen::GenFile], installed: &[String]) -> Vec<String> {
+    let at = |p: &str| root.join(p.trim_start_matches('/'));
+    let mut v: Vec<String> = files
+        .iter()
+        .filter(|f| !SHARED_FILES.contains(&f.path.as_str()))
+        .filter(|f| match std::fs::read(at(&f.path)) {
+            Ok(t) => t != f.content.as_bytes(),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        })
+        .map(|f| f.path.clone())
+        .collect();
+    // No longer written by this version. Masks are symlinks, and Apply adds NM_CONF itself.
+    v.extend(installed.iter().filter(|p| *p != NM_CONF && !files.iter().any(|f| f.path == **p) && std::fs::symlink_metadata(at(p)).is_ok_and(|m| m.is_file())).cloned());
+    v
+}
+
 fn apply(staged: &Path, dir: &Path, hash: &str, confirm_secs: u64) -> Result<()> {
     if dir.join("pending.json").exists() {
         bail!("A previous change is waiting for confirmation. Confirm it or roll it back first.");
@@ -1143,6 +1174,35 @@ mod tests {
         assert!(r.contains("\tchain upnp_forward {\n\t}\n\tchain upnp_prerouting {\n\t}\n"));
         assert!(r.contains("\tchain rules_lan {\n\t\tip saddr 10.0.0.0/8 accept\n\t}\n}\n"));
         assert_eq!(without_upnp_rules("table ip x {\n}\n"), "table ip x {\n}\n");
+    }
+
+    #[test]
+    fn finds_outdated_files() {
+        let d = std::env::temp_dir().join(format!("vsfw-outdated-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let files = crate::confgen::generate(&crate::confgen::tests::sample()).unwrap();
+        for f in &files {
+            crate::write_file(&d.join(f.path.trim_start_matches('/')), &f.content, 0o644).unwrap();
+        }
+        let mut installed: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
+        assert!(outdated_in(&d, &files, &installed).is_empty());
+        // Another program's change to a shared file does not count.
+        std::fs::write(d.join("etc/hosts"), "x").unwrap();
+        assert!(outdated_in(&d, &files, &installed).is_empty());
+        // Changed, missing, and no longer generated.
+        let dm = format!("{}/dnsmasq.conf", crate::confgen::GEN_DIR);
+        let nft = format!("{}/nftables.nft", crate::confgen::GEN_DIR);
+        std::fs::write(d.join(dm.trim_start_matches('/')), "old").unwrap();
+        std::fs::remove_file(d.join(nft.trim_start_matches('/'))).unwrap();
+        let old = "/etc/systemd/system/vsfw-old.service".to_string();
+        std::fs::write(d.join(old.trim_start_matches('/')), "x").unwrap();
+        installed.extend([old.clone(), NM_CONF.to_string()]);
+        let mut got = outdated_in(&d, &files, &installed);
+        got.sort();
+        let mut want = vec![dm, nft, old];
+        want.sort();
+        assert_eq!(got, want);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

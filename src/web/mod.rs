@@ -126,6 +126,8 @@ pub struct AppState {
     /// Modification time and size of the config file as last loaded or saved here, to notice
     /// edits made outside the web interface (console, command line, a text editor).
     cfg_stamp: Mutex<Option<FileStamp>>,
+    /// The last look for outdated system files: when, applied.hash then, and the files.
+    outdated: Mutex<Option<(std::time::Instant, Option<FileStamp>, Vec<String>)>>,
     state_dir: PathBuf,
     sessions: Mutex<HashMap<String, Session>>,
     /// Live apply state (see crate::apply).
@@ -314,15 +316,33 @@ impl AppState {
         }
     }
 
+    /// System files this version writes differently than they are (see apply::outdated), for
+    /// the applied configuration. Looked up again once a minute and after each apply.
+    fn outdated(&self, cfg: &Config) -> Vec<String> {
+        let stamp = file_stamp(&self.apply_dir.join("applied.hash"));
+        let mut o = self.outdated.lock().unwrap();
+        match &*o {
+            Some((t, s, v)) if *s == stamp && t.elapsed().as_secs() < 60 => v.clone(),
+            _ => {
+                let v = crate::apply::outdated(cfg, &self.apply_dir);
+                *o = Some((std::time::Instant::now(), stamp, v.clone()));
+                v
+            }
+        }
+    }
+
     pub async fn ctx(&self, s: &Sess) -> Ctx {
         let flash = self.sessions.lock().unwrap().get_mut(&s.token).and_then(|x| x.flash.take());
         let cfg = self.cfg.read().await;
+        let dirty = !crate::apply::is_applied(&cfg, &self.apply_dir);
+        let pending = crate::apply::pending(&self.apply_dir);
         Ctx {
             user: s.user.clone(),
             hostname: cfg.system.hostname.clone(),
             domain: cfg.system.domain.clone(),
-            dirty: !crate::apply::is_applied(&cfg, &self.apply_dir),
-            pending: crate::apply::pending(&self.apply_dir).map(|p| p.deadline.saturating_sub(crate::apply::now())),
+            dirty,
+            outdated: if dirty || pending.is_some() { vec![] } else { self.outdated(&cfg) },
+            pending: pending.map(|p| p.deadline.saturating_sub(crate::apply::now())),
             flash,
             ifaces: cfg.interfaces.iter().map(|i| (i.id.clone(), i.label(), i.enabled)).collect(),
             user_rec: cfg.users.iter().find(|u| u.name == s.user).cloned(),
@@ -991,6 +1011,7 @@ pub async fn serve(cfg_path: PathBuf, state_dir: PathBuf, listen: Option<String>
     let st = Arc::new(AppState {
         cfg: RwLock::new(cfg),
         cfg_stamp: Mutex::new(file_stamp(&cfg_path)),
+        outdated: Mutex::new(None),
         cfg_path,
         state_dir,
         sessions: Mutex::new(sessions),

@@ -42,7 +42,19 @@ pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Respons
     let pending = !crate::apply::is_applied(&cur, st.apply_dir());
     let can_apply = ctx.user_rec.as_ref().is_some_and(|u| u.can_edit_any());
     let body = html! {
-        @if !pending {
+        @if !ctx.outdated.is_empty() {
+            p.lead { "The configuration is unchanged, but these system files differ from what this version of vsfw writes for it, as happens after an update. Applying brings them up to date." }
+            (panel("System files to update", html! {
+                ul { @for f in &ctx.outdated { li.mono { (f) } } }
+            }))
+            @if can_apply {
+                div.form-actions {
+                    form.inline method="post" action="/apply" {
+                        button.btn.btn-success type="submit" { "✓ Apply changes" }
+                    }
+                }
+            }
+        } @else if !pending {
             div.alert.alert-success { "The configuration in use is the saved configuration: there is nothing to apply." }
         } @else {
             p.lead { "Changes saved since the configuration was last applied. They take effect only when applied." }
