@@ -19,6 +19,13 @@ pub fn generate(c: &Config) -> String {
         l!("interface={}", i.device);
     }
     l!("interface=lo");
+    if c.tailscale.enabled && dns.enabled {
+        // Tailnet devices also reach the LAN address this way, through the subnet route:
+        // dnsmasq drops queries that arrive on an interface not listed here.
+        l!("# Tailnet devices, as far as the rules of the Tailscale tab allow; DNS only");
+        l!("interface={TAILSCALE_DEV}");
+        l!("no-dhcp-interface={TAILSCALE_DEV}");
+    }
     l!("bind-dynamic");
     l!("");
 
@@ -355,6 +362,17 @@ WantedBy=multi-user.target
 mod tests {
     use super::*;
     use crate::confgen::tests::sample;
+
+    /// Tailnet devices get answers, also at the LAN address, and never DHCP.
+    #[test]
+    fn answers_the_tailnet() {
+        let mut c = sample();
+        assert!(!generate(&c).contains("tailscale0"));
+        c.tailscale.enabled = true;
+        assert!(generate(&c).contains("interface=tailscale0\nno-dhcp-interface=tailscale0\nbind-dynamic\n"));
+        c.dns.enabled = false;
+        assert!(!generate(&c).contains("tailscale0"));
+    }
 
     #[test]
     fn dhcp_and_dns() {
