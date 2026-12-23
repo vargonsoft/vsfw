@@ -884,6 +884,7 @@ fn router(st: S) -> Router {
         .route("/firewall/aliases/geoip", post(firewall::geoip_save))
         .route("/firewall/rules", get(firewall::rules_first))
         .route("/firewall/rules/{iface}", get(firewall::rules))
+        .route("/firewall/rules/tailscale/default", post(tailscale::default_rule))
         .route("/firewall/rules/{iface}/edit/{idx}", get(firewall::rule_edit).post(firewall::rule_save))
         .route("/firewall/rules/{iface}/{idx}/{op}", post(firewall::rule_op))
         .route("/firewall/rules/{iface}/separator/{idx}", get(firewall::sep_edit).post(firewall::sep_save))

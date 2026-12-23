@@ -114,6 +114,7 @@ pub async fn rules(State(st): State<S>, Extension(s): Extension<Sess>, Path(ifac
             @if w.is_wan() { "Inbound services for internal hosts are configured under " a href="/firewall/forwards" { "Port Forwards" } "." }
             @if iface == TAILSCALE_ID { "Tailnet devices reach nothing here until a rule allows it: the firewall itself, the LANs, or the internet (exit node). Settings: " a href="/vpn/tailscale" { "VPN > Tailscale" } "." }
         }
+        @if iface == TAILSCALE_ID { (super::tailscale::default_rule_offer(&ctx, &c)) }
         (panel_flush("Rules", html! {
             table.table.rules {
                 thead { tr { th.w-switch { "On" } th.w-icon {} th { "From" } th { "To" } th { "Service" } th { "Description" } th.actions { "Actions" } } }

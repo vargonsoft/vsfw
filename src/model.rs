@@ -2211,6 +2211,11 @@ pub const TAILSCALE_PORT: u16 = 41641;
 pub const TAILNET_V4: &str = "100.64.0.0/10";
 pub const TAILNET_V6: &str = "fd7a:115c:a1e0::/48";
 
+/// The tailnet's counterpart of the LAN's default rules (added on request).
+pub fn default_tailnet_rule() -> Rule {
+    Rule { interface: TAILSCALE_ID.into(), family: "inet46".into(), description: "Default allow tailnet to any rule".into(), ..Rule::default() }
+}
+
 /// The tailnet as an interface for the firewall rules (not a network interface vsfw configures).
 pub fn tailscale_iface() -> &'static Interface {
     static I: std::sync::OnceLock<Interface> = std::sync::OnceLock::new();
@@ -3385,7 +3390,7 @@ mod tests {
         assert_eq!(validate_tailscale(&c).len(), 2);
         // The tailnet is a rules interface only while Tailscale is on; its rules stay valid either way.
         assert!(c.iface(TAILSCALE_ID).is_none());
-        c.rules.push(Rule { interface: TAILSCALE_ID.into(), action: "pass".into(), ..Rule::default() });
+        c.rules.push(default_tailnet_rule());
         c.tailscale.advertise_routes.clear();
         assert!(validate(&c).iter().all(|e| !e.contains("tailscale")), "{:?}", validate(&c));
         c.tailscale.enabled = true;

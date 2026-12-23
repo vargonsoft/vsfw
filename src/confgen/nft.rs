@@ -1013,6 +1013,12 @@ mod tests {
         // Nothing else from the tailnet is let in: the chains end in the default deny.
         let ch = &s[s.find("chain in_tailscale").unwrap()..];
         assert_eq!(&ch[..ch.find('}').unwrap()], "chain in_tailscale {\n\t\tjump rules_tailscale\n\t");
+        // The default rule: IPv4 and IPv6, from any tailnet device to anywhere.
+        c.rules.push(crate::model::default_tailnet_rule());
+        let d = generate(&c);
+        let l: Vec<&str> = d.lines().filter(|l| l.contains("Default allow tailnet to any rule")).map(str::trim).collect();
+        let want = |v: &str| format!("meta nfproto {v} counter accept comment \"Default allow tailnet to any rule\"");
+        assert_eq!(l, [want("ipv4"), want("ipv6")]);
         c.tailscale.exit_node = false;
         c.tailscale.direct_port = false;
         let s = generate(&c);

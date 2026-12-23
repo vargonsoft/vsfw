@@ -66,6 +66,49 @@ fn status_panel(c: &Config, st: &Status) -> Markup {
     }
 }
 
+/// While the tailnet has no rules: a notice with a button that adds the default one.
+pub fn default_rule_offer(ctx: &Ctx, c: &Config) -> Markup {
+    let may = ctx.user_rec.as_ref().is_some_and(|u| allowed(u, DEFAULT_RULE, true));
+    html! {
+        @if c.tailscale.enabled && !has_rules(c) {
+            div.alert.alert-warning {
+                "The tailnet has no rules, so everything from it is blocked. "
+                @if may {
+                    "The default rule lets every tailnet device reach the firewall, the LANs and, with the exit node on, the internet. "
+                    (post_text_btn(DEFAULT_RULE, "Add the default rule", "Allow all traffic from the tailnet", "btn-default btn-sm", None))
+                }
+            }
+        }
+    }
+}
+
+const DEFAULT_RULE: &str = "/firewall/rules/tailscale/default";
+
+fn has_rules(c: &Config) -> bool {
+    c.rules.iter().any(|r| r.interface == TAILSCALE_ID && !r.is_separator())
+}
+
+/// Under /firewall/rules, so it needs edit access to Firewall.
+pub async fn default_rule(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
+    const TO: &str = "/firewall/rules/tailscale";
+    let r = st
+        .mutate(|c| {
+            if !c.tailscale.enabled {
+                return Err(vec!["Tailscale is off.".into()]);
+            }
+            if has_rules(c) {
+                return Err(vec!["The tailnet has rules already.".into()]);
+            }
+            c.rules.push(default_tailnet_rule());
+            Ok(())
+        })
+        .await;
+    match r {
+        Ok(()) => back(&st, &s, TO, "success", "Default rule added. Apply the change to use it."),
+        Err(e) => back(&st, &s, BASE, "danger", e.join(" ")),
+    }
+}
+
 fn peers_panel(st: &Status) -> Markup {
     html! {
         (panel_flush("Tailnet Devices", html! {
@@ -92,7 +135,7 @@ fn peers_panel(st: &Status) -> Markup {
     }
 }
 
-fn form(c: &Config, installed: bool, installing: bool, log: &str, st: &Status, errs: &[String]) -> Markup {
+fn form(ctx: &Ctx, c: &Config, installed: bool, installing: bool, log: &str, st: &Status, errs: &[String]) -> Markup {
     let t = &c.tailscale;
     let lans: Vec<&Interface> = c.lans().filter(|i| i.net4().is_some()).collect();
     let extra: Vec<&str> = t.advertise_routes.iter().filter(|r| !lans.iter().any(|i| &i.id == *r)).map(String::as_str).collect();
@@ -103,6 +146,7 @@ fn form(c: &Config, installed: bool, installing: bool, log: &str, st: &Status, e
             "Tailnet devices can reach the LANs (subnet router) and use the firewall's internet connection (exit node), "
             "as far as the rules of " a href="/firewall/rules/tailscale" { "Firewall > Rules > Tailscale" } " allow. Without rules, nothing from the tailnet passes."
         }
+        (default_rule_offer(ctx, c))
         @if installing || !log.is_empty() {
             (panel_flush(if installing { "Installing Tailscale" } else { "Last Installation" }, html! {
                 @if installing { p.panel-note { "The page reloads when the installation is done." } }
@@ -158,7 +202,7 @@ async fn show(st: &S, s: &Sess, errs: &[String]) -> Response {
     let installed = ts.state != "NotInstalled";
     let installing = tokio::task::spawn_blocking(|| crate::tailscale::unit_running(&format!("{}.service", crate::tailscale::INSTALL_UNIT))).await.unwrap_or_default();
     let log = if installed && !installing { String::new() } else { st.privileged(&["tailscale", "install-log"]).await.unwrap_or_default() };
-    html(page(&ctx, &["VPN", "Tailscale"], form(&c, installed, installing, &log, &ts, errs)))
+    html(page(&ctx, &["VPN", "Tailscale"], form(&ctx, &c, installed, installing, &log, &ts, errs)))
 }
 
 pub async fn view(State(st): State<S>, Extension(s): Extension<Sess>) -> Response {
